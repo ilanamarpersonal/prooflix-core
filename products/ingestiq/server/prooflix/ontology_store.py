@@ -109,6 +109,9 @@ class OntologyStore:
                     "label TEXT, value_json TEXT NOT NULL, reason TEXT, source TEXT NOT NULL, created TEXT NOT NULL, "
                     "state TEXT NOT NULL, decided_by TEXT, decided_at TEXT)",
                     "CREATE INDEX IF NOT EXISTS prooflix_proposal_user ON prooflix_proposal (workspace, username)",
+                    "CREATE TABLE IF NOT EXISTS prooflix_function_version (workspace TEXT NOT NULL, module TEXT NOT NULL, "
+                    "version INTEGER NOT NULL, code TEXT, sha TEXT, published_by TEXT, published_at TEXT NOT NULL, "
+                    "PRIMARY KEY (workspace, module, version))",
                 ):
                     cur.execute(stmt)
                 cur.execute("SELECT version FROM prooflix_schema")
@@ -337,6 +340,33 @@ class OntologyStore:
         with self._cursor() as cur:
             cur.execute(self._sql("UPDATE prooflix_proposal SET state = 'pending', decided_by = NULL, decided_at = NULL "
                                   "WHERE workspace = ? AND id = ?"), (workspace, pid))
+
+    # ------------------------------------------------------------ object functions (published code)
+    def publish_function(self, workspace: str, module: str, code: str | None, digest: str | None,
+                         user: str | None) -> int:
+        """A new version of a function module's published code (None: unpublished); returns its number."""
+        self._ensure()
+        with self._cursor() as cur:
+            cur.execute(self._sql("SELECT COALESCE(MAX(version), 0) FROM prooflix_function_version "
+                                  "WHERE workspace = ? AND module = ?"), (workspace, module))
+            version = int(cur.fetchall()[0][0]) + 1
+            cur.execute(self._sql("INSERT INTO prooflix_function_version (workspace, module, version, code, sha, "
+                                  "published_by, published_at) VALUES (?, ?, ?, ?, ?, ?, ?)"),
+                        (workspace, module, version, code, digest, user, _now()))
+        return version
+
+    def published_functions(self, workspace: str) -> dict[str, dict]:
+        """Each module's latest published code: {module: {version, code, sha, by, at}} (unpublished left out)."""
+        self._ensure()
+        with self._cursor() as cur:
+            cur.execute(self._sql(
+                "SELECT v.module, v.version, v.code, v.sha, v.published_by, v.published_at "
+                "FROM prooflix_function_version v WHERE v.workspace = ? AND v.version = (SELECT MAX(version) "
+                "FROM prooflix_function_version w WHERE w.workspace = v.workspace AND w.module = v.module)"),
+                (workspace,))
+            rows = cur.fetchall()
+        return {m: {"version": int(v), "code": c, "sha": h, "by": by, "at": at}
+                for m, v, c, h, by, at in rows if c is not None}
 
     def audit_log(self, workspace: str, limit: int = 200, event: str | None = None,
                   object_type: str | None = None, user: str | None = None) -> list[dict]:

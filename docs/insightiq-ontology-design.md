@@ -494,3 +494,26 @@ Not built: aggregates beyond counts.
 Not built: OAuth (claude.ai's connectors need it and a public address), notifications when a
 proposal arrives.
 
+## 18. Functions on objects
+
+- **Python in the workspace**: `functions/*.py`, versioned with the YAML definitions. A function is
+  marked `@function(on="Customer", ...)` (from `prooflix_functions`) and takes the object and
+  `objects`, which reads objects (`get`, `links`, `find`) with the caller's access.
+- **Read functions** (`returns` number, string, boolean or json) compute a value: shown on the
+  object page under **Functions**, and called by AI Assist and MCP (`call_function`, sensitive values
+  always masked). **Action functions** (`kind="action"`, `params`, `allowed`) set properties of any
+  objects the user sees through `edits.set(obj, property, value)`: the user previews the changes,
+  then applies them; they are checked like an action's and recorded as edits (`fn:<name>`).
+- **Only published code runs**: an admin publishes a module in Object Model → **Functions** (its code
+  is kept, versioned, in the object model's database), so editing the file changes nothing until it
+  is published again. Admins test-run the file on one object before publishing. The server reads
+  `@function` settings with `ast`, never importing workspace code to list it.
+- **Isolated runs**: each run is a separate Python process with no environment (none of the server's
+  secrets), a temporary folder, CPU, memory and 20-second limits, at most 500 object reads and 1,000
+  edits. It reads objects only by asking the server. It runs as the server's operating-system user
+  without network isolation: that is why only admins publish.
+- **Audited**: publishing, unpublishing and every applied action function.
+
+Not built: functions as computed properties in object sets and search, scheduled functions, an
+editor in InsightIQ (functions are written in the workspace).
+

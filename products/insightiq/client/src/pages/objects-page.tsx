@@ -12,9 +12,10 @@ import { Skeleton } from "@prooflix/ui/components/ui/skeleton"
 import { Textarea } from "@prooflix/ui/components/ui/textarea"
 import { LayerBadge, show, TypeAvatar, useDebounced } from "@/components/ontology-ui"
 import { useHistory, useLinked, useObject, useObjectTypes, useRunAction, useSearch, useSuggest } from "@/lib/api"
-import type { Action, ObjectLink, OntologyObject, PublishedType } from "@/lib/types"
+import type { Action, ObjectFunction, ObjectLink, OntologyObject, PublishedType } from "@/lib/types"
 import { cn, formatDateTime } from "@/lib/utils"
 import { ObjectAssistPanel } from "@/components/object-assist-panel"
+import { FunctionActions, FunctionDialog, FunctionValues } from "@/components/object-functions"
 import { ObjectsNav } from "@/pages/sets-page"
 
 const objectPath = (o: OntologyObject) => `/objects/${o.type}/${encodeURIComponent(o.pk ?? "")}`
@@ -247,6 +248,7 @@ function ObjectPage() {
   const def = types.data?.find((t) => t.api_name === type)
   const [tab, setTab] = useState<"properties" | "links" | "history">("properties")
   const [acting, setActing] = useState<string | null>(null)
+  const [fnRun, setFnRun] = useState<ObjectFunction | null>(null)
   const [link, setLink] = useState<string | null>(null)
   const links = obj.data?.links ?? []
   const current = link ?? links.find((l) => (l.count ?? 0) > 0)?.name ?? links[0]?.name ?? null
@@ -290,17 +292,16 @@ function ObjectPage() {
             </div>
           ))}
         </dl>
-        {(def?.my_actions.length ?? 0) > 0 && (
-          <div className="flex flex-wrap gap-2">
-            {def!.actions
-              ?.filter((a) => def!.my_actions.includes(a.api_name))
-              .map((a) => (
-                <Button key={a.api_name} variant="outline" onClick={() => setActing(a.api_name)}>
-                  <Zap /> {a.label || a.api_name}
-                </Button>
-              ))}
-          </div>
-        )}
+        <div className="flex flex-wrap gap-2 empty:hidden">
+          {def?.actions
+            ?.filter((a) => def.my_actions.includes(a.api_name))
+            .map((a) => (
+              <Button key={a.api_name} variant="outline" onClick={() => setActing(a.api_name)}>
+                <Zap /> {a.label || a.api_name}
+              </Button>
+            ))}
+          <FunctionActions type={type} onRun={setFnRun} />
+        </div>
       </div>
       {obj.data.database_error && (
         <div className="mb-4">
@@ -310,6 +311,8 @@ function ObjectPage() {
           />
         </div>
       )}
+      <FunctionValues type={type} pk={pk} />
+      {fnRun && <FunctionDialog fn={fnRun} type={type} pk={pk} onClose={() => setFnRun(null)} />}
       {acting && def && (
         <ActionDialog
           type={def}

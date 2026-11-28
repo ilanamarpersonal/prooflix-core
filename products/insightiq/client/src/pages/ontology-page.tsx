@@ -9,6 +9,7 @@ import {
   Plus,
   RefreshCw,
   ScrollText,
+  Sigma,
   Sparkles,
   Trash2,
   X,
@@ -133,6 +134,9 @@ export function OntologyPage() {
                 <RefreshCw /> Rebuild all fast search
               </Button>
             )}
+            <Button variant="outline" onClick={() => navigate("/ontology/functions")}>
+              <Sigma /> Functions
+            </Button>
             {status.data?.admin && db?.ok && (
               <Button variant="outline" onClick={() => navigate("/ontology/audit")}>
                 <ScrollText /> Audit log

@@ -1050,7 +1050,18 @@ def object_tools(request: Request, engine: _Engine) -> tuple[dict[str, ObjectTyp
     def limit(n) -> int:
         return max(1, min(int(n or 10), object_assist.MAX_ROWS))
 
+    def read_functions() -> dict[str, list]:
+        from . import functions as functions_api  # noqa: PLC0415 - it imports this module
+
+        out: dict[str, list] = {}
+        for m in functions_api.published(request).values():
+            for f in m["functions"]:
+                if f.kind == "read" and f.on in types:
+                    out.setdefault(f.on, []).append((f, m["code"]))
+        return out
+
     def list_object_types(_: dict) -> dict:
+        fns = read_functions()
         return {"types": [{
             "type": t.api_name, "plural": t.plural, "description": t.description, "key": t.primary_key,
             "title": t.title, "layer": t.source.layer,
@@ -1061,7 +1072,23 @@ def object_tools(request: Request, engine: _Engine) -> tuple[dict[str, ObjectTyp
                          "sets": [{"property": x.property, "choices": x.choices, "required": x.required}
                                   for x in a.parameters], "needs_reason": a.require_reason}
                         for a in t.actions if ontology.can_run(me, a)],
+            "functions": [{"name": f.name, "label": f.label, "description": f.description, "returns": f.returns}
+                          for f, _ in fns.get(n, [])],
         } for n, t in types.items()]}
+
+    def call_function(i: dict) -> dict:
+        from . import functions as functions_api  # noqa: PLC0415
+
+        t = typ(i["type"])
+        f = next(((f, code) for f, code in read_functions().get(t.api_name, []) if f.name == i["function"]), None)
+        if f is None:
+            raise ToolError(f"{t.api_name} has no function {i['function']} (see list_object_types)")
+        cols, row = find(t, i["key"])
+        obj = rows_to_objects(t, cols, [row])[0]
+        res = functions_api.read_values(request, engine, obj, [f], ai=True)[f[0].name]
+        if "error" in res:
+            raise ToolError(f"the function failed: {res['error'][:500]}")
+        return {"function": f[0].name, "type": t.api_name, "key": obj["key"], "value": res.get("value")}
 
     def search_objects(i: dict) -> dict:
         t = typ(i["type"])
@@ -1132,7 +1159,8 @@ def object_tools(request: Request, engine: _Engine) -> tuple[dict[str, ObjectTyp
                 "reason": i.get("reason", "").strip()}
 
     tools = {"list_object_types": list_object_types, "search_objects": search_objects, "get_object": get_object,
-             "list_links": list_links, "run_object_set": run_object_set, "propose_action": propose_action}
+             "list_links": list_links, "run_object_set": run_object_set, "call_function": call_function,
+             "propose_action": propose_action}
     return types, tools
 
 

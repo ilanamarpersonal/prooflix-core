@@ -29,6 +29,7 @@ from .api import ontology as ontology_api
 from .api import auth as auth_api
 from .api import workspaces as workspaces_api
 from .api import mcp as mcp_api
+from .api import functions as functions_api
 from .mcp_tokens import TokenStore
 from .search_index import Indexer
 from .exports import Exports
@@ -126,6 +127,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(ingestion_api.router)
     app.include_router(alerts_api.router)
     app.include_router(semantic_api.router)
+    app.include_router(functions_api.router)  # functions on objects (before the object routes)
     app.include_router(ontology_api.router)
     app.include_router(ai_assist_api.router)
     app.include_router(mcp_api.router)  # /mcp: the MCP server over the Object API (PROOFLIX_MCP)

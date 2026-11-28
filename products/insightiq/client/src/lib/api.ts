@@ -3,6 +3,10 @@ import { request } from "@prooflix/ui/app/request"
 
 import type {
   AssistReply,
+  FunctionEdit,
+  FunctionModule,
+  FunctionResult,
+  ObjectFunction,
   McpStatus,
   McpToken,
   Proposal,
@@ -106,6 +110,37 @@ export const api = {
     }),
   dismissProposal: (id: string) =>
     request<{ proposal: Proposal }>(`/ontology/objects/proposals/${enc(id)}/dismiss`, { method: "POST" }),
+  functions: () =>
+    request<{ available: boolean; admin: boolean; modules: FunctionModule[]; folder: string }>("/ontology/functions"),
+  functionModule: (module: string) =>
+    request<{ module: string; code: string | null; published_code: string | null }>(
+      `/ontology/functions/${enc(module)}`,
+    ),
+  testFunction: (module: string, body: { function: string; key: string; params: Record<string, unknown> }) =>
+    request<{ kind: "read" | "action"; value?: unknown; error?: string; edits?: FunctionEdit[]; output: string }>(
+      `/ontology/functions/${enc(module)}/test`,
+      { method: "POST", ...json(body) },
+    ),
+  publishFunction: (module: string) =>
+    request<{ version: number }>(`/ontology/functions/${enc(module)}/publish`, { method: "POST" }),
+  unpublishFunction: (module: string) =>
+    request<{ version: number }>(`/ontology/functions/${enc(module)}/publish`, { method: "DELETE" }),
+  objectFunctions: (type: string) =>
+    request<ObjectFunction[]>(`/ontology/objects/functions?${new URLSearchParams({ type })}`),
+  functionValues: (type: string, pk: string) =>
+    request<{ values: Record<string, FunctionResult> }>(`/ontology/objects/${enc(type)}/${enc(pk)}/functions`, {
+      method: "POST",
+    }),
+  runFunction: (
+    type: string,
+    pk: string,
+    name: string,
+    body: { params: Record<string, unknown>; reason: string; apply: boolean },
+  ) =>
+    request<{ edits: FunctionEdit[]; applied: boolean }>(
+      `/ontology/objects/${enc(type)}/${enc(pk)}/functions/${enc(name)}`,
+      { method: "POST", ...json(body) },
+    ),
   mcpStatus: () => request<McpStatus>("/mcp/status"),
   mcpTokens: (everyone = false) => request<McpToken[]>(`/mcp/tokens${everyone ? "?everyone=true" : ""}`),
   createMcpToken: (name: string, days: number) =>
@@ -243,3 +278,13 @@ export const useProposals = () => useQuery({ queryKey: ["ontology", "proposals"]
 export const useMcpStatus = () => useQuery({ queryKey: ["mcp", "status"], queryFn: api.mcpStatus })
 export const useMcpTokens = (everyone: boolean) =>
   useQuery({ queryKey: ["mcp", "tokens", everyone], queryFn: () => api.mcpTokens(everyone) })
+
+export const useFunctions = () => useQuery({ queryKey: ["ontology", "functions"], queryFn: api.functions })
+export const useObjectFunctions = (type: string) =>
+  useQuery({ queryKey: ["ontology", "objects", "functions", type], queryFn: () => api.objectFunctions(type) })
+export const useFunctionValues = (type: string, pk: string, enabled: boolean) =>
+  useQuery({
+    queryKey: ["ontology", "objects", type, pk, "function-values"],
+    queryFn: () => api.functionValues(type, pk),
+    enabled,
+  })

@@ -99,7 +99,7 @@ def test_protocol_and_tokens(client):
     assert _rpc(c, token, "notifications/initialized", rid=None).status_code == 202
     assert _rpc(c, token, "ping").json()["result"] == {}
     tools = {t["name"]: t for t in _rpc(c, token, "tools/list").json()["result"]["tools"]}
-    assert len(tools) == 6 and tools["get_object"]["annotations"]["readOnlyHint"] is True
+    assert len(tools) == 7 and tools["get_object"]["annotations"]["readOnlyHint"] is True
     assert tools["propose_action"]["annotations"]["readOnlyHint"] is False
     assert _rpc(c, token, "nope").json()["error"]["code"] == -32601
     bad = c.post("/mcp", content=b"{nope", headers={"Authorization": f"Bearer {token}"})

@@ -314,3 +314,41 @@ export interface McpToken {
   expires: string
   last_used: string | null
 }
+
+/** A function on objects (Python in the workspace's functions/ folder) */
+export interface ObjectFunction {
+  module: string
+  name: string
+  on: string
+  kind: "read" | "action"
+  returns: string
+  label: string
+  description: string
+  params: Record<string, "string" | "number" | "boolean">
+  allowed: string[]
+  line: number
+  /** Objects tab: the user may run it (read functions: always) */
+  can_run?: boolean
+}
+
+export interface FunctionModule {
+  module: string
+  path: string
+  state: "new" | "published" | "changed" | "removed"
+  problems: string[]
+  functions: ObjectFunction[]
+  published: { version: number; by: string | null; at: string } | null
+}
+
+export interface FunctionEdit {
+  type: string
+  key: string
+  property: string
+  value: unknown
+}
+
+export interface FunctionResult {
+  value?: unknown
+  error?: string
+  ms?: number
+}

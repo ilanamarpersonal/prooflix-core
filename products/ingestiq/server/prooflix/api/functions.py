@@ -1,0 +1,403 @@
+"""Functions on objects (``object_functions.py``): list, test, publish, and run them on objects.
+
+- ``/api/ontology/functions`` (Object Model tab): the workspace's modules and their functions, the
+  published state of each, test runs of the file as it is (admins) and publishing (admins).
+- ``/api/ontology/objects/...`` (Objects tab): the published functions a user can use, read
+  functions' values on an object, and action functions (a preview of their edits, then apply).
+
+A function reads objects only through ``_Reader``, with the caller's access: types they see, row
+rules, edits laid over, sensitive values masked unless they may see them (always masked when AI
+Assist or MCP calls it).
+"""
+
+from __future__ import annotations
+
+import logging
+from collections import defaultdict
+from typing import Callable
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel, Field
+
+from .. import object_functions as fx, ontology
+from ..ontology import CheckFailed, ObjectType, lit, object_view, q
+from ..ontology_store import StoreError
+from . import ontology as objects_api
+
+log = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/ontology", tags=["functions"])
+MAX_ROWS = 1000
+
+
+def _admin(request: Request) -> bool:
+    user = objects_api._user(request)
+    return user is None or user.role == "admin"
+
+
+def _need_admin(request: Request, what: str) -> None:
+    if not _admin(request):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, f"Only an admin can {what}: function code runs on the server")
+
+
+class _Reader:
+    """Answers a running function's object reads, with the caller's access."""
+
+    def __init__(self, request: Request, engine, types: dict[str, ObjectType], sensitive: Callable[[ObjectType], bool]):
+        self.request, self.engine, self.types, self.sensitive = request, engine, types, sensitive
+
+    def type(self, name: str) -> ObjectType:
+        t = self.types.get(name)
+        if t is None:
+            raise LookupError(f"no object type {name} you can use")
+        return t
+
+    def query(self, sql: str) -> tuple[list[str], list[list]]:
+        try:
+            return self.engine.query(sql)
+        except CheckFailed as e:
+            raise LookupError(str(e)) from None
+
+    def objects(self, t: ObjectType, cols: list[str], rows: list[list]) -> list[dict]:
+        pk_at = cols.index(t.primary_key)
+        edits, _ = objects_api._edits(self.request, t, [str(r[pk_at]) for r in rows if r[pk_at] is not None])
+        out = []
+        for r in rows:
+            o = ontology.to_object(t, cols, r, self.sensitive(t), edits.get(str(r[pk_at])))
+            out.append({"type": t.api_name, "key": o["pk"], "title": o["title"], "properties": o["properties"]})
+        return out
+
+    def get(self, type: str, key: str) -> dict | None:
+        t = self.type(type)
+        cols, rows = self.query(ontology.by_value_sql(t, t.primary_key, str(key), 1))
+        return self.objects(t, cols, rows)[0] if rows else None
+
+    def links(self, type: str, key: str, link: str, limit: int) -> list[dict]:
+        t = self.type(type)
+        k = next((x for x in ontology.links_of(t.api_name, self.types) if x["name"] == link), None)
+        if k is None or k["target"] not in self.types:
+            raise LookupError(f"{t.api_name} has no link {link}")
+        if k["via"] and k["via"]["table"] not in self.engine.tables:
+            raise LookupError(f"the link {link} isn't built yet")
+        cols, rows = self.query(ontology.by_value_sql(t, t.primary_key, str(key), 1))
+        value = dict(zip(cols, rows[0])).get(k["here"]) if rows else None
+        if value is None:
+            return []
+        target = self.types[k["target"]]
+        tcols, trows = self.query(ontology.linked_sql(target, k, str(value), max(1, min(int(limit), MAX_ROWS))))
+        return self.objects(target, tcols, trows)
+
+    def find(self, type: str, equals: dict, limit: int) -> list[dict]:
+        t = self.type(type)
+        where = []
+        for name, value in equals.items():
+            p = next((x for x in t.properties if x.api_name == name), None)
+            if p is None:
+                raise LookupError(f"{t.api_name} has no property {name}")
+            if p.sensitive and not self.sensitive(t):
+                raise LookupError(f"{t.api_name}.{name} is sensitive: it can't be searched on")
+            where.append(f"CAST({q(name)} AS VARCHAR) = {lit(str(value))}")
+        sql = (f"SELECT * FROM ({object_view(t)}) AS v" + (f" WHERE {' AND '.join(where)}" if where else "")
+               + f" ORDER BY {q(t.title)} NULLS LAST LIMIT {max(1, min(int(limit), MAX_ROWS))}")
+        cols, rows = self.query(sql)
+        return self.objects(t, cols, rows)
+
+    def serve(self, msg: dict):
+        op = msg.get("op")
+        try:
+            if op == "get":
+                return self.get(msg["type"], msg["key"])
+            if op == "links":
+                return self.links(msg["type"], msg["key"], msg["link"], msg.get("limit", MAX_ROWS))
+            if op == "find":
+                return self.find(msg["type"], dict(msg.get("equals") or {}), msg.get("limit", MAX_ROWS))
+        except (KeyError, TypeError, ValueError) as e:
+            raise LookupError(f"bad request: {e}") from None
+        raise LookupError(f"unknown request {op}")
+
+
+def reader(request: Request, engine, ai: bool = False) -> _Reader:
+    """Object reads as the user; for AI Assist and MCP only types opened to AI Assist, sensitive always masked."""
+    me = objects_api._user(request)
+    types = objects_api._visible(request)
+    if ai:
+        return _Reader(request, engine, {n: t for n, t in types.items() if t.ai}, lambda t: False)
+    return _Reader(request, engine, types, lambda t: ontology.can_see_sensitive(me, t))
+
+
+def published(request: Request) -> dict[str, dict]:
+    """The published modules: {module: {version, code, sha, by, at, functions: [FunctionDef]}}."""
+    store = objects_api._store(request)
+    if store is None:
+        return {}
+    try:
+        mods = store.published_functions(objects_api._workspace(request))
+    except StoreError as e:
+        log.warning("published functions can't be read: %s", e)
+        return {}
+    for m in mods.values():
+        m["functions"] = fx.parse("x", m["code"])[0]
+    for name, m in mods.items():
+        for f in m["functions"]:
+            f.module = name
+    return mods
+
+
+def _published_def(request: Request, name: str) -> tuple[fx.FunctionDef, str]:
+    for m in published(request).values():
+        for f in m["functions"]:
+            if f.name == name:
+                return f, m["code"]
+    raise HTTPException(status.HTTP_404_NOT_FOUND, f"No published function {name}")
+
+
+def read_values(request: Request, engine, obj: dict, defs: list[tuple[fx.FunctionDef, str]], ai: bool) -> dict:
+    """Run read functions on one object: {name: {value, ms} | {error}}, one process per module."""
+    r = reader(request, engine, ai)
+    by_module: dict[str, list] = defaultdict(list)
+    for f, code in defs:
+        by_module[(f.module, code)].append(f)
+    out: dict[str, dict] = {}
+    for (module, code), fs in by_module.items():
+        try:
+            results, _ = fx.run(module, code, [{"function": f.name, "kind": "read", "object": obj} for f in fs], r.serve)
+        except fx.FunctionError as e:
+            results = [{"error": str(e)} for _ in fs]
+        for f, res in zip(fs, results):
+            out[f.name] = res
+    return out
+
+
+def _edits_checked(r: _Reader, edits: list[dict]) -> list[dict]:
+    """An action function's edits, checked: types the user sees, real properties (not the key, not sensitive
+    ones they can't see), values of the property's type, objects that exist. FunctionError otherwise."""
+    out, keys = [], defaultdict(set)
+    for e in edits:
+        t = r.types.get(e.get("type"))
+        if t is None:
+            raise fx.FunctionError(f"it edits {e.get('type')}, a type you can't use")
+        p = next((x for x in t.properties if x.api_name == e.get("property")), None)
+        if p is None or p.api_name == t.primary_key:
+            raise fx.FunctionError(f"{t.api_name} has no property {e.get('property')} it can set")
+        if p.sensitive and not r.sensitive(t):
+            raise fx.FunctionError(f"{t.api_name}.{p.api_name} is sensitive: you can't change it")
+        try:
+            value = ontology.coerce(p, e.get("value"))
+        except ValueError as err:
+            raise fx.FunctionError(f"{t.api_name} {e.get('key')}.{p.api_name}: {err}") from None
+        out.append({"type": t.api_name, "key": str(e.get("key")), "property": p.api_name, "value": value})
+        keys[t.api_name].add(str(e.get("key")))
+    for name, wanted in keys.items():
+        t = r.types[name]
+        sql = (f"SELECT CAST({q(t.primary_key)} AS VARCHAR) FROM ({object_view(t)}) AS v WHERE CAST({q(t.primary_key)} "
+               f"AS VARCHAR) IN ({', '.join(lit(k) for k in sorted(wanted))})")
+        try:
+            found = {row[0] for row in r.query(sql)[1]}
+        except LookupError as err:
+            raise fx.FunctionError(str(err)) from None
+        if missing := sorted(wanted - found):
+            raise fx.FunctionError(f"no {name} {', '.join(missing[:5])}")
+    return out
+
+
+def _run_action(request: Request, engine, f: fx.FunctionDef, code: str, obj: dict, params: dict) -> tuple[list, str]:
+    r = reader(request, engine)
+    given = {}
+    for k, v in params.items():
+        if k not in f.params:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"{f.name} has no parameter {k}")
+        try:
+            value = fx.coerce_param(f.params[k], v)
+        except ValueError:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"{k} must be a {f.params[k]}") from None
+        if value is not None:  # left empty: the function's own default applies
+            given[k] = value
+    try:
+        results, output = fx.run(f.module, code, [{"function": f.name, "kind": "action", "object": obj,
+                                                   "params": given}], r.serve)
+        if "error" in results[0]:
+            raise fx.FunctionError(results[0]["error"])
+        return _edits_checked(r, results[0].get("edits", [])), output
+    except fx.FunctionError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"{f.label or f.name} failed: {e}") from None
+
+
+def _object(request: Request, engine, type: str, pk: str) -> dict:
+    t = objects_api._visible_type(request, type)
+    try:
+        found = reader(request, engine).get(t.api_name, pk)
+    except LookupError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from None
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No {type} {pk}")
+    return found
+
+
+# ------------------------------------------------------------ Object Model tab: the code
+@router.get("/functions")
+def list_functions(request: Request) -> dict:
+    """Every module in the workspace's functions/ folder (and published ones whose file is gone), with its
+    state: new (never published), published, changed (the file differs from what runs) or removed."""
+    files = fx.workspace_modules(objects_api._root(request))
+    pub = published(request)
+    modules = []
+    for name in sorted(set(files) | set(pub)):
+        code, p = files.get(name), pub.get(name)
+        defs, problems = fx.parse(name, code) if code is not None else ([], [])
+        state = ("removed" if code is None else "new" if p is None
+                 else "published" if p["sha"] == fx.sha(code) else "changed")
+        modules.append({
+            "module": name, "path": f"{fx.FOLDER}/{name}.py", "state": state, "problems": problems,
+            "functions": [f.public() for f in (defs if code is not None else p["functions"])],
+            "published": {k: p[k] for k in ("version", "by", "at")} if p else None,
+        })
+    return {"available": objects_api._store(request) is not None, "admin": _admin(request), "modules": modules,
+            "folder": fx.FOLDER}
+
+
+@router.get("/functions/{module}")
+def get_function_module(module: str, request: Request) -> dict:
+    """A module's code: the file as it is, and the published code (what runs)."""
+    if not fx.MODULE.match(module):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No function module {module}")
+    code = fx.workspace_modules(objects_api._root(request)).get(module)
+    p = published(request).get(module)
+    if code is None and p is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No function module {module}")
+    return {"module": module, "code": code, "published_code": p["code"] if p else None}
+
+
+class TestIn(BaseModel):
+    function: str = Field(..., pattern=fx.NAME.pattern)
+    key: str = Field(..., min_length=1, max_length=500)
+    params: dict = Field(default_factory=dict)
+
+
+@router.post("/functions/{module}/test")
+def test_function(module: str, body: TestIn, request: Request, engine=Depends(objects_api._engine)) -> dict:
+    """Run a function of the file as it is (not published yet) on one object; an action function's edits are
+    only shown. Admins only: it runs code nobody published."""
+    _need_admin(request, "test-run unpublished code")
+    code = fx.workspace_modules(objects_api._root(request)).get(module)
+    if code is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No {fx.FOLDER}/{module}.py")
+    defs, problems = fx.parse(module, code)
+    f = next((d for d in defs if d.name == body.function), None)
+    if f is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No function {body.function} in {module}.py"
+                            + (f" ({problems[0]})" if problems else ""))
+    obj = _object(request, engine, f.on, body.key)
+    if f.kind == "action":
+        edits, output = _run_action(request, engine, f, code, obj, body.params)
+        return {"kind": "action", "edits": edits, "output": output}
+    r = reader(request, engine)
+    try:
+        results, output = fx.run(module, code, [{"function": f.name, "kind": "read", "object": obj}], r.serve)
+    except fx.FunctionError as e:
+        return {"kind": "read", "error": str(e), "output": ""}
+    return {"kind": "read", **results[0], "output": output}
+
+
+@router.post("/functions/{module}/publish")
+def publish_function(module: str, request: Request) -> dict:
+    """Publish the file as it is: from now on its functions run with this code (admins only)."""
+    _need_admin(request, "publish functions")
+    store = objects_api._need_store(request)
+    code = fx.workspace_modules(objects_api._root(request)).get(module)
+    if code is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No {fx.FOLDER}/{module}.py")
+    defs, problems = fx.parse(module, code)
+    if problems:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"Fix {module}.py first: " + "; ".join(problems))
+    if not defs:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"{module}.py has no @function")
+    taken = {f.name: m for m, p in published(request).items() if m != module for f in p["functions"]}
+    clash = [f.name for f in defs if f.name in taken]
+    if clash:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"{', '.join(clash)} is already published in "
+                                                      f"{taken[clash[0]]}.py: function names are unique")
+    try:
+        version = store.publish_function(objects_api._workspace(request), module, code, fx.sha(code),
+                                         objects_api._username(request))
+    except StoreError as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
+    objects_api._audit(request, "function_published", detail={"module": module, "version": version,
+                                                               "functions": [f.name for f in defs]})
+    return {"module": module, "version": version}
+
+
+@router.delete("/functions/{module}/publish")
+def unpublish_function(module: str, request: Request) -> dict:
+    """Stop running a module's functions (the file stays; admins only)."""
+    _need_admin(request, "unpublish functions")
+    store = objects_api._need_store(request)
+    if module not in published(request):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"{module} isn't published")
+    try:
+        version = store.publish_function(objects_api._workspace(request), module, None, None,
+                                         objects_api._username(request))
+    except StoreError as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
+    objects_api._audit(request, "function_unpublished", detail={"module": module, "version": version})
+    return {"module": module, "version": version}
+
+
+# ------------------------------------------------------------ Objects tab: using them
+@router.get("/objects/functions")
+def object_functions(request: Request, type: str | None = None) -> list[dict]:
+    """The published functions on types the user sees (``type``: one type's), each with ``can_run`` for actions."""
+    me = objects_api._user(request)
+    visible = objects_api._visible(request)
+    out = []
+    for m in published(request).values():
+        for f in m["functions"]:
+            if f.on in visible and (type is None or f.on == type):
+                out.append({**f.public(), "can_run": f.kind == "read" or ontology.allows(me, f.allowed, False)})
+    return sorted(out, key=lambda f: (f["on"], f["kind"], f["label"]))
+
+
+@router.post("/objects/{type}/{pk}/functions")
+def object_function_values(type: str, pk: str, request: Request, engine=Depends(objects_api._engine)) -> dict:
+    """The values of the published read functions on this object's type (each run with the user's access)."""
+    obj = _object(request, engine, type, pk)
+    defs = [(f, m["code"]) for m in published(request).values() for f in m["functions"]
+            if f.on == obj["type"] and f.kind == "read"]
+    return {"values": read_values(request, engine, obj, defs, ai=False) if defs else {}}
+
+
+class FunctionRunIn(BaseModel):
+    params: dict = Field(default_factory=dict)
+    reason: str = Field(default="", max_length=2000)
+    apply: bool = False
+
+
+@router.post("/objects/{type}/{pk}/functions/{name}")
+def run_object_function(type: str, pk: str, name: str, body: FunctionRunIn, request: Request,
+                        engine=Depends(objects_api._engine)) -> dict:
+    """Run an action function on an object: ``apply: false`` shows the edits it would make, ``apply: true``
+    runs it again and applies them (checked like an action's, recorded as edits, audited)."""
+    f, code = _published_def(request, name)
+    if f.kind != "action":
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"{name} isn't an action function")
+    if not ontology.allows(objects_api._user(request), f.allowed, False):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, f"You may not run {f.label or f.name}")
+    obj = _object(request, engine, type, pk)
+    if obj["type"] != f.on:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"{name} works on {f.on}, not {obj['type']}")
+    edits, _ = _run_action(request, engine, f, code, obj, body.params)
+    if not body.apply:
+        return {"edits": edits, "applied": False}
+    store = objects_api._need_store(request)
+    grouped: dict[tuple, dict] = defaultdict(dict)
+    for e in edits:
+        grouped[(e["type"], e["key"])][e["property"]] = e["value"]
+    ws, user = objects_api._workspace(request), objects_api._username(request)
+    try:
+        for (t, key), values in grouped.items():
+            store.apply_edit(ws, t, key, f"fn:{f.name}", values, body.reason.strip(), user)
+    except StoreError as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
+    objects_api._audit(request, "function_action", obj["type"], obj["key"], {
+        "function": f.name, "module": f.module, "params": body.params, "reason": body.reason.strip(),
+        "objects": len(grouped), "edits": len(edits)})
+    return {"edits": edits, "applied": True}

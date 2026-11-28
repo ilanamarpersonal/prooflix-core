@@ -4,6 +4,7 @@ import { ProductApp } from "@prooflix/ui/app/product-app"
 import { useInsightiqCommands } from "@/lib/commands"
 import { AuditPage } from "@/pages/audit-page"
 import { ConnectPage } from "@/pages/connect-page"
+import { FunctionsPage } from "@/pages/functions-page"
 import { ObjectRoute, ObjectsPage } from "@/pages/objects-page"
 import { OntologyPage } from "@/pages/ontology-page"
 import { OntologyWizardPage } from "@/pages/ontology-wizard-page"
@@ -19,6 +20,7 @@ export const router = createBrowserRouter(
         { path: "ontology", element: <OntologyPage /> },
         { path: "ontology/new", element: <OntologyWizardPage key="new" /> },
         { path: "ontology/audit", caseSensitive: true, element: <AuditPage /> }, // a type named Audit stays /ontology/Audit
+        { path: "ontology/functions", caseSensitive: true, element: <FunctionsPage /> },
         { path: "ontology/:name", element: <OntologyWizardPage /> },
         { path: "objects", element: <ObjectsPage /> },
         { path: "objects/sets", element: <SetsPage key="new" /> },
