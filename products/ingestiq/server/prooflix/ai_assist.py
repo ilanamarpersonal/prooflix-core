@@ -323,6 +323,54 @@ def suggest_sql_fix(s: Settings, sql: str, error: str, tables: list[dict]) -> di
     }
 
 
+class SqlWrite(BaseModel):
+    """Claude's query for what a user described in words."""
+
+    sql: str = Field(description="One complete DuckDB SELECT that answers the request. Empty when it can't be answered.")
+    explanation: str = Field(description="What the query does, in one or two plain sentences, naming any assumption.")
+
+
+SQL_WRITE_SYSTEM = """You are AI Assist, the assistant built into Prooflix, a data platform. \
+You help in its SQL editor. The editor runs read-only DuckDB SQL over Parquet and \
+Delta tables in a catalog. Only one SELECT statement (WITH ... SELECT is fine) runs \
+at a time; there is no INSERT, UPDATE, DDL, COPY, ATTACH or file access.
+
+A user describes in words what they want to find. You get their request, the catalog's \
+tables with their columns and types, and the query in the editor, if any. Write one \
+query that answers the request:
+- Use only tables and columns that are in the catalog list, written as listed \
+(qualified names such as schema.table, quoted with "" when needed). Prefer the most \
+refined layer that has the data (gold, then silver, then bronze).
+- Use DuckDB syntax and functions. Compare text case-insensitively unless told otherwise.
+- When the request doesn't say how many rows, end with LIMIT 100 (not for a single \
+aggregate row).
+- When the request asks to change the query in the editor ("also filter…", "sort by…"), \
+change that query; otherwise write a new one.
+- If the request is ambiguous, pick the most likely meaning and say which you chose. If \
+the catalog has no data for it, leave sql empty and say what is missing.
+Write the explanation for a data analyst: short and plain, no preamble."""
+
+
+def write_sql(s: Settings, request: str, tables: list[dict], current_sql: str = "") -> dict:
+    """Ask Claude for one SELECT that does what the user described in words. Nothing is run here."""
+    if not request.strip():
+        raise AiAssistError("Describe what you want to find", 422)
+    if len(request) > MAX_QUESTION or len(current_sql) > MAX_TEXT:
+        raise AiAssistError("The description is too long to send (2,000 characters at most)", 413)
+    client = _client(s)
+    prompt = (
+        f"<catalog>\n{_catalog_text(tables)}\n</catalog>\n\n"
+        + (f"<editor_query>\n{current_sql.strip()}\n</editor_query>\n\n" if current_sql.strip() else "")
+        + f"<request>\n{request.strip()}\n</request>"
+    )
+    response = _ask(client, s, SQL_WRITE_SYSTEM, prompt, SqlWrite)
+    out: SqlWrite = response.parsed_output
+    sql = out.sql.strip().rstrip(";").strip()
+    problem = check_select(sql) if sql else None
+    return {"sql": sql, "explanation": out.explanation, "runnable": bool(sql) and problem is None,
+            "problem": problem, "model": response.model}
+
+
 # ------------------------------------------------------------------ failed runs
 class RunHelp(BaseModel):
     """Claude's answer about a failed pipeline run."""

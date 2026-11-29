@@ -573,6 +573,16 @@ export interface SemanticModelFile {
 }
 
 /** AI Assist's answer about a failed SQL query */
+/** AI Assist's query for what the user described in words (nothing run) */
+export interface AiAssistSqlWrite {
+  sql: string
+  explanation: string
+  /** sql is one read-only SELECT */
+  runnable: boolean
+  problem: string | null
+  model: string
+}
+
 export interface AiAssistSqlFix {
   diagnosis: string
   explanation: string

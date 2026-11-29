@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 
 from prooflix import ai_assist
 from prooflix.ai_assist import (AiAssistStore, FileChange, GeneralReply, RunFix, RunHelp, RunReply, SettingChange,
-                                 SettingsFix, SqlFix)
+                                 SettingsFix, SqlFix, SqlWrite)
 from prooflix.config import Settings
 from prooflix.main import create_app
 
@@ -436,3 +436,29 @@ def test_general_answers_say_if_a_fix_applies_and_which_screen_to_open(client, f
     fake.answer = GeneralReply(answer="ClickHouse is down.", can_fix=True, open_screen="none")
     r = c.post("/api/ai-assist/ask", json={"question": "Why is it unreachable?", "page": "ClickHouse"})
     assert r.json()["can_fix"] is True and r.json()["open_screen"] == ""
+
+
+def test_describe_in_words_writes_one_select(client, fake):
+    c = client
+    assert c.post("/api/ai-assist/sql/write", json={"request": "total sales"}).status_code == 409  # no account yet
+    c.put("/api/ai-assist/settings", json={"model": "claude-opus-5-5", "api_key": KEY})
+    fake.answer = SqlWrite(sql="SELECT sum(amount) AS total FROM orders;", explanation="Adds up every order's amount.")
+    r = c.post("/api/ai-assist/sql/write", json={"request": "total sales", "current_sql": "SELECT * FROM orders"})
+    assert r.status_code == 200
+    assert r.json() | {"model": None} == {"sql": "SELECT sum(amount) AS total FROM orders",
+                                          "explanation": "Adds up every order's amount.", "runnable": True,
+                                          "problem": None, "model": None}
+    sent = fake.calls[-1]["messages"][0]["content"]
+    assert "orders (2 rows): order_id BIGINT, amount DOUBLE" in sent and "<request>\ntotal sales" in sent
+    assert "<editor_query>\nSELECT * FROM orders" in sent and "10.0" not in sent  # names only, never rows
+    fake.answer = SqlWrite(sql="DELETE FROM orders", explanation="x")
+    r = c.post("/api/ai-assist/sql/write", json={"request": "remove everything"}).json()
+    assert r["runnable"] is False and "SELECT" in r["problem"]
+    fake.answer = SqlWrite(sql="", explanation="There is no customer table.")
+    r = c.post("/api/ai-assist/sql/write", json={"request": "customers in Haifa"}).json()
+    assert r["sql"] == "" and r["runnable"] is False and "no customer" in r["explanation"]
+    assert c.post("/api/ai-assist/sql/write", json={"request": ""}).status_code == 422
+    c.post("/api/users", json={"username": "carl", "password": GOOD, "tabs": ["catalog"]})
+    c.post("/api/auth/logout")
+    c.post("/api/auth/login", json={"username": "carl", "password": GOOD})
+    assert c.post("/api/ai-assist/sql/write", json={"request": "total sales"}).status_code == 403  # the SQL tab's

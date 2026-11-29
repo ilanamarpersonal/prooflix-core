@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { useLocation, useNavigate } from "react-router"
+import { useMutation } from "@tanstack/react-query"
 import {
   ChevronRight,
   Download,
@@ -15,9 +16,13 @@ import {
   Table2,
   Upload,
   X,
+  Wand2,
+  Check,
+  RotateCw,
 } from "lucide-react"
 
 import { AiAssistSlot, useAiAssistDock } from "@prooflix/ui/ai-assist/dock"
+import { AiAssistIcon } from "@prooflix/ui/ai-assist/icon"
 import { AiAssistSqlPanel, type SqlFailure } from "@/components/ai-assist-sql-panel"
 import { DataGrid } from "@/components/data-grid"
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
@@ -25,8 +30,9 @@ import { PageHeader } from "@prooflix/ui/app/page-header"
 import { Button } from "@prooflix/ui/components/ui/button"
 import { Card } from "@prooflix/ui/components/ui/card"
 import { Skeleton } from "@prooflix/ui/components/ui/skeleton"
+import { Input } from "@prooflix/ui/components/ui/input"
 import { Textarea } from "@prooflix/ui/components/ui/textarea"
-import { ApiError, useSqlQuery, useSqlTables } from "@/lib/api"
+import { ApiError, api, useSqlQuery, useSqlTables } from "@/lib/api"
 import { caretPosition, completeAt, type Completion, type Suggestion } from "@/lib/sql-completion"
 import type { SqlResult, SqlTable } from "@/lib/types"
 import { useFillHeight } from "@prooflix/ui/lib/use-fill-height"
@@ -311,6 +317,17 @@ export function SqlEditorPage() {
         />
 
         <div data-sql-column className="flex min-h-0 min-w-0 flex-col gap-3">
+          {dock.available && (
+            <AssistBar
+              key={active.id}
+              ready={dock.ready}
+              currentSql={active.sql}
+              onAccept={(sql, run) => (run ? editorApi.current?.runSql(sql) : editorApi.current?.setSql(sql))}
+              onNewTab={(sql, request) =>
+                addTab(sql, `AI: ${request.length > 24 ? `${request.slice(0, 24)}…` : request}`)
+              }
+            />
+          )}
           <QueryTabsBar
             tabs={state.tabs}
             active={active.id}
@@ -1148,5 +1165,139 @@ function ResultTable({ result }: { result: SqlResult }) {
       className="md:min-h-0 md:flex-1"
       footerNote={result.truncated ? `Showing the first ${result.row_count.toLocaleString()} rows` : undefined}
     />
+  )
+}
+
+/**
+ * The SQL editor's assistant, as in other SQL editors: describe in words what to find (⌘I / Ctrl+I to get here),
+ * AI Assist proposes a SELECT written from the catalog's table and column names (never rows), and the user reviews
+ * it: Accept puts it in the editor (or runs it), Regenerate asks again, Reject discards it. Nothing changes or runs
+ * before that. A request like "also sort by balance" changes the query in the editor.
+ */
+function AssistBar({
+  ready,
+  currentSql,
+  onAccept,
+  onNewTab,
+}: {
+  ready: boolean
+  currentSql: string
+  onAccept: (sql: string, run: boolean) => void
+  onNewTab: (sql: string, request: string) => void
+}) {
+  const [text, setText] = useState("")
+  const [asked, setAsked] = useState("") // the description the proposal answers
+  const input = useRef<HTMLInputElement>(null)
+  const write = useMutation({ mutationFn: (description: string) => api.aiAssistSqlWrite(description, currentSql) })
+  const ask = (description: string) => {
+    if (!description.trim() || write.isPending) return
+    setAsked(description.trim())
+    write.mutate(description.trim())
+  }
+  const close = () => {
+    write.reset()
+    input.current?.focus()
+  }
+  const done = (fn: () => void) => {
+    fn()
+    write.reset()
+    setText("")
+  }
+
+  // ⌘I / Ctrl+I opens the assistant from anywhere on the page, the editor included
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "i") {
+        e.preventDefault()
+        input.current?.focus()
+      }
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [])
+
+  const r = write.data
+  return (
+    <div className="grid gap-2">
+      <form
+        className="flex items-center gap-2"
+        onSubmit={(e) => {
+          e.preventDefault()
+          ask(text)
+        }}
+      >
+        <div className="relative min-w-0 flex-1">
+          <AiAssistIcon className="pointer-events-none absolute top-2.5 left-2.5 size-4" />
+          <Input
+            ref={input}
+            aria-label="Describe what to find"
+            className="pr-14 pl-8"
+            value={text}
+            disabled={!ready}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => e.key === "Escape" && (write.data || write.error) && close()}
+            placeholder={
+              ready
+                ? currentSql.trim()
+                  ? "Describe what to find, or how to change this query"
+                  : "Describe what to find, e.g. customers in Haifa with accounts over 20,000"
+                : "AI Assist needs a Claude account (Settings & Management → AI Assist)"
+            }
+          />
+          <kbd className="text-muted-foreground pointer-events-none absolute top-2 right-2.5 rounded border px-1.5 text-[10px]">
+            ⌘I
+          </kbd>
+        </div>
+        <Button type="submit" variant="outline" disabled={!ready || !text.trim() || write.isPending}>
+          {write.isPending ? <Loader2 className="animate-spin" /> : <Wand2 />} Generate
+        </Button>
+      </form>
+      {write.error && <ErrorAlert title="AI Assist couldn't write the query" error={write.error} assist={false} />}
+      {r && (
+        <div className="bg-muted/40 grid gap-2 rounded-md border p-3" role="region" aria-label="Proposed query">
+          {r.sql ? (
+            <pre
+              className={cn(
+                "max-h-48 overflow-auto rounded border-l-2 px-3 py-2 font-mono text-xs whitespace-pre-wrap",
+                r.runnable ? "border-emerald-500 bg-emerald-500/10" : "border-destructive bg-destructive/5",
+              )}
+            >
+              {r.sql}
+            </pre>
+          ) : null}
+          <p className={cn("text-xs", r.runnable ? "text-muted-foreground" : "text-destructive")}>
+            {r.runnable
+              ? r.explanation
+              : r.sql
+                ? `This can't run here: ${r.problem}`
+                : r.explanation || "AI Assist couldn't write a query for this."}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {r.runnable && (
+              <>
+                <Button size="sm" onClick={() => done(() => onAccept(r.sql, false))}>
+                  <Check /> Accept
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => done(() => onAccept(r.sql, true))}>
+                  <Play /> Accept and run
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => done(() => onNewTab(r.sql, asked))}>
+                  <Plus /> In a new tab
+                </Button>
+              </>
+            )}
+            <Button size="sm" variant="ghost" disabled={write.isPending} onClick={() => ask(asked)}>
+              <RotateCw /> Regenerate
+            </Button>
+            <Button size="sm" variant="ghost" onClick={close}>
+              <X /> Reject
+            </Button>
+          </div>
+          {r.runnable && currentSql.trim() && (
+            <p className="text-muted-foreground text-[11px]">Accept replaces the query in the editor.</p>
+          )}
+        </div>
+      )}
+    </div>
   )
 }

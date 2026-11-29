@@ -1,5 +1,5 @@
 """``/api/ai-assist`` routes: the Claude account settings (admins), the SQL editor's
-"ask AI Assist" for a failed query (users of the SQL tab) and the same for a failed
+"ask AI Assist" for a failed query and its "describe it in words" (users of the SQL tab), the same for a failed
 pipeline run, with follow-up questions (users of the Pipelines and Ingestion tabs)."""
 
 from __future__ import annotations
@@ -80,6 +80,22 @@ def sql_fix(body: SqlFixIn, request: Request, paths: CatalogPaths = Depends(get_
     tables = [t.model_dump(by_alias=True) for t in _describe(_described_tables(paths))]
     try:
         return ai_assist.suggest_sql_fix(_store(request).get(), body.sql, body.error, tables)
+    except AiAssistError as e:
+        raise _fail(e) from None
+
+
+class SqlWriteIn(BaseModel):
+    request: str = Field(..., min_length=1, max_length=ai_assist.MAX_QUESTION)
+    current_sql: str = Field("", max_length=ai_assist.MAX_TEXT)  # the editor's query, to change it when asked
+
+
+@router.post("/sql/write")
+def sql_write(body: SqlWriteIn, request: Request, paths: CatalogPaths = Depends(get_catalog_paths)) -> dict:
+    """Turn what the user describes in words into one SELECT. Claude gets the description, the editor's query
+    and the catalog's tables and columns (no rows); the query comes back for the user to read and run."""
+    tables = [t.model_dump(by_alias=True) for t in _describe(_described_tables(paths))]
+    try:
+        return ai_assist.write_sql(_store(request).get(), body.request, tables, body.current_sql)
     except AiAssistError as e:
         raise _fail(e) from None
 

@@ -50,6 +50,7 @@ import {
   type SemanticModel,
   type SemanticModelFile,
   type AiAssistSqlFix,
+  type AiAssistSqlWrite,
 } from "./types"
 
 // shared by every product: the API helper, its error and the 401 event
@@ -204,6 +205,11 @@ export const api = {
     request<SqlResult>("/sql/query", { method: "POST", body: JSON.stringify({ sql, limit }) }),
   clickhouseStatus: () => request<ClickHouseStatus>("/clickhouse/status"),
   goldTables: () => request<GoldTable[]>("/clickhouse/gold-tables"),
+  aiAssistSqlWrite: (description: string, currentSql: string) =>
+    request<AiAssistSqlWrite>("/ai-assist/sql/write", {
+      method: "POST",
+      body: JSON.stringify({ request: description, current_sql: currentSql }),
+    }),
   aiAssistSqlFix: (sql: string, error: string) =>
     request<AiAssistSqlFix>("/ai-assist/sql/fix", { method: "POST", body: JSON.stringify({ sql, error }) }),
   semanticModel: () => request<SemanticModelFile>("/semantic"),
