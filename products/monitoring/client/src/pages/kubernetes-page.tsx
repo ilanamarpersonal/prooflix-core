@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useNavigate, useParams, useSearchParams } from "react-router"
-import { AlertTriangle, BellPlus, CheckCheck, Pencil, PlugZap, RefreshCw, Search, Trash2, X } from "lucide-react"
+import { AlertTriangle, BellPlus, CheckCheck, Pencil, PlugZap, RefreshCw, Search, Trash2 } from "lucide-react"
 
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { PageHeader } from "@prooflix/ui/app/page-header"
@@ -1141,12 +1141,14 @@ function AlertsView() {
                       ) : (
                         <Button
                           variant="ghost"
-                          size="sm"
+                          size="icon"
+                          aria-label={`Dismiss the ${e.rule} alert of ${formatDateTime(e.at)}`}
+                          title="Dismiss"
                           loading={dismiss.isPending && dismiss.variables?.[0] === e.id}
                           disabled={dismiss.isPending}
                           onClick={() => dismiss.mutate([e.id])}
                         >
-                          <X /> Dismiss
+                          <Trash2 />
                         </Button>
                       )}
                     </TableCell>
