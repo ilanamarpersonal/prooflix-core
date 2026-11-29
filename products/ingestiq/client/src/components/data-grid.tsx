@@ -23,9 +23,9 @@ function formatCell(v: unknown) {
 }
 
 /**
- * A result grid: numeric columns (every non-null value is a number) are
- * right-aligned, headers included, and rows are shown one page at a time
- * with the pager in the bottom-right corner.
+ * A result grid: every column is left-aligned, headers included (numeric columns, where every non-null value
+ * is a number, use equal-width digits), and rows are shown one page at a time with the pager in the bottom-right
+ * corner.
  */
 export function DataGrid({
   columns,
@@ -94,10 +94,7 @@ export function DataGrid({
                 <th
                   key={i}
                   scope="col"
-                  className={cn(
-                    "text-muted-foreground h-9 px-3 font-medium whitespace-nowrap",
-                    numeric[i] ? "text-right" : "text-left",
-                  )}
+                  className={cn("text-muted-foreground h-9 px-3 text-left font-medium whitespace-nowrap")}
                 >
                   {c}
                 </th>
@@ -115,13 +112,7 @@ export function DataGrid({
               visible.map((row, r) => (
                 <tr key={start + r} className="hover:bg-muted/50 border-b last:border-0">
                   {columns.map((_, c) => (
-                    <td
-                      key={c}
-                      className={cn(
-                        "px-3 py-2 whitespace-nowrap",
-                        numeric[c] ? "text-right tabular-nums" : "text-left",
-                      )}
-                    >
+                    <td key={c} className={cn("px-3 py-2 text-left whitespace-nowrap", numeric[c] && "tabular-nums")}>
                       {formatCell(row[c])}
                     </td>
                   ))}
