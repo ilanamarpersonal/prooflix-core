@@ -20,7 +20,7 @@ import {
 } from "lucide-react"
 
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
-import { Pager } from "@/components/pager"
+import { Pager } from "@prooflix/ui/components/pager"
 import { PageHeader } from "@prooflix/ui/app/page-header"
 import { productHref } from "@prooflix/ui/lib/products"
 import { Badge } from "@prooflix/ui/components/ui/badge"
@@ -40,7 +40,7 @@ import {
   useAuthStatus,
 } from "@/lib/api"
 import type { AlertChannel, AlertChannelKind, AlertEvent, AlertRule, AlertRuleIn } from "@/lib/types"
-import { usePagination } from "@/lib/use-pagination"
+import { usePagination } from "@prooflix/ui/lib/use-pagination"
 import { cn, formatDateTime } from "@/lib/utils"
 
 const NEW = "\u0000new"

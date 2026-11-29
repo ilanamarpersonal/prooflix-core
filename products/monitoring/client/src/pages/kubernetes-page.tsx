@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useNavigate, useParams, useSearchParams } from "react-router"
 import { AlertTriangle, BellPlus, Pencil, PlugZap, RefreshCw, Search, Trash2 } from "lucide-react"
 
@@ -12,7 +12,9 @@ import { Input } from "@prooflix/ui/components/ui/input"
 import { Skeleton } from "@prooflix/ui/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@prooflix/ui/components/ui/table"
 import { Tabs, TabsList, TabsTrigger } from "@prooflix/ui/components/ui/tabs"
+import { Pager } from "@prooflix/ui/components/pager"
 import { productHref } from "@prooflix/ui/lib/products"
+import { usePagination } from "@prooflix/ui/lib/use-pagination"
 
 import { Meter, UsageChart } from "@/components/usage-chart"
 import {
@@ -393,14 +395,12 @@ function NodesView({ usage, snapshot }: { usage: Usage; snapshot: Snapshot }) {
 }
 
 // ------------------------------------------------------------ pods
-const PAGE = 100
 
 function PodsView({ usage, snapshot }: { usage: Usage; snapshot: Snapshot }) {
   const [params, setParams] = useSearchParams()
   const namespace = params.get("namespace") ?? ""
   const [query, setQuery] = useState("")
   const [sort, setSort] = useState<Resource>("memory")
-  const [shown, setShown] = useState(PAGE)
   const [open, setOpen] = useState<string | null>(null)
   const pods = useMemo(
     () =>
@@ -409,6 +409,9 @@ function PodsView({ usage, snapshot }: { usage: Usage; snapshot: Snapshot }) {
         .sort((a, b) => b[sort] - a[sort]),
     [snapshot.pods, namespace, query, sort],
   )
+  const pager = usePagination(pods, 10)
+  const { setPage } = pager
+  useEffect(() => setPage(1), [namespace, query, sort]) // a new filter or order starts at the first page
   const ns = snapshot.namespaces.find((n) => n.name === namespace)
   return (
     <div className="space-y-4">
@@ -422,7 +425,6 @@ function PodsView({ usage, snapshot }: { usage: Usage; snapshot: Snapshot }) {
             if (e.target.value) next.set("namespace", e.target.value)
             else next.delete("namespace")
             setParams(next, { replace: true })
-            setShown(PAGE)
           }}
         >
           <option value="">All namespaces ({snapshot.pods.length} pods)</option>
@@ -486,7 +488,7 @@ function PodsView({ usage, snapshot }: { usage: Usage; snapshot: Snapshot }) {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {pods.slice(0, shown).map((p) => {
+              {pager.items.map((p) => {
                 const key = `pod/${p.namespace}/${p.name}`
                 return (
                   <PodRow
@@ -508,11 +510,7 @@ function PodsView({ usage, snapshot }: { usage: Usage; snapshot: Snapshot }) {
               )}
             </TableBody>
           </Table>
-          {pods.length > shown && (
-            <Button variant="ghost" className="mt-2" onClick={() => setShown(shown + PAGE)}>
-              Show more ({pods.length - shown} left)
-            </Button>
-          )}
+          <Pager pagination={pager} label="pods" />
         </CardContent>
       </Card>
     </div>
@@ -789,6 +787,9 @@ function LimitEditor({
     String(initial.kind === "percent" ? initial.threshold : +(initial.threshold / size).toPrecision(6)),
   )
   const set = (patch: Partial<LimitIn>) => setForm((f) => ({ ...f, ...patch }))
+  const suggestedName = `${{ node: "Node", namespace: "Namespace", pod: "Pod" }[form.scope]} ${
+    form.resource === "cpu" ? "CPU" : "memory"
+  } high`
   const threshold = form.kind === "percent" ? Number(amount) : Number(amount) * size
   const submit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -806,8 +807,15 @@ function LimitEditor({
               required
               maxLength={100}
               value={form.name}
-              placeholder="Node memory high"
+              placeholder={`${suggestedName} (Tab to use)`}
               onChange={(e) => set({ name: e.target.value })}
+              onKeyDown={(e) => {
+                // Tab in an empty name takes the suggestion, like an autocomplete; Tab again moves on
+                if (e.key === "Tab" && !e.shiftKey && !form.name) {
+                  e.preventDefault()
+                  set({ name: suggestedName })
+                }
+              }}
             />
           </Field>
           <div className="flex flex-wrap gap-4">
@@ -994,7 +1002,7 @@ function LimitEditor({
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <label className="block space-y-1.5">
+    <label className="flex flex-col gap-1.5">
       <span className="text-sm font-medium">{label}</span>
       {children}
     </label>

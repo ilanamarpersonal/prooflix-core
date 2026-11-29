@@ -19,7 +19,7 @@ import {
 
 import { DbIcon } from "@/components/db-icon"
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
-import { Pager } from "@/components/pager"
+import { Pager } from "@prooflix/ui/components/pager"
 import { activeRunsByPipeline } from "@/components/running-badge"
 import { PageHeader } from "@prooflix/ui/app/page-header"
 import { StatusBadge } from "@/components/status-badge"
@@ -48,7 +48,7 @@ import {
 import { describeCron } from "@/lib/schedule"
 import type { DbConnection, DbKind, IngestionJob, JobTable, SourceTable } from "@/lib/types"
 import { TERMINAL_STATUSES } from "@/lib/types"
-import { usePagination } from "@/lib/use-pagination"
+import { usePagination } from "@prooflix/ui/lib/use-pagination"
 import { cn, formatDateTime } from "@/lib/utils"
 
 const selectClass =

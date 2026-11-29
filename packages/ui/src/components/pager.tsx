@@ -1,7 +1,7 @@
 import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from "lucide-react"
 
-import { Button } from "@prooflix/ui/components/ui/button"
-import { PAGE_SIZES, type Pagination } from "@/lib/use-pagination"
+import { Button } from "./ui/button"
+import { PAGE_SIZES, type Pagination } from "../lib/use-pagination"
 
 /** Footer under a paged table: rows per page, the range shown, and page buttons. */
 export function Pager<T>({ pagination, label = "rows" }: { pagination: Pagination<T>; label?: string }) {
