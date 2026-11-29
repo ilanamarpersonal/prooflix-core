@@ -93,7 +93,7 @@ export interface LimitIn {
   /** a percentage, or cores (CPU) or bytes (memory) */
   threshold: number
   severity: "info" | "warning" | "critical"
-  /** [] = every channel of the Alerts tab */
+  /** [] = every channel (Settings & Management → Notifications) */
   channels: string[]
   /** above the limit for this long before an alert (0: the first sample) */
   sustained_minutes: number

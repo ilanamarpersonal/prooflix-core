@@ -39,7 +39,7 @@ import {
   useAlertRules,
   useAuthStatus,
 } from "@/lib/api"
-import type { AlertChannel, AlertChannelKind, AlertEvent, AlertRule, AlertRuleIn } from "@/lib/types"
+import type { AlertChannel, AlertEvent, AlertRule, AlertRuleIn } from "@/lib/types"
 import { usePagination } from "@prooflix/ui/lib/use-pagination"
 import { cn, formatDateTime } from "@/lib/utils"
 
@@ -70,7 +70,6 @@ const SEVERITY_STYLE: Record<string, string> = {
 
 /** Raise alerts when a task log line matches a message format, and send them to channels. */
 export function AlertsPage() {
-  const [editingChannel, setEditingChannel] = useState<string | null>(null)
   const [editingRule, setEditingRule] = useState<string | null>(null)
   const channels = useAlertChannels()
   const rules = useAlertRules()
@@ -120,7 +119,7 @@ export function AlertsPage() {
             />
           )}
           <RulesCard rules={rules} channels={channels.data ?? []} onEdit={setEditingRule} editing={editingRule} />
-          <ChannelsCard channels={channels} editing={editingChannel} setEditing={setEditingChannel} />
+          <ChannelsCard channels={channels} />
         </TabsContent>
       </Tabs>
     </div>
@@ -541,248 +540,45 @@ function CheckChip({ on, onClick, children }: { on: boolean; onClick: () => void
 }
 
 // ------------------------------------------------------------ channels
-function ChannelsCard({
-  channels,
-  editing,
-  setEditing,
-}: {
-  channels: ReturnType<typeof useAlertChannels>
-  editing: string | null
-  setEditing: (id: string | null) => void
-}) {
+/** The channels alerts can go to, read-only: they are added and changed in Settings & Management → Notifications. */
+function ChannelsCard({ channels }: { channels: ReturnType<typeof useAlertChannels> }) {
   const kinds = useAlertKinds()
-  const remove = useAlertMutation((id: string) => api.deleteAlertChannel(id))
-  const [tests, setTests] = useState<Record<string, { ok: boolean; text: string } | "pending">>({})
-  const test = async (id: string) => {
-    setTests((t) => ({ ...t, [id]: "pending" }))
-    try {
-      const r = await api.testAlertChannel(id)
-      setTests((t) => ({
-        ...t,
-        [id]: r.ok ? { ok: true, text: "test alert sent" } : { ok: false, text: r.error ?? "failed" },
-      }))
-    } catch (e) {
-      setTests((t) => ({ ...t, [id]: { ok: false, text: (e as Error).message } }))
-    }
-  }
   const labelOf = (k: string) => kinds.data?.channels.find((c) => c.kind === k)?.label ?? k
+  const manage = productHref("settings", "/notifications")
   return (
     <Card className="gap-0 overflow-hidden py-0">
       <CardHeader className="flex flex-row items-center gap-3 border-b px-4 py-3">
         <Send className="text-primary size-4" />
         <CardTitle className="flex-1 text-base">Channels</CardTitle>
-        <Button variant="outline" size="sm" onClick={() => setEditing(NEW)} disabled={editing !== null}>
-          <Plus /> Add channel
+        <Button variant="outline" size="sm" asChild>
+          <a href={manage}>
+            <Settings2 /> Manage in Settings
+          </a>
         </Button>
       </CardHeader>
-      {editing !== null && kinds.data && (
-        <ChannelForm
-          key={editing}
-          kinds={kinds.data.channels}
-          current={editing === NEW ? null : (channels.data?.find((c) => c.id === editing) ?? null)}
-          onDone={(saved) => {
-            setEditing(null)
-            if (saved) void test(saved)
-          }}
-        />
-      )}
       {channels.isLoading ? (
         <Skeleton className="m-4 h-16" />
       ) : !channels.data?.length ? (
-        editing === null && (
-          <p className="text-muted-foreground p-4 text-sm">
-            No channels yet. Add an Email, Slack, Microsoft Teams or webhook channel for alerts to go to. Webhook URLs
-            and passwords stay on the Prooflix server.
-          </p>
-        )
+        <p className="text-muted-foreground p-4 text-sm">
+          No channels yet: alerts are only recorded.{" "}
+          <a className="text-primary underline-offset-4 hover:underline" href={manage}>
+            Add Email, Slack, Microsoft Teams or webhook channels in Settings & Management → Notifications
+          </a>
+          .
+        </p>
       ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Channel</TableHead>
-              <TableHead>Type</TableHead>
-              <TableHead>Sends to</TableHead>
-              <TableHead>Test</TableHead>
-              <TableHead className="w-0" />
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {channels.data.map((c) => {
-              const Icon = CHANNEL_ICONS[c.kind]
-              const t = tests[c.id]
-              return (
-                <TableRow key={c.id}>
-                  <TableCell>
-                    <div className="font-medium">{c.name}</div>
-                    <div className="text-muted-foreground font-mono text-xs">{c.id}</div>
-                  </TableCell>
-                  <TableCell>
-                    <span className="flex items-center gap-2">
-                      <Icon className="size-4" /> {labelOf(c.kind)}
-                    </span>
-                  </TableCell>
-                  <TableCell className="text-muted-foreground max-w-64 text-xs break-all whitespace-normal">
-                    {c.kind === "email"
-                      ? c.config.recipients
-                      : c.kind === "webhook"
-                        ? "a webhook URL"
-                        : `a ${labelOf(c.kind)} webhook`}
-                  </TableCell>
-                  <TableCell className="max-w-72 text-xs whitespace-normal">
-                    {t === "pending" ? (
-                      <Loader2 className="size-4 animate-spin" />
-                    ) : t ? (
-                      <span
-                        className={cn("flex items-start gap-1", t.ok ? "text-status-succeeded" : "text-destructive")}
-                      >
-                        {t.ok ? <CheckCircle2 className="size-4 shrink-0" /> : <XCircle className="size-4 shrink-0" />}
-                        {t.text}
-                      </span>
-                    ) : (
-                      <span className="text-muted-foreground">not tested</span>
-                    )}
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex justify-end gap-1.5">
-                      <Button size="sm" variant="outline" onClick={() => test(c.id)} disabled={t === "pending"}>
-                        <Send /> Test
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        aria-label={`Edit ${c.name}`}
-                        onClick={() => setEditing(c.id)}
-                        disabled={editing !== null}
-                      >
-                        <Pencil />
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        aria-label={`Delete ${c.name}`}
-                        onClick={() => window.confirm(`Delete the channel ${c.name}?`) && remove.mutate(c.id)}
-                      >
-                        <Trash2 />
-                      </Button>
-                    </div>
-                  </TableCell>
-                </TableRow>
-              )
-            })}
-          </TableBody>
-        </Table>
-      )}
-      {remove.error && (
-        <div className="p-4 pt-0">
-          <ErrorAlert title="Not deleted" error={remove.error} />
+        <div className="flex flex-wrap gap-2 p-4">
+          {channels.data.map((c) => {
+            const Icon = CHANNEL_ICONS[c.kind]
+            return (
+              <Badge key={c.id} variant="outline" className="gap-1.5 py-1 font-normal" title={labelOf(c.kind)}>
+                <Icon className="size-3.5" /> {c.name}
+              </Badge>
+            )
+          })}
         </div>
       )}
     </Card>
-  )
-}
-
-const DEFAULTS: Record<string, Record<string, string>> = {
-  email: { smtp_port: "587", security: "starttls" },
-}
-
-function ChannelForm({
-  kinds,
-  current,
-  onDone,
-}: {
-  kinds: AlertChannelKind[]
-  current: AlertChannel | null
-  onDone: (saved: string | null) => void
-}) {
-  const [kind, setKind] = useState<AlertChannelKind["kind"]>(current?.kind ?? "slack")
-  const [id, setId] = useState(current?.id ?? "")
-  const [name, setName] = useState(current?.name ?? "")
-  const [config, setConfig] = useState<Record<string, string>>(current?.config ?? DEFAULTS[kind] ?? {})
-  const spec = kinds.find((k) => k.kind === kind)!
-  const save = useAlertMutation(() => api.saveAlertChannel(id, { kind, name, config }))
-  const missing = !id || spec.fields.some((f) => f.required && !(config[f.key] ?? "").trim())
-
-  return (
-    <div className="bg-muted/30 grid gap-4 border-b px-4 py-4 text-sm">
-      <div role="radiogroup" aria-label="Channel type" className="flex flex-wrap gap-1.5">
-        {kinds.map((k) => {
-          const Icon = CHANNEL_ICONS[k.kind]
-          return (
-            <button
-              key={k.kind}
-              type="button"
-              role="radio"
-              aria-checked={k.kind === kind}
-              disabled={!!current && current.kind !== k.kind}
-              onClick={() => {
-                setKind(k.kind)
-                setConfig(DEFAULTS[k.kind] ?? {})
-              }}
-              className={cn(
-                "flex items-center gap-2 rounded-md border px-3 py-1.5 text-sm disabled:opacity-40",
-                k.kind === kind
-                  ? "border-primary bg-primary text-primary-foreground"
-                  : "text-muted-foreground hover:bg-accent",
-              )}
-            >
-              <Icon className="size-4" /> {k.label}
-            </button>
-          )
-        })}
-      </div>
-      <div className="flex flex-wrap items-start gap-4">
-        <Field label="Id">
-          <Input
-            className="w-40 font-mono"
-            value={id}
-            disabled={!!current}
-            onChange={(e) => setId(e.target.value.toLowerCase())}
-            placeholder="ops-slack"
-          />
-        </Field>
-        <Field label="Name">
-          <Input className="w-48" value={name} onChange={(e) => setName(e.target.value)} placeholder="#data-alerts" />
-        </Field>
-        {spec.fields.map((f) => (
-          <Field key={f.key} label={f.label + (f.required ? "" : " (optional)")}>
-            {f.key === "security" ? (
-              <select
-                className={cn(selectClass, "w-36")}
-                value={config[f.key] ?? "starttls"}
-                onChange={(e) => setConfig((c) => ({ ...c, [f.key]: e.target.value }))}
-              >
-                <option value="starttls">STARTTLS</option>
-                <option value="ssl">SSL/TLS</option>
-                <option value="none">None</option>
-              </select>
-            ) : (
-              <Input
-                type={f.secret ? "password" : f.key === "smtp_port" ? "number" : "text"}
-                autoComplete={f.secret ? "new-password" : "off"}
-                className={f.key === "url" || f.key === "recipients" ? "w-96" : f.key === "smtp_port" ? "w-24" : "w-48"}
-                value={config[f.key] ?? ""}
-                onFocus={(e) => f.secret && e.target.value === "********" && e.target.select()}
-                onChange={(e) => setConfig((c) => ({ ...c, [f.key]: e.target.value }))}
-                placeholder={f.key === "url" && kind === "slack" ? "https://hooks.slack.com/services/…" : undefined}
-              />
-            )}
-          </Field>
-        ))}
-      </div>
-      {save.error && <ErrorAlert title="Not saved" error={save.error} />}
-      <div className="flex items-center gap-2">
-        <Button
-          onClick={() => save.mutate(undefined, { onSuccess: () => onDone(id) })}
-          disabled={save.isPending || missing}
-        >
-          {save.isPending && <Loader2 className="animate-spin" />} Save and test
-        </Button>
-        <Button variant="ghost" onClick={() => onDone(null)}>
-          Cancel
-        </Button>
-        <span className="text-muted-foreground text-xs">Saving sends a test alert to the channel.</span>
-      </div>
-    </div>
   )
 }
 

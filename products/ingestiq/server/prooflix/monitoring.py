@@ -11,8 +11,8 @@ each sample the limits are checked.
   (cores, bytes). Percentages are of a node's allocatable capacity, of a pod's limits (the sum of
   its containers' limits; a pod with a container without a limit has none, so only absolute
   values apply to it) and, for a namespace, of the whole cluster's allocatable capacity.
-- **Alerts** go through the Alerts tab's machinery (``alerts.py``): its channels, its delivery and
-  its Recent alerts. A limit alerts once every sample of a target has been at or above it for
+- **Alerts** go through the alerts engine (``alerts.py``): the channels of Settings & Management →
+  Notifications, their delivery and IngestIQ's Recent alerts. A limit alerts once every sample of a target has been at or above it for
   ``sustained_minutes`` (a spike doesn't), then not again for that target until
   ``cooldown_seconds`` have passed; crossings in between are counted. Falling back below the limit
   records nothing; the target can alert again. After a restart the minutes are counted again from
@@ -105,7 +105,7 @@ def check_limit(limit: dict, channel_ids: set[str]) -> dict:
         raise ValueError("cooldown: 0 to 86400 seconds")
     unknown = [c for c in out["channels"] if c not in channel_ids]
     if unknown:
-        raise ValueError(f"Unknown channel {', '.join(unknown)}; add it in IngestIQ's Alerts tab")
+        raise ValueError(f"Unknown channel {', '.join(unknown)}; add it in Settings & Management → Notifications")
     return out
 
 

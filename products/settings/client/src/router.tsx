@@ -4,6 +4,7 @@ import { ProductApp } from "@prooflix/ui/app/product-app"
 
 import { useSettingsCommands } from "@/lib/commands"
 import { AiAssistPage } from "@/pages/ai-assist-page"
+import { NotificationsPage } from "@/pages/notifications-page"
 import { SystemPage } from "@/pages/system-page"
 import { UsersPage } from "@/pages/users-page"
 
@@ -15,6 +16,7 @@ export const router = createBrowserRouter(
       element: <ProductApp productId="settings" useCommands={useSettingsCommands} />,
       children: [
         { path: "system", element: <SystemPage /> },
+        { path: "notifications", element: <NotificationsPage /> },
         { path: "users", element: <UsersPage /> },
         { path: "ai-assist", element: <AiAssistPage /> },
       ],

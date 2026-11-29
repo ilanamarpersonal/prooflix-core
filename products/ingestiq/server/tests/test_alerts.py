@@ -124,22 +124,22 @@ def test_api_and_a_run_that_raises_an_alert(client, monkeypatch):
     c = client
     sent = []
     monkeypatch.setattr(c.app.state.alerts, "sender", lambda ch, ev: sent.append(ev))
-    assert c.put("/api/alerts/channels/ops", json={"kind": "webhook", "config": {"url": "https://example.com/h"}}).status_code == 200
+    assert c.put("/api/notifications/channels/ops", json={"kind": "webhook", "config": {"url": "https://example.com/h"}}).status_code == 200
     assert c.get("/api/alerts/channels").json()[0]["config"]["url"] == MASK
     assert c.post("/api/alerts/try", json={"pattern": "ALERT {severity}: {message}", "line": "ALERT critical: x"}).json() == {
         "matches": True, "fields": {"severity": "critical", "message": "x"}}
     r = c.post("/api/alerts/rules", json={"name": "Tank", "pattern": "ALERT {severity}: {message}", "severity": "critical"})
     assert r.status_code == 201
     assert c.post("/api/alerts/rules", json={"name": "x", "pattern": "x", "channels": ["nope"]}).status_code == 422
-    assert c.delete("/api/alerts/channels/ops").status_code == 204  # a rule for "all channels" doesn't hold it
-    c.put("/api/alerts/channels/ops", json={"kind": "webhook", "config": {"url": "https://example.com/h"}})
+    assert c.delete("/api/notifications/channels/ops").status_code == 204  # a rule for "all channels" doesn't hold it
+    c.put("/api/notifications/channels/ops", json={"kind": "webhook", "config": {"url": "https://example.com/h"}})
     run = c.post("/api/pipelines/noisy/runs", json={}).json()
     assert _wait_for(lambda: c.get(f"/api/runs/{run['id']}").json()["status"] == "SUCCEEDED")
     assert _wait_for(lambda: len(sent) == 1)
     assert sent[0]["fields"] == {"severity": "critical", "message": "tank empty"} and sent[0]["pipeline"] == "noisy"
     hist = c.get("/api/alerts/history").json()
     assert hist[0]["rule"] == "Tank" and hist[0]["deliveries"]["ops"]["kind"] == "webhook"
-    assert c.post("/api/alerts/channels/ops/test").json() == {"ok": True, "error": None}
+    assert c.post("/api/notifications/channels/ops/test").json() == {"ok": True, "error": None}
 
 
 def test_only_admins_or_users_given_alerts_can_create_alerts(tmp_path: Path):
@@ -177,3 +177,76 @@ def test_delete_history_route(client):
     assert c.post("/api/alerts/history/delete", json={"ids": ["x1"]}).json() == {"deleted": 1}
     assert c.post("/api/alerts/history/delete", json={}).json() == {"deleted": 1}
     assert c.get("/api/alerts/history").json() == []
+
+
+MAIL = {"smtp_host": "smtp.example.com", "smtp_port": "587", "security": "starttls", "username": "bot",
+        "password": "s3cret", "sender": "prooflix@example.com"}
+
+
+def test_two_mailing_lists_from_one_email_channel_duplicated(tmp_path: Path):
+    store = AlertStore(tmp_path)
+    store.save_channel("ops-mail", "email", "Ops list", {**MAIL, "recipients": "ops@example.com,  dba@example.com"})
+    store.save_channel("biz-mail", "email", "Business list", {**MAIL, "password": MASK, "recipients": "biz@example.com"},
+                       copy_from="ops-mail")
+    chans = store.snapshot()["channels"]
+    assert chans["ops-mail"]["config"]["recipients"] == "ops@example.com, dba@example.com"
+    assert chans["biz-mail"]["config"]["password"] == "s3cret"  # kept from the copy
+    sent = []
+    engine = AlertEngine(store, sender=lambda ch, ev: sent.append(ch["config"]))
+    assert engine.test_channel("biz-mail") == {"ok": True, "error": None}
+    assert sent[0]["recipients"] == "biz@example.com" and sent[0]["smtp_host"] == "smtp.example.com"
+
+    def fail(ch, ev):
+        raise RuntimeError(f"login refused for {ch['config']['password']}")
+
+    engine.sender = fail
+    assert "s3cret" not in engine.test_channel("ops-mail")["error"]
+
+
+def test_duplicating_a_channel_keeps_its_secret(tmp_path: Path):
+    store = AlertStore(tmp_path)
+    store.save_channel("ops", "slack", "Ops", SLACK)
+    store.save_channel("ops-2", "slack", "Ops 2", {"url": MASK}, copy_from="ops")
+    assert store.snapshot()["channels"]["ops-2"]["config"]["url"] == SLACK["url"]
+    with pytest.raises(ValueError, match="already"):
+        store.save_channel("ops", "slack", "Ops", {"url": MASK}, copy_from="ops-2")
+
+
+def test_notifications_api_and_who_may_change_channels(tmp_path: Path):
+    ws = tmp_path / "ws"
+    (ws / "pipelines").mkdir(parents=True)
+    settings = Settings(workspace=ws, home=tmp_path / "home", scheduler=False, catalog=tmp_path / "c", auth=True)
+    with TestClient(create_app(settings)) as c:
+        c.post("/api/auth/setup", json={"username": "boss", "password": "Secret123"})
+        kinds = c.get("/api/notifications/kinds").json()
+        email = next(k for k in kinds["channels"] if k["kind"] == "email")
+        assert email["fields"][0]["key"] == "smtp_host" and email["fields"][-1]["key"] == "recipients"
+        r = c.put("/api/notifications/channels/mail", json={"kind": "email", "name": "Ops list",
+                                                            "config": {**MAIL, "recipients": "ops@example.com"}})
+        assert r.status_code == 200 and r.json()["config"]["password"] == MASK
+        assert c.put("/api/notifications/channels/ops", json={"kind": "slack", "name": "Ops", "config": SLACK}
+                     ).status_code == 200
+        r = c.put("/api/notifications/channels/data", json={"kind": "slack", "name": "Data", "config": {"url": MASK},
+                                                            "copy_from": "ops"})
+        assert r.status_code == 200 and r.json()["config"]["url"] == MASK
+        assert c.put("/api/notifications/channels/x", json={"kind": "slack", "config": {"url": MASK},
+                                                            "copy_from": "nope"}).status_code == 404
+        c.post("/api/alerts/rules", json={"name": "Tank", "pattern": "x", "channels": ["ops"]})
+        c.post("/api/monitoring/limits", json={"name": "Node memory", "resource": "memory", "scope": "node",
+                                               "threshold": 80, "channels": ["data"]})
+        used = {ch["id"]: ch["used_by"] for ch in c.get("/api/notifications/channels").json()}
+        assert used == {"data": ["limit Node memory"], "mail": [], "ops": ["rule Tank"]}
+        assert c.delete("/api/notifications/channels/data").status_code == 409  # a limit sends to it
+        assert c.delete("/api/notifications/channels/ops").status_code == 409  # a rule sends to it
+        # the Alerts tab reads the channels to choose among them, but changes them only in Notifications
+        assert c.put("/api/alerts/channels/ops", json={"kind": "slack", "config": SLACK}).status_code == 405
+        for name, tabs in (("ops", ["alerts"]), ("notify", ["notifications"])):
+            c.post("/api/users", json={"username": name, "password": "Secret123", "tabs": tabs})
+        c.post("/api/auth/logout")
+        c.post("/api/auth/login", json={"username": "ops", "password": "Secret123"})
+        assert c.get("/api/alerts/channels").status_code == 200
+        assert c.get("/api/notifications/channels").status_code == 403
+        assert c.put("/api/notifications/channels/x", json={"kind": "slack", "config": SLACK}).status_code == 403
+        c.post("/api/auth/logout")
+        c.post("/api/auth/login", json={"username": "notify", "password": "Secret123"})
+        assert c.get("/api/notifications/channels").json()[1]["config"]["password"] == MASK

@@ -465,7 +465,7 @@ def test_api_usage_limits_and_alerts(client, monkeypatch):
     assert c.get("/api/monitoring/status").json()["state"] == "starting"
     sent = []
     monkeypatch.setattr(c.app.state.alerts, "sender", lambda ch, ev: sent.append((ch["name"], ev)))
-    c.put("/api/alerts/channels/ops", json={"kind": "webhook", "name": "Ops", "config": {"url": "https://example.com/h"}})
+    c.put("/api/notifications/channels/ops", json={"kind": "webhook", "name": "Ops", "config": {"url": "https://example.com/h"}})
     channels = c.get("/api/monitoring/channels").json()
     assert channels == [{"id": "ops", "name": "Ops", "kind": "webhook"}]  # never the URL
     body = {"name": "Node memory", "resource": "memory", "scope": "node", "threshold": 20, "sustained_minutes": 0,

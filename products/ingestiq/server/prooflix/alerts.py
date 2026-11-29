@@ -2,11 +2,13 @@
 
 The Alerts tab defines:
 
-- **Channels**, where alerts go: ``email`` (an SMTP server and recipients),
-  ``slack`` (an incoming webhook), ``teams`` (a Microsoft Teams workflow webhook)
-  and ``webhook`` (any HTTP endpoint, which gets the alert as JSON). Their URLs and
-  passwords are secrets: kept in ``PROOFLIX_HOME/alerts.json`` (mode 600) and
-  returned masked.
+- **Channels**, where alerts go: ``email`` (an SMTP server and a mailing list), ``slack``
+  (an incoming webhook), ``teams`` (a Microsoft Teams workflow webhook) and ``webhook``
+  (any HTTP endpoint, which gets the alert as JSON), each with a name to choose it by.
+  Several channels of a kind can differ in one setting only (two Slack groups, two mailing
+  lists): a duplicate keeps the source's secrets. They are set in Settings & Management →
+  Notifications (``api/notifications.py``). URLs and passwords are secrets: kept in
+  ``PROOFLIX_HOME/alerts.json`` (mode 600) and returned masked.
 - **Rules**: a log message format such as ``ALERT {severity}: {message}`` (``{name}``
   matches any text and becomes a field of the alert) or a regular expression,
   the pipelines it watches (none chosen: all), and the channels it notifies (none
@@ -74,6 +76,9 @@ CHANNEL_KINDS: dict[str, tuple[str, list[tuple[str, str, bool, bool]]]] = {
         ("authorization", "Authorization header (optional)", True, False),
     ]),
 }
+
+
+EMAIL = re.compile(r"^[^@\s,]+@[^@\s,]+$")
 
 
 class AlertsFileError(RuntimeError):
@@ -154,7 +159,7 @@ def check_channel(kind: str, config: dict) -> dict:
         if not out["smtp_port"].isdigit() or not 0 < int(out["smtp_port"]) < 65536:
             raise ValueError("Port: 1 to 65535")
         recipients = [r.strip() for r in out["recipients"].split(",") if r.strip()]
-        if not recipients or not all(re.match(r"^[^@\s,]+@[^@\s,]+$", r) for r in [*recipients, out["sender"]]):
+        if not recipients or not all(EMAIL.match(r) for r in [*recipients, out["sender"]]):
             raise ValueError("From and To need valid email addresses")
         out["recipients"] = ", ".join(recipients)
     return out
@@ -226,13 +231,16 @@ class AlertStore:
             return self._cache[1]
 
     # channels
-    def save_channel(self, cid: str, kind: str, name: str, config: dict) -> dict:
+    def save_channel(self, cid: str, kind: str, name: str, config: dict, copy_from: str | None = None) -> dict:
+        """Save a channel; ``copy_from`` (a duplicate's source) gives the secrets left masked."""
         if not ID_PATTERN.match(cid):
             raise ValueError("id: lowercase letters, digits, _ and -, starting with a letter")
         cfg = check_channel(kind, config)
         with self._lock:
             data = self._read()
-            old = data["channels"].get(cid, {})
+            old = data["channels"].get(cid) or data["channels"].get(copy_from or "", {})
+            if copy_from and cid in data["channels"]:
+                raise ValueError(f"There is a channel {cid} already: choose another id")
             for key, _label, secret, _req in CHANNEL_KINDS[kind][1]:
                 if secret and cfg.get(key) == MASK:  # keep the saved secret
                     cfg[key] = old.get("config", {}).get(key, "")
@@ -384,9 +392,10 @@ def _clean_error(e: Exception, channel: dict) -> str:
     text = str(getattr(e, "reason", None) or e) or type(e).__name__
     if isinstance(e, urllib.error.HTTPError):
         text = f"HTTP {e.code} {e.reason}"
-    for key, _l, secret, _r in CHANNEL_KINDS[channel["kind"]][1]:
+    secrets = [k for k, _l, secret, _r in CHANNEL_KINDS[channel["kind"]][1] if secret]
+    for key in secrets:
         value = channel["config"].get(key)
-        if secret and value:
+        if value:
             text = text.replace(value, MASK)  # never show a webhook URL or password
     return text[:300]
 
@@ -446,7 +455,7 @@ class AlertEngine:
         if note is not None:
             event["note"] = note
         elif not channels:
-            event["note"] = "no channels: add one in the Alerts tab"
+            event["note"] = "no channels: add one in Settings & Management → Notifications"
         self.store.add_history(event)
         for cid, ch in channels.items():
             self._pool.submit(self._deliver, event["id"], cid, ch, dict(event))
@@ -471,7 +480,7 @@ class AlertEngine:
         ch = data["channels"].get(cid)
         if ch is None:
             raise KeyError(cid)
-        event = {"id": "test", "at": _now(), "rule_id": "", "rule": "Test from the Alerts tab", "severity": "info",
+        event = {"id": "test", "at": _now(), "rule_id": "", "rule": "Test from Prooflix", "severity": "info",
                  "pipeline": "-", "run_id": "-", "task": "-", "line": "This is a test alert from Prooflix.",
                  "fields": {}, "suppressed": 0}
         try:

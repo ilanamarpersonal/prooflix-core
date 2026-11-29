@@ -136,13 +136,6 @@ export const api = {
       body: JSON.stringify({ question, explanation, turns }),
     }),
   alertChannels: () => request<AlertChannel[]>("/alerts/channels"),
-  saveAlertChannel: (id: string, body: { kind: string; name: string; config: Record<string, string> }) =>
-    request<AlertChannel>(`/alerts/channels/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(body) }),
-  deleteAlertChannel: (id: string) => request<void>(`/alerts/channels/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  testAlertChannel: (id: string) =>
-    request<{ ok: boolean; error: string | null }>(`/alerts/channels/${encodeURIComponent(id)}/test`, {
-      method: "POST",
-    }),
   alertRules: () => request<AlertRule[]>("/alerts/rules"),
   saveAlertRule: (id: string | null, body: AlertRuleIn) =>
     id

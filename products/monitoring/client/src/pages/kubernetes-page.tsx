@@ -639,11 +639,11 @@ function LimitsView({ usage }: { usage: Usage }) {
         <p className="text-muted-foreground max-w-3xl text-sm">
           A limit raises an alert once every sample (one each {usage.interval_seconds} s) has been at or above it for
           the minutes you choose, so a short spike doesn't, then not again for that node, namespace or pod until its
-          cooldown is over. Alerts go to the channels of{" "}
-          <a className="underline-offset-4 hover:underline" href={productHref("ingestiq", "/alerts")}>
-            IngestIQ's Alerts tab
+          cooldown is over. Alerts go by Email, Slack, Microsoft Teams or webhook to the channels set in{" "}
+          <a className="underline-offset-4 hover:underline" href={productHref("settings", "/notifications")}>
+            Settings & Management → Notifications
           </a>{" "}
-          and appear in its Recent alerts.
+          and appear in IngestIQ's Recent alerts too.
         </p>
         {editing === null && (
           <Button onClick={() => setEditing("new")}>
@@ -959,31 +959,39 @@ function LimitEditor({
             {channels.length === 0 ? (
               <p className="text-muted-foreground text-sm">
                 No channels yet: alerts are only recorded.{" "}
-                <a className="underline-offset-4 hover:underline" href={productHref("ingestiq", "/alerts")}>
-                  Add a channel in IngestIQ's Alerts tab
+                <a className="underline-offset-4 hover:underline" href={productHref("settings", "/notifications")}>
+                  Add an Email or Slack channel in Settings & Management → Notifications
                 </a>
                 .
               </p>
             ) : (
-              <div className="flex flex-wrap gap-2">
-                <CheckChip on={form.channels.length === 0} onClick={() => set({ channels: [] })}>
-                  Every channel
-                </CheckChip>
-                {channels.map((c) => (
-                  <CheckChip
-                    key={c.id}
-                    on={form.channels.includes(c.id)}
-                    onClick={() =>
-                      set({
-                        channels: form.channels.includes(c.id)
-                          ? form.channels.filter((x) => x !== c.id)
-                          : [...form.channels, c.id],
-                      })
-                    }
-                  >
-                    {c.name}
-                  </CheckChip>
-                ))}
+              <div className="flex flex-wrap items-center gap-3">
+                <select
+                  className={cn(selectClass, "w-72 max-w-full")}
+                  value={form.channels.length === 0 ? "" : form.channels.length === 1 ? form.channels[0] : KEEP}
+                  onChange={(e) => {
+                    if (e.target.value !== KEEP) set({ channels: e.target.value ? [e.target.value] : [] })
+                  }}
+                >
+                  <option value="">Every channel</option>
+                  {channels.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                  {form.channels.length > 1 && (
+                    // a limit saved with several channels keeps them until another choice is made
+                    <option value={KEEP}>
+                      {form.channels.map((id) => channels.find((c) => c.id === id)?.name ?? id).join(", ")}
+                    </option>
+                  )}
+                </select>
+                <a
+                  className="text-muted-foreground text-xs underline-offset-4 hover:underline"
+                  href={productHref("settings", "/notifications")}
+                >
+                  Manage channels
+                </a>
               </div>
             )}
           </Field>
@@ -1015,20 +1023,6 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   return (
     <label className="flex flex-col gap-1.5">
       <span className="text-sm font-medium">{label}</span>
-      {children}
-    </label>
-  )
-}
-
-function CheckChip({ on, onClick, children }: { on: boolean; onClick: () => void; children: React.ReactNode }) {
-  return (
-    <label
-      className={cn(
-        "flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-sm",
-        on ? "border-primary bg-primary/10" : "text-muted-foreground",
-      )}
-    >
-      <input type="checkbox" className="accent-primary size-4" checked={on} onChange={onClick} />
       {children}
     </label>
   )
@@ -1163,6 +1157,8 @@ function AlertsView() {
     </div>
   )
 }
+
+const KEEP = "__several__" // the option for a limit saved with several channels
 
 /** A card holding a table that reaches down to the bottom of the window (on wider screens), its pager at the
  * card's foot; the table scrolls sideways inside it when it's wider than the card. */

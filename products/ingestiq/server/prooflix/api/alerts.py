@@ -1,13 +1,13 @@
-"""``/api/alerts`` routes: channels, rules and recent alerts (the Alerts tab)."""
+"""``/api/alerts`` routes: rules and recent alerts (IngestIQ's Alerts tab), and the channels' list for
+choosing among them. Channels are added and changed in Settings & Management → Notifications
+(``notifications.py``)."""
 
 from __future__ import annotations
-
-import asyncio
 
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel
 
-from ..alerts import CHANNEL_KINDS, SEVERITIES, AlertEngine, AlertStore, match, public_channel
+from ..alerts import CHANNEL_KINDS, SEVERITIES, AlertStore, match, public_channel
 
 router = APIRouter(prefix="/api/alerts", tags=["alerts"])
 
@@ -16,18 +16,8 @@ def _store(request: Request) -> AlertStore:
     return request.app.state.alert_store
 
 
-def _engine(request: Request) -> AlertEngine:
-    return request.app.state.alerts
-
-
 def _bad(e: ValueError) -> HTTPException:
     return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e))
-
-
-class ChannelIn(BaseModel):
-    kind: str
-    name: str = ""
-    config: dict = {}  # secrets as "********" keep the saved value
 
 
 class RuleIn(BaseModel):
@@ -62,33 +52,6 @@ def kinds() -> dict:
 @router.get("/channels")
 def list_channels(request: Request) -> list[dict]:
     return [public_channel(cid, ch) for cid, ch in sorted(_store(request).snapshot()["channels"].items())]
-
-
-@router.put("/channels/{cid}")
-def save_channel(cid: str, body: ChannelIn, request: Request) -> dict:
-    try:
-        return public_channel(cid, _store(request).save_channel(cid, body.kind, body.name, body.config))
-    except ValueError as e:
-        raise _bad(e) from None
-
-
-@router.delete("/channels/{cid}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_channel(cid: str, request: Request) -> None:
-    try:
-        _store(request).delete_channel(cid)
-    except KeyError:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No channel {cid}") from None
-    except ValueError as e:
-        raise HTTPException(status.HTTP_409_CONFLICT, str(e)) from None
-
-
-@router.post("/channels/{cid}/test")
-async def test_channel(cid: str, request: Request) -> dict:
-    """Send a test alert to the channel now."""
-    try:
-        return await asyncio.to_thread(_engine(request).test_channel, cid)
-    except KeyError:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No channel {cid}") from None
 
 
 @router.get("/rules")

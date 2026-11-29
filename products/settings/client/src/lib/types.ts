@@ -48,3 +48,34 @@ export interface AiAssistSettingsIn {
 
 // the signed-in user, shared by every product
 export type { AuthStatus, AuthUser as AppUser } from "@prooflix/ui/auth/api"
+
+/** A setting of a channel kind or of the mail server */
+export interface NotifyField {
+  key: string
+  label: string
+  secret: boolean
+  required: boolean
+}
+
+export interface ChannelKind {
+  kind: "email" | "slack" | "teams" | "webhook"
+  label: string
+  fields: NotifyField[]
+}
+
+export interface Channel {
+  id: string
+  kind: ChannelKind["kind"]
+  name: string
+  /** secrets are "********" */
+  config: Record<string, string>
+  /** the alert rules and Monitoring limits that send to it, e.g. "rule Tank", "limit Node memory" */
+  used_by: string[]
+}
+
+export interface ChannelIn {
+  kind: ChannelKind["kind"]
+  name: string
+  config: Record<string, string>
+  copy_from?: string
+}

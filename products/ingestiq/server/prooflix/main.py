@@ -22,6 +22,7 @@ from . import __version__
 from .api import clickhouse as clickhouse_api, ingestion as ingestion_api, pipelines, runs, schedules, sql, system, workspace as workspace_api
 from .alerts import AlertsFileError
 from .api import alerts as alerts_api
+from .api import notifications as notifications_api
 from .api import ai_assist as ai_assist_api
 from .ai_assist import AiAssistFileError, AiAssistStore
 from .api import semantic as semantic_api
@@ -136,6 +137,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(clickhouse_api.router)
     app.include_router(ingestion_api.router)
     app.include_router(alerts_api.router)
+    app.include_router(notifications_api.router)
     app.include_router(monitoring_api.router)
     app.include_router(semantic_api.router)
     app.include_router(functions_api.router)  # functions on objects (before the object routes)

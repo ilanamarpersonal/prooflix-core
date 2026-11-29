@@ -124,7 +124,8 @@ flowchart TB
 | `link_pipelines.py` | The pipelines of computed links: one per link (`pipelines/object-link-<type>-<link>.yaml`), a Python task calling the platform task `prooflix.tasks.link_tables:build` on the link's schedule; written or removed when its type is published or unpublished |
 | `api/ontology.py` | The Object Model and Objects tabs' routes, on one locked-down DuckDB per request (the SQL Editor's) |
 | `alerts.py` | Alerts: message formats (`{field}` templates or regular expressions), channels (Email over SMTP, Slack, Teams, webhook) and rules in `PROOFLIX_HOME/alerts.json`, the engine that checks task log lines, cooldowns, delivery on background threads, and the history |
-| `api/alerts.py` | The Alerts tab's routes |
+| `api/alerts.py` | IngestIQ's Alerts tab's routes: rules, recent alerts, the channels' list |
+| `api/notifications.py` | Settings & Management's Notifications tab: the channels alerts go to |
 | `kube.py` | A read-only Kubernetes API client on the standard library: in-cluster service account first (the token read on every request), then `KUBECONFIG` / `~/.kube/config` (token or client certificate; `exec` and `auth-provider` plugins are never run), and parsing of CPU and memory quantities |
 | `monitoring_sources.py` | Monitoring's sources behind one interface (`read` a snapshot; Prometheus also `range`): metrics-server (metrics API for usage, core API for node capacity and pod limits) and Prometheus (PromQL over kube-state-metrics, cAdvisor and node-exporter; none, basic or bearer sign-in) |
 | `monitoring_history.py` | The samples: `prooflix_monitoring_sample` in the object model's database (30 s samples for 24 hours, 5-minute averages and peaks for 7 days, older rows deleted), or the last hour in memory without one; reads average into about 240 points per series |
@@ -407,10 +408,12 @@ locked-down DuckDB, stopped after 30 seconds.
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | `/api/alerts/kinds` | | Channel types (`email`, `slack`, `teams`, `webhook`) with their fields, and the severities |
-| GET | `/api/alerts/channels` | | `[{id, kind, name, config}]`; secrets (`url`, `password`, `authorization`) are `********` |
-| PUT | `/api/alerts/channels/{id}` | `{kind, name, config}` | The channel; `********` keeps a saved secret. Slack URLs must be `https://hooks.slack.com/…`, Teams `https://…` |
-| DELETE | `/api/alerts/channels/{id}` | | `204`; `409` while a rule names it |
-| POST | `/api/alerts/channels/{id}/test` | | `{ok, error}` after sending a test alert (errors never show the secret) |
+| GET | `/api/alerts/channels` | | `[{id, kind, name, config}]` for choosing a rule's channels; secrets are `********`. Channels are changed under `/api/notifications` |
+| GET | `/api/notifications/kinds` | | Channel types with their fields (an email channel: SMTP server, port, security, user, password, From, To) |
+| GET | `/api/notifications/channels` | | `[{id, kind, name, config, used_by}]`: secrets (`url`, `password`, `authorization`) `********`; `used_by` names the alert rules and Monitoring limits that send to it |
+| PUT | `/api/notifications/channels/{id}` | `{kind, name, config, copy_from}` | The channel; `********` keeps a saved secret, or with `copy_from` (Duplicate) the source channel's. Slack URLs must be `https://hooks.slack.com/…`, Teams `https://…`; `422` for a `copy_from` id that exists already |
+| DELETE | `/api/notifications/channels/{id}` | | `204`; `409` while a rule or a Monitoring limit sends to it |
+| POST | `/api/notifications/channels/{id}/test` | | `{ok, error}` after sending a test alert (errors never show a secret) |
 | GET / POST | `/api/alerts/rules` | `{name, enabled, mode, pattern, severity, pipelines, channels, cooldown_seconds}` | Rules; `mode` is `format` (text with `{fields}`) or `regex`; empty `pipelines` / `channels` mean all |
 | PUT / DELETE | `/api/alerts/rules/{id}` | as above | The rule / `204` |
 | POST | `/api/alerts/try` | `{mode, pattern, line}` | `{matches, fields}` (nothing is sent) |
