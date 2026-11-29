@@ -23,7 +23,7 @@ otherwise.
 | server code | `uv run --directory products/ingestiq/server --extra spark pytest -q` |
 | client code or `packages/ui` | `cd products/ingestiq/client && npx tsc -b` |
 | client code or `packages/ui` | `npm --prefix products/ingestiq/client run build` |
-| portal, InsightIQ, Settings or `packages/ui` | `npm --prefix products/<portal|insightiq|settings>/client run build` (and `npx tsc -b` in it) |
+| portal, InsightIQ, Settings, Monitoring or `packages/ui` | `npm --prefix products/<portal|insightiq|settings|monitoring>/client run build` (and `npx tsc -b` in it) |
 | formatting of files you touched | `npx prettier --no-semi --print-width 120 --check <files>` |
 | dependencies in any `package.json` | `npm install` at the root, then commit `package-lock.json` |
 

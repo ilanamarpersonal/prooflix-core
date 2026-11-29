@@ -281,6 +281,37 @@ PARAMS: tuple[_Param, ...] = (
         secret=True,
     ),
     _Param(
+        "PROOFLIX_PROMETHEUS_URL",
+        "Prometheus that Monitoring reads Kubernetes CPU and memory and their history from (it needs "
+        "kube-state-metrics, the kubelet's cAdvisor metrics and node-exporter).",
+        "not set: metrics-server",
+        lambda s: s.prometheus_url,
+        _parse_http_url,
+    ),
+    _Param(
+        "PROOFLIX_PROMETHEUS_USER",
+        "Prometheus user, for basic sign-in.",
+        "none",
+        lambda s: s.prometheus_user or None,
+        _parse_text,
+    ),
+    _Param(
+        "PROOFLIX_PROMETHEUS_PASSWORD",
+        "Password of that Prometheus user (never shown).",
+        "none",
+        lambda s: s.prometheus_password or None,
+        _parse_text,
+        secret=True,
+    ),
+    _Param(
+        "PROOFLIX_PROMETHEUS_TOKEN",
+        "A bearer token for Prometheus instead of a user and password (never shown).",
+        "none",
+        lambda s: s.prometheus_token or None,
+        _parse_text,
+        secret=True,
+    ),
+    _Param(
         "PROOFLIX_CLICKHOUSE_PUBLIC_URL",
         "Where people outside connect to query ClickHouse (shown in the ClickHouse tab).",
         "the ClickHouse URL",

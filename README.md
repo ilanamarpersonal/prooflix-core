@@ -14,6 +14,7 @@ products/    one folder per product (a monorepo)
   portal/    the enterprise portal: sign-in and product tiles (client only) → docs/client.md
   insightiq/ InsightIQ: the Object Model, objects built from bronze, silver or gold tables (client only)
   settings/  Settings & Management: System, Users, AI Assist settings (client only; linked from the portal)
+  monitoring/ Monitoring: Kubernetes CPU and memory, alerts on limits (client only)
 packages/    code shared by the products
   ui/        @prooflix/ui: theme, shadcn/ui components, product shell
 deploy/      Helm chart and Terraform                → docs/deployment.md
@@ -118,7 +119,7 @@ The full reference is in [docs/server.md](docs/server.md#configuration).
 
 Prooflix asks everyone to sign in, on the **portal** at `/`. After sign-in the portal shows a
 tile for each product the user can open (IngestIQ: ingestion, pipelines, SQL, catalog,
-semantic model, ClickHouse; InsightIQ: the Object Model and its objects), with a **Settings & Management** link (System, Users, AI Assist settings)
+semantic model, ClickHouse; InsightIQ: the Object Model and its objects; Monitoring: Kubernetes CPU and memory), with a **Settings & Management** link (System, Users, AI Assist settings)
 for admins and users with the System tab, and every
 product has a product switcher in its top bar. A user can open a product when they have one
 of its tabs. On the first start, the sign-in page creates the first **admin** (there is no
@@ -261,7 +262,7 @@ uv run pytest
 ## Run on Kubernetes (Helm)
 
 The [Dockerfile](products/ingestiq/Dockerfile) builds one image: the server, which also serves
-the portal (`/`), IngestIQ (`/ingestiq/`) and InsightIQ (`/insightiq/`) and Settings & Management (`/settings/`) on port 8000. The chart in
+the portal (`/`), IngestIQ (`/ingestiq/`), InsightIQ (`/insightiq/`), Monitoring (`/monitoring/`) and Settings & Management (`/settings/`) on port 8000. The chart in
 [deploy/helm/prooflix](deploy/helm/prooflix) runs it as a single pod (run
 history and the scheduler live in the server process, so it must not be scaled
 up) with the workspace and catalog on a persistent volume at `/data`.

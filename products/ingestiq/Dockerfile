@@ -1,13 +1,13 @@
 # syntax=docker/dockerfile:1
 # IngestIQ in one image: the FastAPI server, which also serves the built React
 # clients: the portal at / (sign-in, product tiles), IngestIQ under /ingestiq/,
-# InsightIQ under /insightiq/ and Settings & Management under /settings/. Build from the repository root, which is the context
+# InsightIQ under /insightiq/, Monitoring under /monitoring/ and Settings & Management under /settings/. Build from the repository root, which is the context
 # (the client uses the shared packages/ui); Dockerfile.dockerignore keeps it small:
 #
 #   docker build -t prooflix:dev -f products/ingestiq/Dockerfile .
 #
 # The repository layout is kept under /app (products/ingestiq/server, its client/dist,
-# products/portal, products/insightiq and products/settings client/dist), because
+# products/portal, products/insightiq, products/monitoring and products/settings client/dist), because
 # server/prooflix/config.py finds the clients
 # relative to the product folder.
 #
@@ -27,15 +27,19 @@ COPY products/ingestiq/client/package.json products/ingestiq/client/
 COPY products/portal/client/package.json products/portal/client/
 COPY products/insightiq/client/package.json products/insightiq/client/
 COPY products/settings/client/package.json products/settings/client/
+COPY products/monitoring/client/package.json products/monitoring/client/
 RUN npm ci --workspace @prooflix/ingestiq-client --workspace @prooflix/portal-client \
-    --workspace @prooflix/insightiq-client --workspace @prooflix/settings-client --include-workspace-root
+    --workspace @prooflix/insightiq-client --workspace @prooflix/settings-client \
+    --workspace @prooflix/monitoring-client --include-workspace-root
 COPY packages/ui/ packages/ui/
 COPY products/ingestiq/client/ products/ingestiq/client/
 COPY products/portal/client/ products/portal/client/
 COPY products/insightiq/client/ products/insightiq/client/
 COPY products/settings/client/ products/settings/client/
+COPY products/monitoring/client/ products/monitoring/client/
 RUN npm run build --workspace @prooflix/ingestiq-client --workspace @prooflix/portal-client \
-    --workspace @prooflix/insightiq-client --workspace @prooflix/settings-client
+    --workspace @prooflix/insightiq-client --workspace @prooflix/settings-client \
+    --workspace @prooflix/monitoring-client
 
 # --- Stage 2: the Python server -----------------------------------------------
 FROM python:3.12-slim
@@ -77,6 +81,7 @@ COPY --from=client /src/products/ingestiq/client/dist /app/products/ingestiq/cli
 COPY --from=client /src/products/portal/client/dist /app/products/portal/client/dist
 COPY --from=client /src/products/insightiq/client/dist /app/products/insightiq/client/dist
 COPY --from=client /src/products/settings/client/dist /app/products/settings/client/dist
+COPY --from=client /src/products/monitoring/client/dist /app/products/monitoring/client/dist
 
 # Workspaces (each a folder of pipelines, code and run history) and the catalog
 # live under /data, which the Helm chart mounts as a persistent volume.

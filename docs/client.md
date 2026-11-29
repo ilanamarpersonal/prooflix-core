@@ -1,17 +1,18 @@
 # Client
 
-Prooflix has four single-page React apps: the **portal** (`products/portal/client`, at `/`),
+Prooflix has five single-page React apps: the **portal** (`products/portal/client`, at `/`),
 **IngestIQ** (`products/ingestiq/client`, at `/ingestiq/`: Pipelines, Ingestion, Workspace,
 SQL Editor, Catalog, Semantic model, ClickHouse, Alerts), **InsightIQ**
 (`products/insightiq/client`, at `/insightiq/`: Object Model and Objects) and **Settings & Management**
 (`products/settings/client`, at `/settings/`: System, Users, AI Assist settings; dev server
-port 5176). The screens below are described
+port 5176) and **Monitoring** (`products/monitoring/client`, at `/monitoring/`: the Kubernetes tab; dev server
+port 5177). The screens below are described
 together; each belongs to the product that has its tab. Their look and frame come from the
 shared package `packages/ui` (`@prooflix/ui`), which every product uses (principle 25):
 
 | `@prooflix/ui` | What it holds |
 |---|---|
-| `styles.css` | theme tokens (light and dark), status colours, radius, base styles |
+| `styles.css` | theme tokens (light and dark), status colours, chart colours (`chart-cpu`, `chart-memory`), radius, base styles |
 | `components/ui/*` | shadcn/ui primitives: alert, badge, button (with `loading`: a spinner in place of its icons, not clickable, while work goes on), card, input, label, separator, skeleton, table, tabs, textarea |
 | `components/icon-tile`, `components/theme-toggle` | menu icon tiles; the light/dark switch (`setTheme`) |
 | `layout/product-shell` | the frame of every product: top bar (logo, product name, actions), grouped side menu, theme switch |
@@ -123,7 +124,7 @@ page loads (`productHref`); the SQL Editor also accepts a query as `/ingestiq/sq
 
 **AI Assist on every screen.** When AI Assist is set up (or for an admin, who can set it up), every screen has an **AI Assist** panel on the right. It starts hidden. The top bar has an **Ask AI Assist…** box (next to the search box): Enter opens the panel and asks right away, on the run page about that run, elsewhere in the general chat (in the SQL Editor it appears under the SQL panel). The button beside the box shows and hides the panel, as does **›** in it, and the panel keeps its conversation while hidden; a red dot on the button means the screen shows an error. On small screens only the button shows. A divider on its left edge sets its width (drag, or focus it and use the arrow keys; double-click resets), remembered in the browser. The expand button in its header makes it fill the screen under the top bar (the page is hidden but kept, the conversation in a centred column); the same button or **Esc** shrinks it back, and so does opening another page (an object link in an answer, the menu). The choice is remembered in the browser; small screens don't show the button, where the panel covers the screen anyway. It opens by itself when something fails: a failed run (run page), a failed query (SQL Editor), or any error message a screen shows (a save, import, test or delete that fails), once per error. On the run page and in the SQL Editor it holds their own AI Assist; on other screens it is a chat about Prooflix and the current screen, which offers to explain the error the screen shows. It goes step by step: first the offer to explain the screen's error, then the explanation, and only after an answer that says a setting change might fix the problem do users with the System tab get **Do you want AI Assist to fix it?** (not after plain questions or explanations). When an answer points to a screen ("take me to ClickHouse"), it has an **Open …** button for it (only screens the user has): it proposes System tab settings to change (shown as current → new, never secrets) and steps to do yourself; **Apply changes** saves the settings and **Restart server** applies them. Each question sends the question, the screen's name and that error (values that look like secrets masked) to Claude, never data. On wide screens (1280 px and up) it is a column beside the page; on narrower ones it slides over the page from the right.
 
-Each product's sidebar is its one menu: IngestIQ's is grouped into **Build** (Pipelines, Ingestion, Workspace), **Data** (SQL Editor, Catalog, Semantic model, ClickHouse) and **Monitor** (Alerts), Settings & Management's into **Platform** (System, AI Assist) and **Access** (Users); a user sees the tabs an admin gave them, and the product switcher in the top bar moves between products. **Collapse** shrinks it to an icon rail (remembered in the browser). The top bar has the search box: **Ctrl+K / ⌘K** opens the command palette, which jumps to any page of the product and runs actions (dark mode, sign out), plus the product's own: in IngestIQ pipelines, ingestion jobs, tables (open in the Catalog or query in the SQL Editor) and recent runs (run a pipeline or a job, new pipeline, new query), in Settings add user, offering only what the user's tabs allow. On small screens the menu is a row of icons in the top bar. Each section remembers the last page you
+Each product's sidebar is its one menu: IngestIQ's is grouped into **Build** (Pipelines, Ingestion, Workspace), **Data** (SQL Editor, Catalog, Semantic model, ClickHouse) and **Monitor** (Alerts), Settings & Management's into **Platform** (System, AI Assist) and **Access** (Users), Monitoring's into **Cluster** (Kubernetes); a user sees the tabs an admin gave them, and the product switcher in the top bar moves between products. **Collapse** shrinks it to an icon rail (remembered in the browser). The top bar has the search box: **Ctrl+K / ⌘K** opens the command palette, which jumps to any page of the product and runs actions (dark mode, sign out), plus the product's own: in IngestIQ pipelines, ingestion jobs, tables (open in the Catalog or query in the SQL Editor) and recent runs (run a pipeline or a job, new pipeline, new query), in Settings add user, offering only what the user's tabs allow. On small screens the menu is a row of icons in the top bar. Each section remembers the last page you
 opened in it.
 
 ```mermaid
@@ -307,6 +308,37 @@ When `client/dist` exists, the Python server serves it at
 one process. Old links at the root (`/pipelines/...`) are redirected to `/ingestiq/...`. The page is
 served with `no-cache` and the hashed assets as immutable, so a reload always
 picks up a new build.
+
+## Monitoring (`products/monitoring/client`)
+
+Monitoring, served at `/monitoring/`, has one tab, **Kubernetes** (`monitoring`), with five views under
+`/kubernetes/<view>`:
+
+- **Overview**: the cluster's CPU and memory (percent of allocatable, an area chart of the history the server
+  keeps), the nodes with usage bars (amber from 75%, red from 90%) and the namespaces using the most memory.
+- **Nodes**: a card per node with CPU and memory, bars and charts.
+- **Pods**: every pod, filtered by namespace (`?namespace=`, with that namespace's charts) and name, sorted by
+  memory or CPU, as a percentage of its limits when it has them; a row opens the pod's charts.
+- **Limits**: the limits (CPU or memory; nodes, namespaces or pods by name or `*` pattern; a percentage or an
+  absolute value in millicores, cores, MiB or GiB; severity, minutes above it, cooldown, channels of IngestIQ's
+  Alerts tab), with the targets above each now. **Add limit** (also a search command) opens the editor;
+  `?new=1` opens it directly. The tab shows a red count of firing alerts.
+- **Alerts**: the alerts limits raised and resolved, with each channel's delivery.
+
+A range picker in the header (**Last hour**, 6 hours, 24 hours, 7 days; `?range=`, kept across views) sets every
+chart; ranges there is no history for are disabled (in memory only the last hour: the status line says to set
+`PROOFLIX_DATABASE_URL`). The status line names the source (Prometheus or metrics-server and its context), when it
+last sampled and where history is kept, with a warning when samples can't be stored in the database. Limits are
+set in minutes above the limit (**For (minutes)**). Usage refreshes every 15 s; **Refresh now** samples the
+cluster at once. Without credentials the views show a
+**Kubernetes isn't configured** card that says how to set it up (in-cluster, a kubeconfig, or Prometheus) and **Check again**; after a failed poll an error
+with the time of the last good data. IngestIQ's Alerts tab shows these alerts too, linked to the Limits view.
+
+```bash
+cd products/monitoring/client
+npm run dev        # http://localhost:5177, proxies /api to the Python server
+npm run build      # type-check and build to client/dist (served at /monitoring/ by the server)
+```
 
 ## Portal (`products/portal/client`)
 

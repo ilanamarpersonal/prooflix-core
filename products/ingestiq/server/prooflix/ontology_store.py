@@ -81,6 +81,13 @@ class OntologyStore:
         """Queries are written with ? placeholders; PostgreSQL (pg8000) wants %s."""
         return sql if self.kind == "sqlite" else sql.replace("?", "%s")
 
+    # for other stores that keep their tables in this database (monitoring_history.py)
+    def cursor(self):
+        return self._cursor()
+
+    def sql(self, sql: str) -> str:
+        return self._sql(sql)
+
     def _ensure(self) -> None:
         if self._ready:
             return

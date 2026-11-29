@@ -5,7 +5,8 @@ A monorepo with one folder per product under `products/`. Today: `products/inges
 shadcn/ui, Vite). `products/portal` (the enterprise portal at `/`: sign-in and product tiles; client only,
 served by IngestIQ's server) and `products/insightiq` (data insights at `/insightiq/`: the
 Object Model (an ontology) and Objects tabs; see `docs/insightiq-ontology-design.md`) and `products/settings` (Settings & Management at
-`/settings/`: System, Users, AI Assist settings). The portal, InsightIQ and Settings are clients only; their API is
+`/settings/`: System, Users, AI Assist settings) and `products/monitoring` (Monitoring at `/monitoring/`: Kubernetes
+CPU and memory, alerts on limits). The portal, InsightIQ, Settings and Monitoring are clients only; their API is
 in IngestIQ's server. Shared: `packages/ui` (`@prooflix/ui`: theme,
 shadcn/ui components, the product shell every product uses), `deploy/` (Helm, Terraform),
 `docs/`. Pipelines, task code and data live in the workspace repository `../prooflix-assets-bundle`. Read
@@ -28,8 +29,9 @@ run both on the change in parallel, fix every `blocker` (architect) and `critica
 ## Working conventions
 
 - After every code change: build the client (`npm --prefix products/ingestiq/client run build`, and
-  `npm --prefix products/portal/client run build` / `products/insightiq/client` / `products/settings/client` for those
-  products; all four when `packages/ui` changed) when it
+  `npm --prefix products/portal/client run build` / `products/insightiq/client` / `products/settings/client` /
+  `products/monitoring/client` for those
+  products; all five when `packages/ui` changed) when it
   changed, restart the `prooflix-server` preview, and refresh the browser.
 - InsightIQ's object model keeps versions, actions' edits and its audit log in PostgreSQL: locally the
   `prooflix-postgres` preview (Docker), set as `PROOFLIX_DATABASE_URL` / `_USER` / `_PASSWORD` in System.

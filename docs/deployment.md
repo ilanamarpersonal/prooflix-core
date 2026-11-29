@@ -2,8 +2,8 @@
 
 Prooflix ships as **one container**: the FastAPI server, which also serves the
 built React clients on port 8000: the portal at `/` (sign-in, product tiles),
-IngestIQ under `/ingestiq/`, InsightIQ under `/insightiq/` and Settings & Management
-under `/settings/`. The repository has three layers on top of
+IngestIQ under `/ingestiq/`, InsightIQ under `/insightiq/`, Monitoring under `/monitoring/` and
+Settings & Management under `/settings/`. The repository has three layers on top of
 each other:
 
 ```mermaid
@@ -29,7 +29,7 @@ flowchart LR
   start without downloading anything. Rebuild the image now and then for Java
   security updates. The repository layout is kept under `/app`
   (`/app/products/ingestiq/server`, `/app/products/ingestiq/client/dist`,
-  `/app/products/portal/client/dist`, `/app/products/insightiq/client/dist`, `/app/products/settings/client/dist`), because the server finds the clients
+  `/app/products/portal/client/dist`, `/app/products/insightiq/client/dist`, `/app/products/settings/client/dist`, `/app/products/monitoring/client/dist`), because the server finds the clients
   relative to its product folder.
 * Runs as a non-root user (uid 10001) with
   `prooflix serve --host 0.0.0.0 --port 8000`.
@@ -56,12 +56,14 @@ flowchart TB
 | Persistent volume at `/data` | Workspaces (pipelines, code, run history), the catalog and the active choice survive restarts. The claim has `helm.sh/resource-policy: keep`. |
 | Startup, liveness and readiness probes on `/api/health` | The pod only gets traffic once the server answers. |
 | `terminationGracePeriodSeconds: 60` | Running tasks get time to finish their current step on shutdown. |
+| A read-only service account for Monitoring (`monitoring.enabled`, default on) | Monitoring reads node and pod usage (`metrics.k8s.io`, so the cluster needs metrics-server), node capacity and pod limits: a ClusterRole with `get` and `list` on `nodes` and `pods` in the core and metrics API groups, nothing else. Off: the pod mounts no Kubernetes token at all and Monitoring says it isn't configured. |
 | Ingress off by default | There is no login; reach it with `kubectl port-forward` or an internal Ingress. |
 
 Main values: `image.repository/tag/pullPolicy`, `prooflix.scheduler`,
 `prooflix.maxDepth`, `prooflix.startDate`, `prooflix.extraEnv`,
 `persistence.size/storageClass/existingClaim`, `sourceData.*`, `dataLake.*`,
-`ingress.*`, `resources`.
+`ingress.*`, `resources`, `monitoring.enabled`, `monitoring.prometheus.*` (`url`, `user`, `existingSecret` with key
+`password` or `token`: Monitoring reads Prometheus instead of metrics-server).
 
 **System parameters in the pod.** The chart sets these environment variables;
 the rest keep their defaults (see [server.md](server.md#configuration)):
@@ -78,6 +80,7 @@ the rest keep their defaults (see [server.md](server.md#configuration)):
 | `PROOFLIX_START_DATE` | `prooflix.startDate`, when not empty |
 | `PROOFLIX_SOURCE_DATA` | `sourceData.path`, or its volume's mount path |
 | `PROOFLIX_DATA_LAKE` | `dataLake.path`, or its volume's mount path |
+| `PROOFLIX_PROMETHEUS_URL` / `_USER` / `_PASSWORD` / `_TOKEN` | `monitoring.prometheus.url` / `.user`, and keys `password` / `token` of `.existingSecret`, when `url` is set |
 
 A value edited in the **System** tab is saved in `PROOFLIX_HOME` on the volume
 and wins over the chart's value, so it survives pod restarts and upgrades;

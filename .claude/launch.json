@@ -111,6 +111,17 @@
       "port": 5176
     },
     {
+      "name": "prooflix-monitoring-client",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "dev",
+        "--prefix",
+        "products/monitoring/client"
+      ],
+      "port": 5177
+    },
+    {
       "name": "prooflix-website",
       "runtimeExecutable": "python3",
       "runtimeArgs": [

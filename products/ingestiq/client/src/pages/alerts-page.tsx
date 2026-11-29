@@ -22,6 +22,7 @@ import {
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { Pager } from "@/components/pager"
 import { PageHeader } from "@prooflix/ui/app/page-header"
+import { productHref } from "@prooflix/ui/lib/products"
 import { Badge } from "@prooflix/ui/components/ui/badge"
 import { Button } from "@prooflix/ui/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@prooflix/ui/components/ui/card"
@@ -898,7 +899,11 @@ function HistoryCard() {
                     <div className="font-medium">{e.rule}</div>
                     <div className={cn("text-xs", SEVERITY_STYLE[e.severity])}>
                       {e.severity} ·{" "}
-                      {canOpenRuns ? (
+                      {e.source === "monitoring" ? (
+                        <a href={productHref("monitoring", "/kubernetes/limits")} className="hover:underline">
+                          Kubernetes / {e.fields.target}
+                        </a>
+                      ) : canOpenRuns ? (
                         <Link to={`/runs/${e.run_id}`} className="hover:underline">
                           {e.pipeline} / {e.task}
                         </Link>

@@ -21,6 +21,21 @@ prooflix:
   #  - name: MY_SETTING
   #    value: "x"
 
+# Monitoring: the product at /monitoring/ shows the cluster's CPU and memory and alerts on
+# limits users set. On: a service account with read-only, cluster-wide access to nodes, pods and
+# their metrics (metrics.k8s.io; the cluster needs metrics-server). Off: the pod gets no
+# Kubernetes token and Monitoring shows "not configured".
+monitoring:
+  enabled: true
+  # Read CPU and memory, and their history, from a Prometheus instead of metrics-server
+  # (PROOFLIX_PROMETHEUS_URL). It needs kube-state-metrics, the kubelet's cAdvisor metrics and
+  # node-exporter. Without it, Prooflix samples metrics-server and keeps 7 days in the object
+  # model's PostgreSQL (postgres, below), or the last hour in memory without one.
+  prometheus:
+    url: ""              # e.g. http://prometheus-operated.monitoring:9090
+    user: ""             # basic sign-in
+    existingSecret: ""   # a Secret with key "password" (basic) or "token" (bearer)
+
 # Spark: the execution engine inside pipeline tasks (Prooflix orchestrates, Spark
 # runs the work). The image has Java 17, PySpark and the Spark packages (Delta,
 # Unity Catalog, Avro); tasks share one Spark session in the server process, in

@@ -17,6 +17,9 @@ Every task log line (``TaskRun.log``) is checked against the enabled rules as it
 is written, including the executor's own ``ERROR ...`` lines for failed tasks.
 Sending happens on background threads, so a slow mail server never slows a run,
 and the outcome per channel is kept in ``PROOFLIX_HOME/alerts-history.json``.
+
+The Monitoring product's CPU and memory limits (``monitoring.py``) raise their alerts through
+the same engine, channels and history (``AlertEngine.fire``, events with ``source: "monitoring"``).
 """
 
 from __future__ import annotations
@@ -322,11 +325,13 @@ def _post_json(url: str, payload: dict, headers: dict | None = None) -> None:
 
 
 def _title(event: dict) -> str:
-    return f"[{event['severity'].upper()}] Prooflix alert: {event['rule']}"
+    kind = "Kubernetes alert" if event.get("source") == "monitoring" else "alert"
+    return f"[{event['severity'].upper()}] Prooflix {kind}: {event['rule']}"
 
 
 def _details(event: dict) -> list[tuple[str, str]]:
-    rows = [("Pipeline", event["pipeline"]), ("Task", event["task"]), ("Run", event["run_id"])]
+    # a pipeline's log line, or a Monitoring limit (source "monitoring": no pipeline, task or run)
+    rows = [(k, event[f]) for k, f in (("Pipeline", "pipeline"), ("Task", "task"), ("Run", "run_id")) if event.get(f)]
     rows += [(k, v) for k, v in event.get("fields", {}).items()]
     if event.get("suppressed"):
         rows.append(("Also matched", f"{event['suppressed']} time(s) during the cooldown"))
@@ -433,11 +438,14 @@ class AlertEngine:
             targets = rule.get("channels") or list(data["channels"])  # none chosen: every channel
             self.fire(event, {c: data["channels"][c] for c in targets if c in data["channels"]})
 
-    def fire(self, event: dict, channels: dict[str, dict]) -> dict:
-        """Record the alert and send it to the channels in the background."""
+    def fire(self, event: dict, channels: dict[str, dict], note: str | None = None) -> dict:
+        """Record the alert and send it to the channels in the background. Also used by Monitoring
+        (``monitoring.py``) for its limits; ``note`` explains an alert recorded without channels."""
         event["deliveries"] = {cid: {"channel": ch["name"], "kind": ch["kind"], "status": "sending"}
                                for cid, ch in channels.items()}
-        if not channels:
+        if note is not None:
+            event["note"] = note
+        elif not channels:
             event["note"] = "no channels: add one in the Alerts tab"
         self.store.add_history(event)
         for cid, ch in channels.items():

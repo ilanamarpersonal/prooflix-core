@@ -30,6 +30,8 @@ from .api import auth as auth_api
 from .api import workspaces as workspaces_api
 from .api import mcp as mcp_api
 from .api import functions as functions_api
+from .api import monitoring as monitoring_api
+from .monitoring import Monitor, MonitoringFileError, MonitoringStore, alerts_notifier
 from .mcp_tokens import TokenStore
 from .search_index import Indexer
 from .exports import Exports
@@ -56,7 +58,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if app.state.settings.scheduler:
             app.state.scheduler.start()
             app.state.indexer.start(app)  # keeps fast-search indexes up to date with their tables
+            app.state.monitor.start(alerts_notifier(app))  # polls the Kubernetes metrics API
         yield
+        app.state.monitor.stop()
         app.state.indexer.stop()
         app.state.exports.stop()
         # the services in app.state may have been replaced by a workspace switch
@@ -74,9 +78,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.exports = Exports()  # background exports of object sets (exports.py)
     app.state.ai_assist = AiAssistStore(settings.home)  # PROOFLIX_HOME/ai_assist.json
     app.state.mcp_tokens = TokenStore(settings.home)  # PROOFLIX_HOME/mcp_tokens.json: MCP personal tokens
+    # PROOFLIX_HOME/monitoring.json: the limits; samples in the object model's database
+    app.state.monitor = Monitor(MonitoringStore(settings.home), settings=lambda: app.state.settings)
 
     @app.exception_handler(AlertsFileError)
     async def alerts_file_error(request, exc):  # fail closed (principle 11)
+        return JSONResponse({"detail": str(exc)}, status_code=500)
+
+    @app.exception_handler(MonitoringFileError)
+    async def monitoring_file_error(request, exc):  # fail closed (principle 11)
         return JSONResponse({"detail": str(exc)}, status_code=500)
 
     @app.exception_handler(AiAssistFileError)
@@ -126,6 +136,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(clickhouse_api.router)
     app.include_router(ingestion_api.router)
     app.include_router(alerts_api.router)
+    app.include_router(monitoring_api.router)
     app.include_router(semantic_api.router)
     app.include_router(functions_api.router)  # functions on objects (before the object routes)
     app.include_router(ontology_api.router)
@@ -146,7 +157,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 # The products this server serves under their own path (packages/ui/src/lib/products.ts), and the
 # tabs of each that used to be served at the root (or, for InsightIQ's, under /ingestiq/): old links
 # and bookmarks are sent on to the product that has the tab now.
-PRODUCT_PATHS = {"ingestiq": "/ingestiq", "insightiq": "/insightiq", "settings": "/settings"}
+PRODUCT_PATHS = {"ingestiq": "/ingestiq", "insightiq": "/insightiq", "settings": "/settings", "monitoring": "/monitoring"}
 LEGACY_ROUTES = {
     **{t: "ingestiq" for t in ("pipelines", "runs", "ingestion", "workspace", "alerts")},
     **{t: "ingestiq" for t in ("sql", "catalog", "semantic", "clickhouse")},
@@ -160,6 +171,7 @@ def _mount_client(app: FastAPI, settings: Settings) -> None:
         "ingestiq": settings.client_dist,
         "insightiq": settings.insightiq_dist,
         "settings": settings.settings_dist,
+        "monitoring": settings.monitoring_dist,
     }
     built = {name: dist for name, dist in dists.items() if (dist / "index.html").is_file()}
     portal = settings.portal_dist if (settings.portal_dist / "index.html").is_file() else None

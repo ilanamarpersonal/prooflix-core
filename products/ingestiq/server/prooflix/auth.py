@@ -45,7 +45,7 @@ ROLES = ("admin", "user")
 # The tabs of the products (SCREENS in packages/ui/src/app/screens.ts) a user can be given.
 TABS = (
     "pipelines", "ingestion", "sql", "catalog", "semantic", "workspace", "clickhouse", "alerts", "system",
-    "ontology", "objects",
+    "ontology", "objects", "monitoring",
 )
 # Tabs only admins see: Users, and AI Assist (the Claude account settings).
 ADMIN_TABS = ("users", "ai-assist")
@@ -55,6 +55,7 @@ PRODUCT_TABS: dict[str, tuple[str, ...]] = {
     "ingestiq": ("pipelines", "ingestion", "workspace", "sql", "catalog", "semantic", "clickhouse", "alerts"),
     "insightiq": ("ontology", "objects"),  # the ontology: build object types, explore objects
     "settings": ("system", "users", "ai-assist"),  # Settings & Management
+    "monitoring": ("monitoring",),  # Kubernetes CPU and memory, and alerts on limits
 }
 PRODUCTS = tuple(PRODUCT_TABS)
 
@@ -71,6 +72,7 @@ TAB_PATHS: dict[str, tuple[str, ...]] = {
     "/api/fs": ("workspace", "system"),  # the folder picker
     "/api/clickhouse": ("clickhouse",),
     "/api/alerts": ("alerts",),
+    "/api/monitoring": ("monitoring",),  # usage, limits (anyone with the tab edits them) and their alerts
     "/api/semantic": ("semantic",),
     "/api/ontology": ("ontology",),  # build, check and publish object types
     "/api/ontology/objects": ("objects", "ontology"),  # search and read objects

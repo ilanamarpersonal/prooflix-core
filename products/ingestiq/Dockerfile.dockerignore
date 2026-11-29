@@ -1,5 +1,5 @@
 # The build context is the repository root (the client needs packages/ui), so this
-# file lists only what the image uses (IngestIQ, and the portal, InsightIQ and Settings it serves) and leaves everything else out.
+# file lists only what the image uses (IngestIQ, and the portal, InsightIQ, Monitoring and Settings it serves) and leaves everything else out.
 # Docker reads it because it sits next to the Dockerfile with the same name.
 *
 !package.json
@@ -10,6 +10,7 @@
 !products/portal/client
 !products/insightiq/client
 !products/settings/client
+!products/monitoring/client
 **/node_modules
 **/dist
 **/.venv

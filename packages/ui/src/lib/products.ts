@@ -3,7 +3,7 @@
  * product's shell names itself from this list, so names and colours stay the same everywhere.
  */
 export interface Product {
-  id: "portal" | "ingestiq" | "insightiq" | "settings"
+  id: "portal" | "ingestiq" | "insightiq" | "monitoring" | "settings"
   name: string
   /** one line for the portal's tile */
   description: string
@@ -34,6 +34,13 @@ export const PRODUCTS: Product[] = [
     description: "Explore, model and share insights from the data.",
     path: "/insightiq/",
     color: "#7F56D9",
+  },
+  {
+    id: "monitoring",
+    name: "Monitoring",
+    description: "CPU and memory of the Kubernetes cluster, with alerts on the limits you set.",
+    path: "/monitoring/",
+    color: "#0891B2",
   },
   {
     id: "settings",
