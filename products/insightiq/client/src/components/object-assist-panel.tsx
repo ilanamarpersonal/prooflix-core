@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react"
-import { Check, Loader2, RotateCcw, SendHorizontal, ShieldCheck, Wrench, X } from "lucide-react"
+import { Check, Loader2, RotateCcw, SendHorizontal, ShieldCheck, Sparkles, Wrench, X } from "lucide-react"
 import { Link } from "react-router"
 import { useQueryClient } from "@tanstack/react-query"
 
@@ -11,7 +11,7 @@ import { Button } from "@prooflix/ui/components/ui/button"
 import { Card } from "@prooflix/ui/components/ui/card"
 import { Textarea } from "@prooflix/ui/components/ui/textarea"
 import { api, useAssist, useObjectTypes } from "@/lib/api"
-import type { AssistProposal } from "@/lib/types"
+import type { AssistProposal, PublishedType } from "@/lib/types"
 
 interface Turn {
   question: string
@@ -111,11 +111,51 @@ function AnswerText({ text }: { text: string }) {
  * Object API as the signed-in user. Only types an admin opened to AI Assist are used, sensitive values are
  * never sent, and actions are only proposed: the user applies them here.
  */
-export function ObjectAssistPanel({ context }: { context?: string }) {
+/** Properties worth counting by: categories, not keys or amounts (most types say only "auto", so by name). */
+const GROUP_BY = /^(city|country|region|state|segment|status|type|category|currency|channel|kind|account_type)$/
+
+/**
+ * Questions about the user's own objects, offered as quick links: from the types open to AI Assist, their links
+ * between them and a category property; on an object's page, about that object.
+ */
+export function dataSuggestions(open: PublishedType[], object?: { type: string; pk: string }): string[] {
+  const names = new Set(open.map((t) => t.api_name))
+  if (object) {
+    const t = open.find((x) => x.api_name === object.type)
+    if (!t) return []
+    const link = t.all_links.find((l) => l.many && names.has(l.target))
+    return [
+      `Summarize this ${t.api_name}.`,
+      ...(link ? [`List this ${t.api_name}'s ${link.name}.`] : []),
+      `What stands out about this ${t.api_name}?`,
+    ]
+  }
+  const out: string[] = []
+  const linked = open.find((t) => t.all_links.some((l) => l.many && names.has(l.target)))
+  if (linked) {
+    const l = linked.all_links.find((x) => x.many && names.has(x.target))!
+    out.push(`Which ${linked.api_name} has the most ${l.name}?`)
+  }
+  for (const t of open) {
+    const p = t.properties.find(
+      (x) => !x.sensitive && x.api_name !== t.primary_key && x.api_name !== t.title && GROUP_BY.test(x.api_name),
+    )
+    if (p) {
+      out.push(`How many ${t.api_name} objects are there per ${(p.label || p.api_name).replace(/_/g, " ")}?`)
+      break
+    }
+  }
+  const other = open.find((t) => t !== linked) ?? open[0]
+  if (other) out.push(`How many ${other.api_name} objects are there?`)
+  return out.slice(0, 3)
+}
+
+export function ObjectAssistPanel({ context, object }: { context?: string; object?: { type: string; pk: string } }) {
   const dock = useAiAssistDock()
   const ready = dock.ready
   const types = useObjectTypes()
   const open = (types.data ?? []).filter((t) => t.ai)
+  const suggestions = dataSuggestions(open, object)
   const ask = useAssist()
   const qc = useQueryClient()
   const history = useSyncExternalStore(store.subscribe, store.get)
@@ -220,6 +260,22 @@ export function ObjectAssistPanel({ context }: { context?: string }) {
                       Assist can propose an action; nothing changes until you apply it.
                     </p>
                     <p className="text-xs">Types it uses: {open.map((t) => t.api_name).join(", ")}.</p>
+                    {suggestions.length > 0 && (
+                      <div className="grid gap-1.5" aria-label="Suggested questions">
+                        <p className="text-xs font-medium">Try asking</p>
+                        {suggestions.map((q) => (
+                          <button
+                            key={q}
+                            type="button"
+                            onClick={() => send(q)}
+                            className="text-foreground hover:bg-muted focus-visible:ring-ring/50 flex items-start gap-2 rounded-md border px-2.5 py-1.5 text-left text-sm outline-none focus-visible:ring-[3px]"
+                          >
+                            <Sparkles className="text-primary mt-0.5 size-3.5 shrink-0" />
+                            {q}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
                 {history.map((t, i) => (

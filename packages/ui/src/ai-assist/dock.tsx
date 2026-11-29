@@ -13,6 +13,7 @@ import {
   RotateCcw,
   RotateCw,
   SendHorizontal,
+  Sparkles,
   Wrench,
 } from "lucide-react"
 
@@ -385,6 +386,7 @@ export function AiAssistDockPanel() {
         {(!claims || (!takers && generalWanted)) && (
           <GeneralPanel
             page={page ? `${page.label} (${location.pathname})` : location.pathname}
+            suggestions={page?.suggestions ?? []}
             error={error}
             onDismissError={dismissError}
           />
@@ -438,8 +440,10 @@ function GeneralPanel({
   page,
   error,
   onDismissError,
+  suggestions,
 }: {
   page: string
+  suggestions: string[]
   error: ScreenError | null
   onDismissError: () => void
 }) {
@@ -533,7 +537,25 @@ function GeneralPanel({
             ) : (
               !turns.length &&
               !ask.isPending && (
-                <p>Ask anything about Prooflix or this screen: how to do something, what a setting means.</p>
+                <div className="grid gap-3">
+                  <p>Ask anything about Prooflix or this screen: how to do something, what a setting means.</p>
+                  {suggestions.length > 0 && (
+                    <div className="grid gap-1.5" aria-label="Suggested questions">
+                      <p className="text-muted-foreground text-xs font-medium">Try asking</p>
+                      {suggestions.map((q) => (
+                        <button
+                          key={q}
+                          type="button"
+                          onClick={() => send(q)}
+                          className="hover:bg-muted focus-visible:ring-ring/50 flex items-start gap-2 rounded-md border px-2.5 py-1.5 text-left text-sm outline-none focus-visible:ring-[3px]"
+                        >
+                          <Sparkles className="text-primary mt-0.5 size-3.5 shrink-0" />
+                          {q}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               )
             )}
 

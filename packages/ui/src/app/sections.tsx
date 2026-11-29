@@ -17,6 +17,8 @@ export interface Section {
   home: string
   /** URL prefixes that belong to this tab */
   prefixes: string[]
+  /** questions AI Assist offers as quick links on this tab, before anything is asked */
+  suggestions?: string[]
 }
 
 interface SectionsValue {

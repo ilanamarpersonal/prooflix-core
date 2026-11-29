@@ -233,7 +233,7 @@ export function ObjectRoute() {
   const { type, pk } = useParams()
   return (
     <>
-      <ObjectAssistPanel context={`the ${type} object with key ${pk}`} />
+      <ObjectAssistPanel context={`the ${type} object with key ${pk}`} object={{ type: type!, pk: pk! }} />
       <ObjectPage key={`${type}/${pk}`} />
     </>
   )

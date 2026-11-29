@@ -55,6 +55,11 @@ export const SCREENS: Screen[] = [
     color: "#378ADD",
     home: "/pipelines",
     prefixes: ["/pipelines", "/runs"],
+    suggestions: [
+      "How do I create a pipeline?",
+      "How do I schedule a pipeline to run every night?",
+      "Why would a run fail, and where do I see its logs?",
+    ],
   },
   {
     id: "ingestion",
@@ -65,6 +70,11 @@ export const SCREENS: Screen[] = [
     color: "#1D9E75",
     home: "/ingestion",
     prefixes: ["/ingestion"],
+    suggestions: [
+      "How do I ingest a table from a database?",
+      "What's the difference between a full and an incremental load?",
+      "How do I schedule an ingestion job?",
+    ],
   },
   {
     id: "workspace",
@@ -75,6 +85,11 @@ export const SCREENS: Screen[] = [
     color: "#BA7517",
     home: "/workspace",
     prefixes: ["/workspace"],
+    suggestions: [
+      "What's in the workspace folder?",
+      "How do I add Python code a task can call?",
+      "How do I link a data lake folder?",
+    ],
   },
   {
     id: "sql",
@@ -85,6 +100,11 @@ export const SCREENS: Screen[] = [
     color: "#7F77DD",
     home: "/sql",
     prefixes: ["/sql"],
+    suggestions: [
+      "How do I query a table in the lakehouse?",
+      "Which SQL functions can I use here?",
+      "How do I export query results?",
+    ],
   },
   {
     id: "catalog",
@@ -95,6 +115,11 @@ export const SCREENS: Screen[] = [
     color: "#D85A30",
     home: "/catalog",
     prefixes: ["/catalog"],
+    suggestions: [
+      "How do I find a table and its columns?",
+      "What do bronze, silver and gold mean?",
+      "How do I see a table's history?",
+    ],
   },
   {
     id: "semantic",
@@ -105,6 +130,11 @@ export const SCREENS: Screen[] = [
     color: "#D4537E",
     home: "/semantic",
     prefixes: ["/semantic"],
+    suggestions: [
+      "What is the semantic model for?",
+      "How do I add a measure?",
+      "How do I define a relationship between tables?",
+    ],
   },
   {
     id: "clickhouse",
@@ -115,6 +145,11 @@ export const SCREENS: Screen[] = [
     color: "#D9A21B",
     home: "/clickhouse",
     prefixes: ["/clickhouse"],
+    suggestions: [
+      "What are ClickHouse copies for?",
+      "How do I copy a table to ClickHouse?",
+      "How often are the copies refreshed?",
+    ],
   },
   {
     id: "alerts",
@@ -125,6 +160,11 @@ export const SCREENS: Screen[] = [
     color: "#E24B4A",
     home: "/alerts",
     prefixes: ["/alerts"],
+    suggestions: [
+      "How do I add a Slack or webhook channel?",
+      "How do I alert on a pipeline's log line?",
+      "Where do I see alerts that were sent?",
+    ],
   },
   {
     id: "ontology",
@@ -135,6 +175,11 @@ export const SCREENS: Screen[] = [
     color: "#8B5CF6",
     home: "/ontology",
     prefixes: ["/ontology"],
+    suggestions: [
+      "How do I create a new object type?",
+      "How do I link two object types?",
+      "How do I add a function on objects?",
+    ],
   },
   {
     id: "objects",
@@ -145,6 +190,11 @@ export const SCREENS: Screen[] = [
     color: "#DB2777",
     home: "/objects",
     prefixes: ["/objects"],
+    suggestions: [
+      "How do I search for an object?",
+      "How do I run an action on an object?",
+      "What does fast search do?",
+    ],
   },
   {
     id: "monitoring",
@@ -155,6 +205,11 @@ export const SCREENS: Screen[] = [
     color: "#0891B2",
     home: "/kubernetes",
     prefixes: ["/kubernetes"],
+    suggestions: [
+      "How do I set a CPU or memory limit?",
+      "Why didn't my limit raise an alert?",
+      "How long is the usage history kept?",
+    ],
   },
   {
     id: "system",
@@ -165,6 +220,11 @@ export const SCREENS: Screen[] = [
     color: "#888780",
     home: "/system",
     prefixes: ["/system"],
+    suggestions: [
+      "Which settings need a server restart?",
+      "How do I connect the object model's database?",
+      "How do I turn on the MCP server?",
+    ],
   },
   {
     id: "users",
@@ -175,6 +235,7 @@ export const SCREENS: Screen[] = [
     color: "#639922",
     home: "/users",
     prefixes: ["/users"],
+    suggestions: ["How do I add a user?", "How do I give a user access to a tab?", "How do I reset a user's password?"],
   },
   {
     id: "ai-assist",
@@ -184,6 +245,11 @@ export const SCREENS: Screen[] = [
     icon: AiAssistIcon,
     home: "/ai-assist",
     prefixes: ["/ai-assist"],
+    suggestions: [
+      "How do I add a Claude account?",
+      "Which model does AI Assist use?",
+      "What data does AI Assist send to Claude?",
+    ],
   },
 ]
 
