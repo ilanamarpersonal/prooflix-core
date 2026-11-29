@@ -113,9 +113,20 @@ export const api = {
   functions: () =>
     request<{ available: boolean; admin: boolean; modules: FunctionModule[]; folder: string }>("/ontology/functions"),
   functionModule: (module: string) =>
-    request<{ module: string; code: string | null; published_code: string | null }>(
+    request<{ module: string; code: string | null; sha: string | null; published_code: string | null }>(
       `/ontology/functions/${enc(module)}`,
     ),
+  functionTemplate: (type: string) =>
+    request<{ code: string }>(`/ontology/functions-template?${new URLSearchParams({ type })}`),
+  saveFunctionModule: (module: string, body: { code: string; base: string | null }) =>
+    request<{ module: string; sha: string; problems: string[]; functions: ObjectFunction[] }>(
+      `/ontology/functions/${enc(module)}`,
+      { method: "PUT", ...json(body) },
+    ),
+  deleteFunctionModule: (module: string, base: string) =>
+    request<{ deleted: boolean }>(`/ontology/functions/${enc(module)}?${new URLSearchParams({ base })}`, {
+      method: "DELETE",
+    }),
   testFunction: (module: string, body: { function: string; key: string; params: Record<string, unknown> }) =>
     request<{ kind: "read" | "action"; value?: unknown; error?: string; edits?: FunctionEdit[]; output: string }>(
       `/ontology/functions/${enc(module)}/test`,

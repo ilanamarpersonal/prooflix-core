@@ -508,12 +508,15 @@ proposal arrives.
   is kept, versioned, in the object model's database), so editing the file changes nothing until it
   is published again. Admins test-run the file on one object before publishing. The server reads
   `@function` settings with `ast`, never importing workspace code to list it.
+- **Edited in InsightIQ or in the workspace**: admins create a module (**New module**: a file name and
+  the type of its starter read function), edit its code on the Functions page and save it, or delete
+  a file that isn't published. Saving writes `functions/<module>.py` and runs nothing; a save is
+  refused (`409`) when the file changed since it was opened, so nobody's edit is silently undone.
 - **Isolated runs**: each run is a separate Python process with no environment (none of the server's
   secrets), a temporary folder, CPU, memory and 20-second limits, at most 500 object reads and 1,000
   edits. It reads objects only by asking the server. It runs as the server's operating-system user
   without network isolation: that is why only admins publish.
-- **Audited**: publishing, unpublishing and every applied action function.
+- **Audited**: saving, deleting, publishing and unpublishing a module, and every applied action function.
 
-Not built: functions as computed properties in object sets and search, scheduled functions, an
-editor in InsightIQ (functions are written in the workspace).
+Not built: functions as computed properties in object sets and search, scheduled functions.
 

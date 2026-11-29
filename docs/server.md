@@ -351,7 +351,10 @@ Interactive docs are at `http://127.0.0.1:8000/docs` while the server runs.
 | PUT, DELETE | `/api/ontology/sets/{id}` | PUT as POST | Only its owner or an admin; a private set of someone else answers `404` |
 | POST | `/api/ontology/objects/assist` | `{question, turns: [{question, answer}]}` | `{answer, proposals: [{id, type, key, title, action, label, values, reason}], tool_calls, model}`: AI Assist answers a question about objects with tools over the Object API, as the user, only on types with `ai: true`, sensitive values always masked; actions are only proposed (applied with the actions route). Each question and tool call is audited (`ai_question`, `ai_tool`). `409` with no type open to AI Assist or AI Assist off |
 | GET | `/api/ontology/functions` | | `{available, admin, folder, modules: [{module, path, state, problems, functions, published}]}`: the workspace's `functions/*.py`, read from source (never run to list them); `state` new, published, changed (the file differs from what runs) or removed |
-| GET | `/api/ontology/functions/{module}` | | `{code, published_code}` |
+| GET | `/api/ontology/functions/{module}` | | `{code, sha, published_code}` |
+| PUT | `/api/ontology/functions/{module}` | `{code, base}` | Save the module's file (admins only): `base` null creates it (`409` if it exists), else the `sha` of the code that was edited (`409` when the file changed since). Saving runs nothing; returns `{sha, problems, functions}`; audited `function_saved` |
+| DELETE | `/api/ontology/functions/{module}?base=` | | Delete the file (admins only), if it isn't published (`409`) and is still that code; audited `function_deleted` |
+| GET | `/api/ontology/functions-template?type=` | | `{code}`: a starter module with one read function on the type |
 | POST | `/api/ontology/functions/{module}/test` | `{function, key, params}` | Runs the file as it is on one object (admins only): `{kind, value or error, edits, output}`; never applies edits |
 | POST, DELETE | `/api/ontology/functions/{module}/publish` | | Publish the file as it is (a new version in the database) / stop running it. Admins only; `422` for a module with problems, `409` for a function name another module publishes |
 | GET | `/api/ontology/objects/functions?type=` | | The published functions on types the user sees, with `can_run` for action functions |

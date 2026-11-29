@@ -1,7 +1,7 @@
 """Functions on objects (``object_functions.py``): list, test, publish, and run them on objects.
 
 - ``/api/ontology/functions`` (Object Model tab): the workspace's modules and their functions, the
-  published state of each, test runs of the file as it is (admins) and publishing (admins).
+  published state of each, editing the files, test runs of the file as it is and publishing (admins).
 - ``/api/ontology/objects/...`` (Objects tab): the published functions a user can use, read
   functions' values on an object, and action functions (a preview of their edits, then apply).
 
@@ -13,10 +13,11 @@ Assist or MCP calls it).
 from __future__ import annotations
 
 import logging
+import re
 from collections import defaultdict
 from typing import Callable
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
 from .. import object_functions as fx, ontology
@@ -264,7 +265,60 @@ def get_function_module(module: str, request: Request) -> dict:
     p = published(request).get(module)
     if code is None and p is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"No function module {module}")
-    return {"module": module, "code": code, "published_code": p["code"] if p else None}
+    return {"module": module, "code": code, "sha": fx.sha(code) if code is not None else None,
+            "published_code": p["code"] if p else None}
+
+
+class ModuleIn(BaseModel):
+    code: str = Field(..., max_length=fx.MAX_CODE)
+    base: str | None = Field(None, max_length=64, description="the sha of the code you edited; null for a new module")
+
+
+def _saved(request: Request, module: str) -> dict:
+    code = fx.workspace_modules(objects_api._root(request)).get(module)
+    defs, problems = fx.parse(module, code or "")
+    return {"module": module, "sha": fx.sha(code or ""), "problems": problems, "functions": [f.public() for f in defs]}
+
+
+@router.get("/functions-template")
+def function_template(type: str) -> dict:
+    """A starter module for an object type (one read function), for a new module in the editor."""
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", type):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "type is an object type's API name")
+    return {"code": fx.template(type)}
+
+
+@router.put("/functions/{module}")
+def save_function_module(module: str, body: ModuleIn, request: Request) -> dict:
+    """Save a module's file (admins only): a new one (``base`` null) or the code you edited (``base``: its sha,
+    409 when the file changed since). Saving runs nothing and changes nothing that runs: publish to do that."""
+    _need_admin(request, "edit functions")
+    try:
+        fx.save_module(objects_api._root(request), module, body.code, body.base)
+    except fx.ModuleConflict as e:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(e)) from None
+    except ValueError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from None
+    out = _saved(request, module)
+    objects_api._audit(request, "function_saved", detail={"module": module, "sha": out["sha"],
+                                                          "created": body.base is None})
+    return out
+
+
+@router.delete("/functions/{module}")
+def delete_function_module(module: str, request: Request, base: str = Query(..., max_length=64)) -> dict:
+    """Delete a module's file (admins only), if it isn't published and is still the code you saw (``base``)."""
+    _need_admin(request, "delete functions")
+    if module in published(request):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"{module} is published: unpublish it first")
+    try:
+        fx.delete_module(objects_api._root(request), module, base)
+    except fx.ModuleConflict as e:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(e)) from None
+    except ValueError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from None
+    objects_api._audit(request, "function_deleted", detail={"module": module})
+    return {"module": module, "deleted": True}
 
 
 class TestIn(BaseModel):

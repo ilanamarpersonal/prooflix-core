@@ -189,3 +189,49 @@ def test_ai_assist_calls_read_functions_masked(client, monkeypatch):
     assert json.loads(results["t2"]["content"])["value"] == ontology.MASK  # even for an admin
     assert json.loads(results["t3"]["content"])["value"] == 1
     assert results["t4"]["is_error"]  # action functions aren't AI tools
+
+
+def test_edit_modules_in_the_gui(client):
+    c = client
+    tpl = c.get("/api/ontology/functions-template?type=Customer").json()["code"]
+    assert fx.parse("m", tpl) == (fx.parse("m", tpl)[0], []) and 'on="Customer"' in tpl
+    saved = c.put("/api/ontology/functions/notes", json={"code": tpl, "base": None}).json()
+    assert saved["problems"] == [] and [f["name"] for f in saved["functions"]] == ["customer_summary"]
+    assert (c.ws / "functions" / "notes.py").read_text() == tpl
+    assert c.put("/api/ontology/functions/notes", json={"code": tpl, "base": None}).status_code == 409  # exists
+    t = c.post("/api/ontology/functions/notes/test", json={"function": "customer_summary", "key": "1"}).json()
+    assert t["value"] == "Dana Cohen (1)"
+
+    got = c.get("/api/ontology/functions/notes").json()
+    assert got["sha"] == saved["sha"]
+    broken = c.put("/api/ontology/functions/notes", json={"code": tpl + "\ndef oops(:\n", "base": got["sha"]}).json()
+    assert broken["problems"] and "line" in broken["problems"][0]  # saved, with its problems shown
+    stale = c.put("/api/ontology/functions/notes", json={"code": tpl, "base": got["sha"]})
+    assert stale.status_code == 409 and "changed since" in stale.json()["detail"]
+
+    for bad in ("Notes", "../x", "a-b"):
+        assert c.put(f"/api/ontology/functions/{bad}", json={"code": "", "base": None}).status_code in (404, 405, 422)
+    assert c.put("/api/ontology/functions/big", json={"code": "#" * (fx.MAX_CODE + 1), "base": None}).status_code \
+        == 422
+    (c.ws / "functions" / "linked.py").symlink_to(c.ws / "functions" / "risk.py")
+    assert c.put("/api/ontology/functions/linked", json={"code": "", "base": fx.sha(CODE)}).status_code == 422
+
+    _login(c, "olga")  # the Object Model tab, not an admin
+    assert c.put("/api/ontology/functions/notes", json={"code": tpl, "base": broken["sha"]}).status_code == 403
+    assert c.delete(f"/api/ontology/functions/notes?base={broken['sha']}").status_code == 403
+    _login(c, "boss")
+
+    c.post("/api/ontology/functions/risk/publish")
+    assert c.delete(f"/api/ontology/functions/risk?base={fx.sha(CODE)}").status_code == 409  # published
+    assert c.delete("/api/ontology/functions/notes?base=nope").status_code == 409
+    assert c.delete(f"/api/ontology/functions/notes?base={broken['sha']}").json()["deleted"]
+    assert not (c.ws / "functions" / "notes.py").exists()
+    events = [e["event"] for e in c.get("/api/ontology/audit").json()]
+    assert events.count("function_saved") == 2 and "function_deleted" in events
+
+
+def test_new_module_creates_the_folder(tmp_path):
+    fx.save_module(tmp_path, "first", "x = 1\n", None)
+    assert (tmp_path / "functions" / "first.py").read_text() == "x = 1\n"
+    with pytest.raises(fx.ModuleConflict):
+        fx.delete_module(tmp_path, "first", "other")

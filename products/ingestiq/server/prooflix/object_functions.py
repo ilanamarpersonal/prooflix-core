@@ -157,6 +157,68 @@ def workspace_modules(root: Path) -> dict[str, str]:
     return out
 
 
+class ModuleConflict(Exception):
+    """The file isn't what the editor started from (someone else changed, created or removed it)."""
+
+
+TEMPLATE = '''"""Functions on {type} objects."""
+
+from prooflix_functions import function
+
+
+@function(on="{type}", returns="string", label="Summary",
+          description="A short description of the {lower}.")
+def {lower}_summary({lower}, objects):
+    return f"{{{lower}.title}} ({{{lower}.key}})"
+'''
+
+
+def template(type_name: str) -> str:
+    """A starter module: one read function on ``type_name``."""
+    lower = re.sub(r"(?<!^)(?=[A-Z])", "_", type_name).lower()
+    return TEMPLATE.format(type=type_name, lower=lower if NAME.match(lower) else "obj")
+
+
+def _module_path(root: Path, module: str) -> Path:
+    if not MODULE.match(module):
+        raise ValueError(f"{module} isn't a module name: lowercase letters, digits and _, starting with a letter")
+    folder = Path(root) / FOLDER
+    if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+        raise ValueError(f"the workspace's {FOLDER}/ isn't a plain folder")
+    path = folder / f"{module}.py"
+    if path.is_symlink():
+        raise ValueError(f"{FOLDER}/{module}.py is a link: edit it where it points")
+    return path
+
+
+def save_module(root: Path, module: str, code: str, base: str | None) -> None:
+    """Write ``functions/<module>.py``. ``base`` is the sha of the code the editor started from (None: a new
+    module, which must not exist yet); ModuleConflict when the file isn't that any more. Atomic."""
+    if len(code) > MAX_CODE:
+        raise ValueError(f"a module is at most {MAX_CODE:,} characters")
+    path = _module_path(root, module)
+    current = path.read_text() if path.is_file() else None
+    if base is None and current is not None:
+        raise ModuleConflict(f"{FOLDER}/{module}.py already exists")
+    if base is not None and (current is None or sha(current) != base):
+        raise ModuleConflict(f"{FOLDER}/{module}.py changed since you opened it: reload it, then make your change "
+                             "again")
+    path.parent.mkdir(exist_ok=True)
+    tmp = path.with_name(f".{path.name}.saving")
+    tmp.write_text(code)
+    os.replace(tmp, path)  # a reader never sees half a file
+
+
+def delete_module(root: Path, module: str, base: str) -> None:
+    """Remove ``functions/<module>.py`` if it's still the code the editor saw (``base``)."""
+    path = _module_path(root, module)
+    if not path.is_file():
+        raise ModuleConflict(f"{FOLDER}/{module}.py is already gone")
+    if sha(path.read_text()) != base:
+        raise ModuleConflict(f"{FOLDER}/{module}.py changed since you opened it: reload it first")
+    path.unlink()
+
+
 def coerce_param(kind: str, value):
     if value is None or value == "":
         return None

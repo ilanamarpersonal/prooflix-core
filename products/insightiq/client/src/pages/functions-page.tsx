@@ -1,7 +1,19 @@
 import { useEffect, useState } from "react"
 import { Link, useSearchParams } from "react-router"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { ChevronRight, FileCode2, FunctionSquare, Play, Sigma, Upload, Undo2 } from "lucide-react"
+import {
+  ChevronRight,
+  FileCode2,
+  FunctionSquare,
+  Pencil,
+  Play,
+  Plus,
+  Save,
+  Sigma,
+  Trash2,
+  Upload,
+  Undo2,
+} from "lucide-react"
 
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { PageHeader } from "@prooflix/ui/app/page-header"
@@ -10,8 +22,9 @@ import { Button } from "@prooflix/ui/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@prooflix/ui/components/ui/card"
 import { Input } from "@prooflix/ui/components/ui/input"
 import { Skeleton } from "@prooflix/ui/components/ui/skeleton"
+import { Textarea } from "@prooflix/ui/components/ui/textarea"
 import { EditsTable, functionValue } from "@/components/object-functions"
-import { api, useFunctions } from "@/lib/api"
+import { api, useFunctions, useObjectTypes } from "@/lib/api"
 import type { FunctionEdit, FunctionModule, ObjectFunction } from "@/lib/types"
 import { cn, formatDateTime } from "@/lib/utils"
 
@@ -52,6 +65,8 @@ export function FunctionsPage() {
   const [params, setParams] = useSearchParams()
   const modules = fns.data?.modules ?? []
   const selected = modules.find((m) => m.module === params.get("module")) ?? modules[0]
+  const admin = !!fns.data?.admin
+  const [creating, setCreating] = useState(false)
 
   return (
     <div>
@@ -65,7 +80,25 @@ export function FunctionsPage() {
       <PageHeader
         title="Functions"
         description="Python functions on objects, in the workspace's functions/ folder. Read functions compute values shown on object pages (and usable by AI Assist); action functions compute changes users preview and apply. Only published code runs, each run in its own process with the user's access."
+        actions={
+          admin &&
+          !creating && (
+            <Button onClick={() => setCreating(true)}>
+              <Plus /> New module
+            </Button>
+          )
+        }
       />
+      {creating && (
+        <NewModule
+          taken={modules.map((m) => m.module)}
+          onClose={() => setCreating(false)}
+          onCreated={(module) => {
+            setCreating(false)
+            setParams({ module }, { replace: true })
+          }}
+        />
+      )}
       {fns.error && <ErrorAlert title="The functions can't be read" error={fns.error} />}
       {fns.isPending ? (
         <Skeleton className="h-64" />
@@ -74,8 +107,8 @@ export function FunctionsPage() {
           <CardHeader>
             <CardTitle className="text-sm">No functions yet</CardTitle>
             <p className="text-muted-foreground text-sm">
-              Add a Python file to the workspace's <code>functions/</code> folder (in IngestIQ's Workspace tab or your
-              editor), for example <code>functions/risk.py</code>:
+              {admin ? "Click New module, or add" : "Add"} a Python file to the workspace's <code>functions/</code>{" "}
+              folder (in IngestIQ's Workspace tab or your editor), for example <code>functions/risk.py</code>:
             </p>
           </CardHeader>
           <CardContent>
@@ -83,7 +116,7 @@ export function FunctionsPage() {
           </CardContent>
         </Card>
       ) : (
-        <div className="grid gap-4 lg:grid-cols-[16rem_1fr]">
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[16rem_minmax(0,1fr)]">
           <nav className="grid content-start gap-1" aria-label="Function modules">
             {modules.map((m) => (
               <button
@@ -103,9 +136,7 @@ export function FunctionsPage() {
               </button>
             ))}
           </nav>
-          {selected && (
-            <ModuleDetails key={selected.module} m={selected} admin={!!fns.data?.admin} db={!!fns.data?.available} />
-          )}
+          {selected && <ModuleDetails key={selected.module} m={selected} admin={admin} db={!!fns.data?.available} />}
         </div>
       )}
     </div>
@@ -118,6 +149,47 @@ function ModuleDetails({ m, admin, db }: { m: FunctionModule; admin: boolean; db
   const [showPublished, setShowPublished] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<unknown>(null)
+  const [draft, setDraft] = useState<string | null>(null) // the code being edited (admins)
+  const [saveError, setSaveError] = useState<unknown>(null)
+  const dirty = draft !== null && draft !== code.data?.code
+  useEffect(() => {
+    if (!dirty) return
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault()
+    window.addEventListener("beforeunload", warn)
+    return () => window.removeEventListener("beforeunload", warn)
+  }, [dirty])
+
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: ["ontology", "functions"] })
+    void qc.invalidateQueries({ queryKey: ["ontology", "objects", "functions"] })
+  }
+  const save = async () => {
+    if (draft === null) return
+    setBusy("save")
+    setSaveError(null)
+    try {
+      await api.saveFunctionModule(m.module, { code: draft, base: code.data?.sha ?? null })
+      setDraft(null)
+    } catch (e) {
+      setSaveError(e)
+    } finally {
+      setBusy(null)
+      refresh()
+    }
+  }
+  const remove = async () => {
+    if (!code.data?.sha || !window.confirm(`Delete ${m.path}? The file is removed from the workspace.`)) return
+    setBusy("delete")
+    setError(null)
+    try {
+      await api.deleteFunctionModule(m.module, code.data.sha)
+    } catch (e) {
+      setError(e)
+    } finally {
+      setBusy(null)
+      refresh()
+    }
+  }
 
   const act = async (what: "publish" | "unpublish") => {
     setBusy(what)
@@ -128,14 +200,13 @@ function ModuleDetails({ m, admin, db }: { m: FunctionModule; admin: boolean; db
       setError(e)
     } finally {
       setBusy(null)
-      void qc.invalidateQueries({ queryKey: ["ontology", "functions"] })
-      void qc.invalidateQueries({ queryKey: ["ontology", "objects", "functions"] })
+      refresh()
     }
   }
   const text = showPublished ? code.data?.published_code : code.data?.code
 
   return (
-    <div className="grid min-w-0 content-start gap-4">
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-4">
       <Card>
         <CardHeader>
           <div className="flex flex-wrap items-center gap-2">
@@ -147,7 +218,8 @@ function ModuleDetails({ m, admin, db }: { m: FunctionModule; admin: boolean; db
               <Button
                 size="sm"
                 loading={busy === "publish"}
-                disabled={!!busy || !db || m.problems.length > 0}
+                disabled={!!busy || !db || m.problems.length > 0 || dirty}
+                title={dirty ? "Save your changes first: what's published is the saved file" : undefined}
                 onClick={() => act("publish")}
               >
                 <Upload /> Publish
@@ -156,6 +228,18 @@ function ModuleDetails({ m, admin, db }: { m: FunctionModule; admin: boolean; db
             {admin && m.published && (
               <Button size="sm" variant="outline" loading={busy === "unpublish"} onClick={() => act("unpublish")}>
                 <Undo2 /> Unpublish
+              </Button>
+            )}
+            {admin && !m.published && m.state !== "removed" && (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="text-destructive"
+                loading={busy === "delete"}
+                disabled={!!busy || draft !== null}
+                onClick={remove}
+              >
+                <Trash2 /> Delete
               </Button>
             )}
           </div>
@@ -173,53 +257,55 @@ function ModuleDetails({ m, admin, db }: { m: FunctionModule; admin: boolean; db
           {m.problems.length > 0 && (
             <ErrorAlert title={`Fix ${m.module}.py before publishing`} error={new Error(m.problems.join("\n"))} />
           )}
-          <table className="w-full text-sm">
-            <thead className="text-muted-foreground text-left text-xs">
-              <tr>
-                <th className="py-1 font-medium">Function</th>
-                <th className="py-1 font-medium">On</th>
-                <th className="py-1 font-medium">Kind</th>
-                <th className="py-1 font-medium">Who</th>
-              </tr>
-            </thead>
-            <tbody>
-              {m.functions.map((f) => (
-                <tr key={f.name} className="border-t align-top">
-                  <td className="py-2">
-                    <div className="flex items-center gap-1.5 font-medium">
-                      {f.kind === "read" ? (
-                        <Sigma className="size-3.5 text-violet-500" />
-                      ) : (
-                        <FunctionSquare className="size-3.5 text-violet-500" />
-                      )}
-                      {f.label} <span className="text-muted-foreground font-mono text-xs font-normal">{f.name}</span>
-                    </div>
-                    {f.description && <p className="text-muted-foreground text-xs">{f.description}</p>}
-                  </td>
-                  <td className="py-2">{f.on}</td>
-                  <td className="py-2">
-                    {f.kind === "read" ? `read → ${f.returns}` : "action"}
-                    {Object.keys(f.params).length > 0 && (
-                      <div className="text-muted-foreground text-xs">
-                        {Object.entries(f.params)
-                          .map(([k, t]) => `${k}: ${t}`)
-                          .join(", ")}
-                      </div>
-                    )}
-                  </td>
-                  <td className="text-muted-foreground py-2 text-xs">
-                    {f.kind === "read"
-                      ? "everyone who sees the type"
-                      : f.allowed.length
-                        ? f.allowed
-                            .map((p) => p.replace("role:user", "every user").replace(/^(role|user):/, ""))
-                            .join(", ")
-                        : "admins only"}
-                  </td>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="text-muted-foreground text-left text-xs">
+                <tr>
+                  <th className="py-1 font-medium">Function</th>
+                  <th className="py-1 font-medium">On</th>
+                  <th className="py-1 font-medium">Kind</th>
+                  <th className="py-1 font-medium">Who</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {m.functions.map((f) => (
+                  <tr key={f.name} className="border-t align-top">
+                    <td className="py-2">
+                      <div className="flex items-center gap-1.5 font-medium">
+                        {f.kind === "read" ? (
+                          <Sigma className="size-3.5 text-violet-500" />
+                        ) : (
+                          <FunctionSquare className="size-3.5 text-violet-500" />
+                        )}
+                        {f.label} <span className="text-muted-foreground font-mono text-xs font-normal">{f.name}</span>
+                      </div>
+                      {f.description && <p className="text-muted-foreground text-xs">{f.description}</p>}
+                    </td>
+                    <td className="py-2">{f.on}</td>
+                    <td className="py-2">
+                      {f.kind === "read" ? `read → ${f.returns}` : "action"}
+                      {Object.keys(f.params).length > 0 && (
+                        <div className="text-muted-foreground text-xs">
+                          {Object.entries(f.params)
+                            .map(([k, t]) => `${k}: ${t}`)
+                            .join(", ")}
+                        </div>
+                      )}
+                    </td>
+                    <td className="text-muted-foreground py-2 text-xs">
+                      {f.kind === "read"
+                        ? "everyone who sees the type"
+                        : f.allowed.length
+                          ? f.allowed
+                              .map((p) => p.replace("role:user", "every user").replace(/^(role|user):/, ""))
+                              .join(", ")
+                          : "admins only"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </CardContent>
       </Card>
 
@@ -229,7 +315,7 @@ function ModuleDetails({ m, admin, db }: { m: FunctionModule; admin: boolean; db
         <CardHeader>
           <div className="flex items-center gap-2">
             <CardTitle className="flex-1 text-sm">Code</CardTitle>
-            {code.data?.published_code && code.data.code && m.state === "changed" && (
+            {draft === null && code.data?.published_code && code.data.code && m.state === "changed" && (
               <div className="bg-muted flex rounded-md p-0.5 text-xs">
                 {(
                   [
@@ -251,11 +337,47 @@ function ModuleDetails({ m, admin, db }: { m: FunctionModule; admin: boolean; db
                 ))}
               </div>
             )}
+            {admin && m.state !== "removed" && code.data?.code != null && draft === null && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setShowPublished(false)
+                  setSaveError(null)
+                  setDraft(code.data?.code ?? "")
+                }}
+              >
+                <Pencil /> Edit
+              </Button>
+            )}
+            {draft !== null && (
+              <>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy === "save"}
+                  onClick={() => (!dirty || window.confirm("Discard your changes?")) && setDraft(null)}
+                >
+                  Cancel
+                </Button>
+                <Button size="sm" loading={busy === "save"} disabled={!!busy || !dirty} onClick={save}>
+                  <Save /> Save
+                </Button>
+              </>
+            )}
           </div>
+          {draft !== null && (
+            <p className="text-muted-foreground text-xs">
+              Saving writes the file and runs nothing: test it below, then publish. Ctrl/⌘ S saves.
+            </p>
+          )}
         </CardHeader>
         <CardContent>
           {code.error && <ErrorAlert title="The code can't be read" error={code.error} />}
-          {text != null ? (
+          {!!saveError && <ErrorAlert title="It wasn't saved" error={saveError} />}
+          {draft !== null ? (
+            <CodeEditor value={draft} onChange={setDraft} onSave={() => dirty && !busy && void save()} />
+          ) : text != null ? (
             <pre className="bg-muted max-h-[32rem] overflow-auto rounded-md p-3 font-mono text-xs leading-relaxed">
               {text}
             </pre>
@@ -370,6 +492,132 @@ function TestRun({ m }: { m: FunctionModule }) {
             )}
           </div>
         )}
+      </CardContent>
+    </Card>
+  )
+}
+
+/** A plain code editor: monospace, Tab indents four spaces, Ctrl/⌘ S saves. */
+function CodeEditor({ value, onChange, onSave }: { value: string; onChange: (v: string) => void; onSave: () => void }) {
+  return (
+    <Textarea
+      aria-label="Code"
+      spellCheck={false}
+      autoCapitalize="off"
+      autoCorrect="off"
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      onKeyDown={(e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key === "s") {
+          e.preventDefault()
+          onSave()
+        } else if (e.key === "Tab" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          e.preventDefault()
+          const el = e.currentTarget
+          const { selectionStart: a, selectionEnd: b } = el
+          onChange(value.slice(0, a) + "    " + value.slice(b))
+          requestAnimationFrame(() => el.setSelectionRange(a + 4, a + 4))
+        }
+      }}
+      className="h-[32rem] resize-y font-mono text-xs leading-relaxed"
+    />
+  )
+}
+
+/** Create a module (admins): a file name and the object type its starter function works on. */
+function NewModule({
+  taken,
+  onClose,
+  onCreated,
+}: {
+  taken: string[]
+  onClose: () => void
+  onCreated: (module: string) => void
+}) {
+  const qc = useQueryClient()
+  const types = useObjectTypes()
+  const [name, setName] = useState("")
+  const [type, setType] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<unknown>(null)
+  const chosen = type || types.data?.[0]?.api_name || ""
+  const valid = /^[a-z][a-z0-9_]{0,63}$/.test(name)
+  const exists = taken.includes(name)
+
+  const create = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      const { code } = await api.functionTemplate(chosen)
+      await api.saveFunctionModule(name, { code, base: null })
+      await qc.invalidateQueries({ queryKey: ["ontology", "functions"] })
+      onCreated(name)
+    } catch (e) {
+      setError(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Card className="mb-4 max-w-3xl">
+      <CardHeader>
+        <CardTitle className="text-sm">New module</CardTitle>
+        <p className="text-muted-foreground text-xs">
+          Creates <code>functions/{name || "name"}.py</code> with a starter read function on the type you pick. Edit it,
+          test it, then publish: nothing runs before that.
+        </p>
+      </CardHeader>
+      <CardContent className="grid gap-3">
+        <form
+          className="flex flex-wrap items-end gap-2"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (valid && !exists && chosen) void create()
+          }}
+        >
+          <label className="grid flex-1 gap-1 text-xs font-medium">
+            File name
+            <div className="flex items-center gap-1">
+              <Input
+                autoFocus
+                value={name}
+                onChange={(e) => setName(e.target.value.trim())}
+                placeholder="risk"
+                aria-invalid={!!name && (!valid || exists)}
+              />
+              <span className="text-muted-foreground text-sm">.py</span>
+            </div>
+          </label>
+          <label className="grid gap-1 text-xs font-medium">
+            On
+            <select
+              className="border-input bg-background h-9 rounded-md border px-2 text-sm"
+              value={chosen}
+              onChange={(e) => setType(e.target.value)}
+            >
+              {(types.data ?? []).map((t) => (
+                <option key={t.api_name} value={t.api_name}>
+                  {t.api_name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <Button type="button" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" loading={busy} disabled={!valid || exists || !chosen}>
+            <Plus /> Create
+          </Button>
+        </form>
+        {name && !valid && (
+          <p className="text-destructive text-xs">Lowercase letters, digits and _, starting with a letter.</p>
+        )}
+        {exists && <p className="text-destructive text-xs">{name}.py already exists.</p>}
+        {!types.isPending && !types.data?.length && (
+          <p className="text-muted-foreground text-xs">Publish an object type first: functions work on objects.</p>
+        )}
+        {!!error && <ErrorAlert title="The module wasn't created" error={error} />}
       </CardContent>
     </Card>
   )
