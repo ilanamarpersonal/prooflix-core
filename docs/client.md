@@ -323,7 +323,7 @@ Monitoring, served at `/monitoring/`, has one tab, **Kubernetes** (`monitoring`)
   absolute value in millicores, cores, MiB or GiB; severity, minutes above it, cooldown, channels of IngestIQ's
   Alerts tab), with the targets above each now. **Add limit** (also a search command) opens the editor;
   `?new=1` opens it directly. The tab shows a red count of firing alerts.
-- **Alerts**: the alerts limits raised and resolved, with each channel's delivery.
+- **Alerts**: the alerts limits raised, with each channel's delivery. **Dismiss** (or **Dismiss all**) marks them seen: they move under **Show dismissed**, with who dismissed them and when, and the tab's badge counts the rest.
 
 A range picker in the header (**Last hour**, 6 hours, 24 hours, 7 days; `?range=`, kept across views) sets every
 chart; ranges there is no history for are disabled (in memory only the last hour: the status line says to set

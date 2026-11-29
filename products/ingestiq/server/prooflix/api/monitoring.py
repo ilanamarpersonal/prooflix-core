@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import re
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ..monitoring import Monitor, MonitoringStore, alerts_notifier
+from .auth import current_user
 
 Range = Literal["1h", "6h", "24h", "7d"]
 
@@ -142,3 +144,24 @@ def list_channels(request: Request) -> list[dict]:
 def recent_alerts(request: Request) -> list[dict]:
     """Recent alerts raised by limits (the Alerts tab's history, Monitoring's entries only)."""
     return [e for e in request.app.state.alert_store.history() if e.get("source") == "monitoring"]
+
+
+class DismissIn(BaseModel):
+    ids: list[str] | None = Field(None, max_length=200, description="the alerts to dismiss; null: every one shown")
+
+
+@router.post("/alerts/dismiss")
+def dismiss_alerts(body: DismissIn, request: Request) -> dict:
+    """Mark alerts as seen: they stay in the history with who dismissed them and when, and no longer count as
+    new. Only Monitoring's alerts; 404 when one of ``ids`` isn't one of them."""
+    store = request.app.state.alert_store
+    mine = {e["id"]: e for e in store.history() if e.get("source") == "monitoring" and e.get("id")}
+    ids = list(mine) if body.ids is None else body.ids
+    if missing := [i for i in ids if i not in mine]:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No Monitoring alert {missing[0]}")
+    user = current_user(request)
+    mark = {"by": user.username if user else None, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    todo = [i for i in ids if not mine[i].get("dismissed")]
+    for i in todo:
+        store.update_history(i, lambda e: e.setdefault("dismissed", mark))
+    return {"dismissed": len(todo)}

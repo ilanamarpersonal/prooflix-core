@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useNavigate, useParams, useSearchParams } from "react-router"
-import { AlertTriangle, BellPlus, Pencil, PlugZap, RefreshCw, Search, Trash2 } from "lucide-react"
+import { AlertTriangle, BellPlus, CheckCheck, Pencil, PlugZap, RefreshCw, Search, Trash2, X } from "lucide-react"
 
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { PageHeader } from "@prooflix/ui/app/page-header"
@@ -14,6 +14,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsList, TabsTrigger } from "@prooflix/ui/components/ui/tabs"
 import { Pager } from "@prooflix/ui/components/pager"
 import { productHref } from "@prooflix/ui/lib/products"
+import { useFillHeight } from "@prooflix/ui/lib/use-fill-height"
 import { usePagination } from "@prooflix/ui/lib/use-pagination"
 
 import { Meter, UsageChart } from "@/components/usage-chart"
@@ -31,6 +32,7 @@ import {
   RANGES,
   type Limit,
   type LimitIn,
+  type MonitoringAlert,
   type PodUsage,
   type Range,
   type Resource,
@@ -64,6 +66,8 @@ export function KubernetesPage() {
   const limits = useLimits()
   const poll = useMonitoringMutation(api.poll)
   const firing = (limits.data ?? []).reduce((n, l) => n + l.active.filter((a) => a.firing).length, 0)
+  const alerts = useMonitoringAlerts()
+  const fresh = newAlerts(alerts.data).length
 
   return (
     <div className="mx-auto max-w-7xl">
@@ -110,8 +114,13 @@ export function KubernetesPage() {
             <TabsTrigger key={v.id} value={v.id}>
               {v.label}
               {v.id === "limits" && firing > 0 && (
-                <Badge variant="destructive" className="ml-1.5 px-1.5">
+                <Badge variant="destructive" className="ml-1.5 px-1.5" title="Targets above a limit now">
                   {firing}
+                </Badge>
+              )}
+              {v.id === "alerts" && fresh > 0 && (
+                <Badge variant="destructive" className="ml-1.5 px-1.5" title="Alerts not dismissed yet">
+                  {fresh}
                 </Badge>
               )}
             </TabsTrigger>
@@ -476,8 +485,8 @@ function PodsView({ usage, snapshot }: { usage: Usage; snapshot: Snapshot }) {
           ))}
         </div>
       )}
-      <Card>
-        <CardContent className="overflow-x-auto pt-6">
+      <FillCard>
+        <div className="flex-1 overflow-x-auto">
           <Table>
             <TableHeader>
               <TableRow>
@@ -510,9 +519,9 @@ function PodsView({ usage, snapshot }: { usage: Usage; snapshot: Snapshot }) {
               )}
             </TableBody>
           </Table>
-          <Pager pagination={pager} label="pods" />
-        </CardContent>
-      </Card>
+        </div>
+        <Pager pagination={pager} label="pods" />
+      </FillCard>
     </div>
   )
 }
@@ -662,8 +671,8 @@ function LimitsView({ usage }: { usage: Usage }) {
         </Card>
       )}
       {limits.data && limits.data.length > 0 && (
-        <Card>
-          <CardContent className="overflow-x-auto pt-6">
+        <FillCard>
+          <div className="flex-1 overflow-x-auto">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -734,8 +743,8 @@ function LimitsView({ usage }: { usage: Usage }) {
                 ))}
               </TableBody>
             </Table>
-          </CardContent>
-        </Card>
+          </div>
+        </FillCard>
       )}
     </div>
   )
@@ -1024,71 +1033,141 @@ function CheckChip({ on, onClick, children }: { on: boolean; onClick: () => void
 }
 
 // ------------------------------------------------------------ alerts
+/** The alerts still to look at: not dismissed, and not the old "resolved" entries (no longer recorded). */
+const newAlerts = (all: MonitoringAlert[] | undefined) =>
+  (all ?? []).filter((e) => !e.dismissed && e.state !== "resolved")
+
 function AlertsView() {
   const alerts = useMonitoringAlerts()
+  const dismiss = useMonitoringMutation(api.dismissAlerts)
+  const [showDismissed, setShowDismissed] = useState(false)
+  const fresh = newAlerts(alerts.data)
+  const dismissed = (alerts.data ?? []).filter((e) => e.dismissed && e.state !== "resolved")
+  const rows = showDismissed ? [...fresh, ...dismissed] : fresh
+  const pager = usePagination(rows, 10)
+  const { setPage } = pager
+  useEffect(() => setPage(1), [showDismissed]) // showing or hiding dismissed ones starts at the first page
   if (alerts.error) return <ErrorAlert title="Couldn't load the alerts" error={alerts.error} />
   if (!alerts.data) return <Skeleton className="h-40 w-full" />
-  if (alerts.data.length === 0)
-    return (
-      <Card>
-        <CardContent className="text-muted-foreground py-8 text-center text-sm">
-          No alerts from limits yet. They are kept with IngestIQ's Recent alerts (the last 200 of every kind).
-        </CardContent>
-      </Card>
-    )
   return (
-    <Card>
-      <CardContent className="overflow-x-auto pt-6">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>When</TableHead>
-              <TableHead>Limit</TableHead>
-              <TableHead>What</TableHead>
-              <TableHead className="hidden md:table-cell">Delivered</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {alerts.data.map((e) => (
-              <TableRow key={e.id}>
-                <TableCell className="text-xs whitespace-nowrap">{formatDateTime(e.at)}</TableCell>
-                <TableCell className="text-sm">
-                  <div className="font-medium">{e.rule}</div>
-                  <div
-                    className={cn(
-                      "text-xs",
-                      e.state === "resolved" ? "text-status-succeeded" : SEVERITY_STYLE[e.severity],
-                    )}
-                  >
-                    {e.state === "resolved" ? "resolved" : e.severity}
-                    {e.suppressed > 0 && ` · +${e.suppressed} during cooldown`}
-                  </div>
-                </TableCell>
-                <TableCell className="max-w-96 text-xs whitespace-normal">{e.line}</TableCell>
-                <TableCell className="hidden text-xs whitespace-normal md:table-cell">
-                  {e.note && <div className="text-muted-foreground">{e.note}</div>}
-                  <div className="flex flex-wrap gap-1">
-                    {Object.entries(e.deliveries).map(([cid, d]) => (
-                      <Badge
-                        key={cid}
-                        variant="outline"
-                        title={d.error ?? d.status}
-                        className={cn(
-                          "font-normal",
-                          d.status === "failed" && "text-destructive",
-                          d.status === "sent" && "text-status-succeeded",
-                        )}
-                      >
-                        {d.channel} · {d.status}
-                      </Badge>
-                    ))}
-                  </div>
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </CardContent>
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-muted-foreground flex-1 text-sm">
+          {fresh.length ? `${fresh.length} alert${fresh.length === 1 ? "" : "s"} to look at` : "No new alerts"}
+        </span>
+        {dismissed.length > 0 && (
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="accent-primary size-4"
+              checked={showDismissed}
+              onChange={(e) => setShowDismissed(e.target.checked)}
+            />
+            Show dismissed ({dismissed.length})
+          </label>
+        )}
+        {fresh.length > 1 && (
+          <Button
+            variant="outline"
+            size="sm"
+            loading={dismiss.isPending && dismiss.variables === null}
+            disabled={dismiss.isPending}
+            onClick={() => dismiss.mutate(null)}
+          >
+            <CheckCheck /> Dismiss all
+          </Button>
+        )}
+      </div>
+      {dismiss.error && <ErrorAlert title="Couldn't dismiss" error={dismiss.error} />}
+      {rows.length === 0 ? (
+        <Card>
+          <CardContent className="text-muted-foreground py-8 text-center text-sm">
+            {alerts.data.length
+              ? "Nothing new: every alert has been dismissed."
+              : "No alerts from limits yet. They are kept with IngestIQ's Recent alerts (the last 200 of every kind)."}
+          </CardContent>
+        </Card>
+      ) : (
+        <FillCard>
+          <div className="flex-1 overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>When</TableHead>
+                  <TableHead>Limit</TableHead>
+                  <TableHead>What</TableHead>
+                  <TableHead className="hidden md:table-cell">Delivered</TableHead>
+                  <TableHead className="w-28" />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {pager.items.map((e) => (
+                  <TableRow key={e.id} className={cn(e.dismissed && "opacity-60")}>
+                    <TableCell className="text-xs whitespace-nowrap">{formatDateTime(e.at)}</TableCell>
+                    <TableCell className="text-sm">
+                      <div className="font-medium">{e.rule}</div>
+                      <div className={cn("text-xs", SEVERITY_STYLE[e.severity])}>
+                        {e.severity}
+                        {e.suppressed > 0 && ` · +${e.suppressed} during cooldown`}
+                      </div>
+                    </TableCell>
+                    <TableCell className="max-w-96 text-xs whitespace-normal">{e.line}</TableCell>
+                    <TableCell className="hidden text-xs whitespace-normal md:table-cell">
+                      {e.note && <div className="text-muted-foreground">{e.note}</div>}
+                      <div className="flex flex-wrap gap-1">
+                        {Object.entries(e.deliveries).map(([cid, d]) => (
+                          <Badge
+                            key={cid}
+                            variant="outline"
+                            title={d.error ?? d.status}
+                            className={cn(
+                              "font-normal",
+                              d.status === "failed" && "text-destructive",
+                              d.status === "sent" && "text-status-succeeded",
+                            )}
+                          >
+                            {d.channel} · {d.status}
+                          </Badge>
+                        ))}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-right text-xs">
+                      {e.dismissed ? (
+                        <span className="text-muted-foreground" title={formatDateTime(e.dismissed.at)}>
+                          Dismissed{e.dismissed.by ? ` by ${e.dismissed.by}` : ""}
+                        </span>
+                      ) : (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          loading={dismiss.isPending && dismiss.variables?.[0] === e.id}
+                          disabled={dismiss.isPending}
+                          onClick={() => dismiss.mutate([e.id])}
+                        >
+                          <X /> Dismiss
+                        </Button>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+          <Pager pagination={pager} label="alerts" />
+        </FillCard>
+      )}
+    </div>
+  )
+}
+
+/** A card holding a table that reaches down to the bottom of the window (on wider screens), its pager at the
+ * card's foot; the table scrolls sideways inside it when it's wider than the card. */
+function FillCard({ children }: { children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const height = useFillHeight(ref)
+  return (
+    <Card ref={ref} style={{ minHeight: height }}>
+      <CardContent className="flex flex-1 flex-col">{children}</CardContent>
     </Card>
   )
 }

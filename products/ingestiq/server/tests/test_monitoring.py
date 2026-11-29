@@ -215,16 +215,16 @@ def test_a_sustained_crossing_alerts_once_then_resolves(tmp_path: Path):
     cluster.node_mem = "1Gi"
     clock.tick()
     m.poll(notify)
-    assert sent[1][0]["state"] == "resolved" and sent[1][2].startswith("resolved") and not m.active()
+    assert len(sent) == 1 and not m.active()  # back below: nothing recorded or sent
     # a sustained crossing within the cooldown is counted, then alerts once the cooldown is over
     cluster.node_mem = "5Gi"
     for _ in range(4):
         clock.tick()
         m.poll(notify)
-    assert len(sent) == 2
+    assert len(sent) == 1
     clock.tick(600)
     m.poll(notify)
-    assert len(sent) == 3 and sent[2][0]["suppressed"] == 1
+    assert len(sent) == 2 and sent[1][0]["suppressed"] == 1
 
 
 def test_pods_namespaces_and_absolute_limits(tmp_path: Path):
@@ -496,6 +496,16 @@ def test_api_usage_limits_and_alerts(client, monkeypatch):
             break
         time.sleep(0.05)
     assert sent[0][0] == "Ops" and _title(sent[0][1]) == "[WARNING] Prooflix Kubernetes alert: Node memory"
+    # dismissing marks it seen and keeps it, once; other kinds of alert can't be dismissed here
+    aid = alerts[0]["id"]
+    assert c.post("/api/monitoring/alerts/dismiss", json={"ids": [aid]}).json() == {"dismissed": 1}
+    assert c.post("/api/monitoring/alerts/dismiss", json={"ids": [aid]}).json() == {"dismissed": 0}
+    gone = c.get("/api/monitoring/alerts").json()[0]
+    assert gone["id"] == aid and gone["dismissed"]["at"] and gone["dismissed"]["by"] is None  # users are off
+    c.app.state.alert_store.add_history({"id": "other", "source": "pipelines", "line": "x"})
+    assert c.post("/api/monitoring/alerts/dismiss", json={"ids": ["other"]}).status_code == 404
+    assert c.post("/api/monitoring/alerts/dismiss", json={"ids": None}).json() == {"dismissed": 0}
+    assert "dismissed" not in c.get("/api/alerts/history").json()[0]  # the pipelines alert is untouched
     assert c.put(f"/api/monitoring/limits/{lid}", json={**body, "enabled": False}).json()["enabled"] is False
     assert c.delete(f"/api/monitoring/limits/{lid}").status_code == 204
     assert c.delete(f"/api/monitoring/limits/{lid}").status_code == 404

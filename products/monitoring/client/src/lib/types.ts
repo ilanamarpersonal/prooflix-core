@@ -117,10 +117,11 @@ export interface MonitoringAlert {
   at: string
   rule: string
   severity: string
-  state: "firing" | "resolved"
+  state: "firing" | "resolved" // resolved: from before resolutions stopped being recorded
   line: string
   suppressed: number
   note?: string
+  dismissed?: { by: string | null; at: string }
   fields: Record<string, string>
   deliveries: Record<
     string,

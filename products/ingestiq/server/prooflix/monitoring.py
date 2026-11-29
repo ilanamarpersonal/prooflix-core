@@ -14,9 +14,9 @@ each sample the limits are checked.
 - **Alerts** go through the Alerts tab's machinery (``alerts.py``): its channels, its delivery and
   its Recent alerts. A limit alerts once every sample of a target has been at or above it for
   ``sustained_minutes`` (a spike doesn't), then not again for that target until
-  ``cooldown_seconds`` have passed; crossings in between are counted. When the value falls back
-  below the limit, a "resolved" entry is recorded in Recent alerts (not sent). After a restart the
-  minutes are counted again from the first sample.
+  ``cooldown_seconds`` have passed; crossings in between are counted. Falling back below the limit
+  records nothing; the target can alert again. After a restart the minutes are counted again from
+  the first sample.
 """
 
 from __future__ import annotations
@@ -333,10 +333,7 @@ class Monitor:
                     st = self._state.setdefault(key, {"since": None, "firing": False, "last": None, "suppressed": 0,
                                                       "counted": False, "value": None})
                     st["value"] = value
-                    if value < limit["threshold"]:
-                        if st["firing"]:
-                            events.append((self._event(lid, limit, target, value, "resolved", now, 0), [],
-                                           "resolved: recorded only, not sent"))
+                    if value < limit["threshold"]:  # back below: ready to alert again, nothing recorded
                         st.update(since=None, firing=False, counted=False)
                         continue
                     st["since"] = st["since"] or now

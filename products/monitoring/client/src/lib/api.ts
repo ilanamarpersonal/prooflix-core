@@ -22,6 +22,8 @@ export const api = {
   deleteLimit: (id: string) => request<void>(`/monitoring/limits/${encodeURIComponent(id)}`, { method: "DELETE" }),
   channels: () => request<Channel[]>("/monitoring/channels"),
   alerts: () => request<MonitoringAlert[]>("/monitoring/alerts"),
+  dismissAlerts: (ids: string[] | null) =>
+    request<{ dismissed: number }>("/monitoring/alerts/dismiss", { method: "POST", body: json({ ids }) }),
 }
 
 /** Usage refreshes on the server's poll interval (30 s), a little after each poll. */
