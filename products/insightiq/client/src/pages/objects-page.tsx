@@ -271,7 +271,8 @@ function ObjectPage() {
       </div>
       <div className="mb-6 flex flex-wrap items-center gap-4">
         <TypeAvatar name={show(o.title)} size="lg" />
-        <div className="min-w-0 flex-1">
+        {/* at least 16rem (or the whole row) for the title, so the key properties wrap below it instead of over it */}
+        <div className="min-w-[min(100%,16rem)] flex-1">
           <h1 className="truncate text-2xl font-semibold tracking-tight">{show(o.title)}</h1>
           <div className="mt-1 flex flex-wrap items-center gap-2">
             <code className="text-muted-foreground text-xs">
