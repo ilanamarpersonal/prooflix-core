@@ -376,7 +376,7 @@ function UsageCell({ resource, used, total }: { resource: Resource; used: number
 
 function NodesView({ usage, snapshot }: { usage: Usage; snapshot: Snapshot }) {
   return (
-    <div className="grid gap-4 lg:grid-cols-2">
+    <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,36rem),1fr))] gap-4">
       {snapshot.nodes.map((n) => (
         <Card key={n.name}>
           <CardHeader className="pb-2">
@@ -626,6 +626,7 @@ function LimitsView({ usage }: { usage: Usage }) {
     l.id ? api.updateLimit(l.id, l) : api.createLimit(l),
   )
   const remove = useMonitoringMutation(api.deleteLimit)
+  const pager = usePagination(limits.data, 10)
   const close = () => {
     setEditing(null)
     save.reset()
@@ -683,7 +684,7 @@ function LimitsView({ usage }: { usage: Usage }) {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {limits.data.map((l) => (
+                {pager.items.map((l) => (
                   <TableRow key={l.id} className={cn(!l.enabled && "opacity-60")}>
                     <TableCell className="max-w-md whitespace-normal">
                       <div className="font-medium">
@@ -744,6 +745,7 @@ function LimitsView({ usage }: { usage: Usage }) {
               </TableBody>
             </Table>
           </div>
+          <Pager pagination={pager} label="limits" />
         </FillCard>
       )}
     </div>
