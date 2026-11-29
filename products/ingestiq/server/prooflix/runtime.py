@@ -137,6 +137,7 @@ async def restart(app: FastAPI) -> Settings:
             portal_dist=current.portal_dist,
             insightiq_dist=current.insightiq_dist,
             settings_dist=current.settings_dist,
+            monitoring_dist=current.monitoring_dist,
             cors_origins=current.cors_origins,  # the CORS middleware is built once
         )
         registry = WorkspaceRegistry(fresh.workspaces_root, fresh.workspaces_file, default=fresh.workspace)

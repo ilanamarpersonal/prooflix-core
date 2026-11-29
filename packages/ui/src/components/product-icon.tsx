@@ -6,7 +6,8 @@ import { cn } from "../lib/utils"
 /**
  * Each product's icon: a gradient tile with its own drawing, the same everywhere (portal tiles,
  * the product switcher, the top bar). IngestIQ shows data flowing into the bronze, silver and
- * gold layers; InsightIQ a rising chart with a spark; Settings & Management sliders with a person;
+ * gold layers; InsightIQ a rising chart with a spark; Monitoring a gauge with a pulse line; Settings &
+ * Management sliders with a person;
  * the portal four tiles.
  */
 export function ProductIcon({
@@ -52,6 +53,7 @@ const GRADIENTS: Record<Product["id"], [string, string]> = {
   portal: ["#F97316", "#1F2A44"],
   ingestiq: ["#3B82F6", "#0D9488"],
   insightiq: ["#8B5CF6", "#DB2777"],
+  monitoring: ["#06B6D4", "#0F766E"],
   settings: ["#64748B", "#1E293B"],
 }
 
@@ -78,6 +80,16 @@ const GLYPHS: Record<Product["id"], React.ReactNode> = {
         d="M38.5 21.5c.3 1.6 1 2.3 2.6 2.6-1.6.3-2.3 1-2.6 2.6-.3-1.6-1-2.3-2.6-2.6 1.6-.3 2.3-1 2.6-2.6z"
         fill="#FDE68A"
       />
+    </g>
+  ),
+  // a gauge with its needle near the limit, and a heartbeat line under it
+  monitoring: (
+    <g strokeLinecap="round" strokeLinejoin="round" fill="none">
+      <path d="M12 26a12 12 0 0 1 24 0" stroke="#fff" strokeOpacity="0.6" strokeWidth="2.6" />
+      <path d="M31.5 17.5A12 12 0 0 1 36 26" stroke="#FCA5A5" strokeWidth="2.6" />
+      <path d="M24 26l6-6.5" stroke="#fff" strokeWidth="2.6" />
+      <circle cx="24" cy="26" r="2.2" fill="#fff" />
+      <path d="M10 34h7l2.5-4 3.5 7 3-5h12" stroke="#fff" strokeWidth="2.4" />
     </g>
   ),
   // settings sliders and a person (server settings and users)

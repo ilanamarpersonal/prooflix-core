@@ -20,6 +20,8 @@ DEFAULT_PORTAL_DIST = REPO_ROOT.parent / "portal" / "client" / "dist"
 DEFAULT_INSIGHTIQ_DIST = REPO_ROOT.parent / "insightiq" / "client" / "dist"
 # Settings & Management (System and Users), a sibling product served by this server: products/settings.
 DEFAULT_SETTINGS_DIST = REPO_ROOT.parent / "settings" / "client" / "dist"
+# Monitoring (Kubernetes CPU and memory), a sibling product served by this server: products/monitoring.
+DEFAULT_MONITORING_DIST = REPO_ROOT.parent / "monitoring" / "client" / "dist"
 PARAMETERS_FILE = "parameters.json"  # in PROOFLIX_HOME: values edited in the System tab
 
 
@@ -87,6 +89,12 @@ class Settings:
                                  http://localhost:9200; unset: search reads the lake
       PROOFLIX_SEARCH_USER       its user (when its security is on)
       PROOFLIX_SEARCH_PASSWORD   its password
+      PROOFLIX_PROMETHEUS_URL      Prometheus Monitoring reads Kubernetes CPU and memory from (with
+                                   kube-state-metrics, cAdvisor and node-exporter), e.g.
+                                   http://prometheus.monitoring:9090; unset: metrics-server
+      PROOFLIX_PROMETHEUS_USER     its user, for basic sign-in
+      PROOFLIX_PROMETHEUS_PASSWORD its password
+      PROOFLIX_PROMETHEUS_TOKEN    a bearer token instead of a user and password
       PROOFLIX_DATA_LAKE   default data lake folder (what pipelines build: bronze,
                            gold, checkpoints) for every workspace: its data/ links there
                            (default for both: the workspace's own folder; a workspace
@@ -113,6 +121,7 @@ class Settings:
     portal_dist: Path = DEFAULT_PORTAL_DIST  # the portal's client, served at /
     insightiq_dist: Path = DEFAULT_INSIGHTIQ_DIST  # InsightIQ's client, served under /insightiq/
     settings_dist: Path = DEFAULT_SETTINGS_DIST  # Settings & Management's client, under /settings/
+    monitoring_dist: Path = DEFAULT_MONITORING_DIST  # Monitoring's client, under /monitoring/
     catalog: Path | None = None  # None: <workspace>/../catalog
     home: Path | None = None  # None: the workspace list is kept in memory only
     source_data: Path | None = None  # None: each workspace's own source/ folder
@@ -129,6 +138,10 @@ class Settings:
     search_url: str | None = None  # OpenSearch of the object model's fast search; None: search reads the lake
     search_user: str = ""
     search_password: str = ""
+    prometheus_url: str | None = None  # Monitoring's Prometheus; None: metrics-server
+    prometheus_user: str = ""
+    prometheus_password: str = ""
+    prometheus_token: str = ""
     # the values from PROOFLIX_HOME/parameters.json this server started with
     saved_parameters: dict[str, str] = field(default_factory=dict, compare=False)
 
@@ -218,6 +231,11 @@ class Settings:
             kwargs["search_user"] = search_user
         if search_password := env.get("PROOFLIX_SEARCH_PASSWORD"):
             kwargs["search_password"] = search_password
+        if prom := env.get("PROOFLIX_PROMETHEUS_URL"):
+            kwargs["prometheus_url"] = prom.strip().rstrip("/")
+        for key in ("user", "password", "token"):
+            if value := env.get(f"PROOFLIX_PROMETHEUS_{key.upper()}"):
+                kwargs[f"prometheus_{key}"] = value
         if start := env.get("PROOFLIX_START_DATE"):
             kwargs["start_date"] = parse_start_date(start)
         if cors := env.get("PROOFLIX_CORS"):

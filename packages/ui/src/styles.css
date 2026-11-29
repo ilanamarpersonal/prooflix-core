@@ -43,6 +43,10 @@
   --layer-bronze: oklch(0.62 0.1 55);
   --layer-silver: oklch(0.6 0.03 255);
   --layer-gold: oklch(0.72 0.15 85);
+
+  /* usage charts (Monitoring): CPU and memory series */
+  --chart-cpu: oklch(0.6 0.13 215);
+  --chart-memory: oklch(0.58 0.17 295);
 }
 
 .dark {
@@ -74,6 +78,9 @@
   --layer-bronze: oklch(0.72 0.1 55);
   --layer-silver: oklch(0.75 0.03 255);
   --layer-gold: oklch(0.82 0.14 88);
+
+  --chart-cpu: oklch(0.75 0.12 215);
+  --chart-memory: oklch(0.72 0.14 295);
 }
 
 @theme inline {
@@ -112,6 +119,8 @@
   --color-layer-bronze: var(--layer-bronze);
   --color-layer-silver: var(--layer-silver);
   --color-layer-gold: var(--layer-gold);
+  --color-chart-cpu: var(--chart-cpu);
+  --color-chart-memory: var(--chart-memory);
 }
 
 @layer base {

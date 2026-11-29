@@ -436,7 +436,7 @@ def test_only_admins_delete_a_schemas_data(client, tmp_path: Path):
 def test_products_follow_the_tabs(client):
     """The portal shows a product's tile to a user who has one of its tabs; admins see every product."""
     c = client
-    every = ["ingestiq", "insightiq", "settings"]
+    every = ["ingestiq", "insightiq", "settings", "monitoring"]
     assert c.get("/api/auth/status").json()["products"] == every
     admin = c.post("/api/auth/setup", json={"username": "boss", "password": GOOD}).json()["user"]
     assert admin["visible_products"] == every

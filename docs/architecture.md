@@ -85,6 +85,7 @@ prooflix-core/
 ├── products/portal/client/  the enterprise portal: sign-in and product tiles
 ├── products/insightiq/client/  InsightIQ: an empty product for new development
 ├── products/settings/client/   Settings & Management: System, Users, AI Assist settings
+├── products/monitoring/client/ Monitoring: Kubernetes CPU and memory, alerts on limits
 ├── products/ingestiq/       IngestIQ (one folder per product)
 ├── …/server/                Python package "prooflix"
 │   ├── pyproject.toml       dependencies (uv)

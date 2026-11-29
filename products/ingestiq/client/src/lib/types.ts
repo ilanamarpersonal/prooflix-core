@@ -362,6 +362,8 @@ export interface AlertRule extends AlertRuleIn {
 export interface AlertEvent {
   id: string
   at: string
+  /** "monitoring": raised by a CPU or memory limit of the Monitoring product (no pipeline, task or run) */
+  source?: "monitoring"
   rule: string
   severity: string
   pipeline: string

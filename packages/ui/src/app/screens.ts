@@ -1,4 +1,5 @@
 import {
+  Activity,
   ArrowDownToLine,
   BellRing,
   Boxes,
@@ -23,7 +24,7 @@ export interface Screen extends Section {
 }
 
 /** Each product's menu groups, in order. */
-export const GROUPS: Record<"ingestiq" | "insightiq" | "settings", { id: string; label: string }[]> = {
+export const GROUPS: Record<"ingestiq" | "insightiq" | "monitoring" | "settings", { id: string; label: string }[]> = {
   ingestiq: [
     { id: "build", label: "Build" },
     { id: "data", label: "Data" },
@@ -33,6 +34,7 @@ export const GROUPS: Record<"ingestiq" | "insightiq" | "settings", { id: string;
     { id: "model", label: "Model" },
     { id: "explore", label: "Explore" },
   ],
+  monitoring: [{ id: "cluster", label: "Cluster" }],
   settings: [
     { id: "platform", label: "Platform" },
     { id: "access", label: "Access" },
@@ -143,6 +145,16 @@ export const SCREENS: Screen[] = [
     color: "#DB2777",
     home: "/objects",
     prefixes: ["/objects"],
+  },
+  {
+    id: "monitoring",
+    product: "monitoring",
+    group: "cluster",
+    label: "Kubernetes",
+    icon: Activity,
+    color: "#0891B2",
+    home: "/kubernetes",
+    prefixes: ["/kubernetes"],
   },
   {
     id: "system",

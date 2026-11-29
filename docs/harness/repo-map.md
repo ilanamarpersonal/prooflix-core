@@ -31,7 +31,8 @@ prooflix-core/
 │   │   └── client/              React + Vite, served by the server from client/dist
 │   ├── portal/client/           the enterprise portal at / : sign-in, product tiles (served by IngestIQ's server)
 │   ├── insightiq/client/        InsightIQ at /insightiq/: the Object Model (ontology) and Objects tabs
-│   └── settings/client/         Settings & Management at /settings/: System, Users, AI Assist (linked from the portal)
+│   ├── settings/client/         Settings & Management at /settings/: System, Users, AI Assist (linked from the portal)
+│   └── monitoring/client/       Monitoring at /monitoring/: Kubernetes CPU and memory, alerts on limits
 ├── deploy/
 │   ├── helm/prooflix/           Helm chart
 │   └── terraform/               installs the chart

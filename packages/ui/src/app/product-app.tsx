@@ -17,7 +17,7 @@ import { SectionsProvider, useTabs, visibleSections } from "./sections"
 
 /** A product's own search commands (its pipelines, tables, ...) and their groups, in order. */
 /** The products that use ProductApp (the portal has its own page). */
-export type ProductAppId = "ingestiq" | "insightiq" | "settings"
+export type ProductAppId = "ingestiq" | "insightiq" | "monitoring" | "settings"
 
 export type UseCommands = (
   sections: Screen[],
@@ -25,7 +25,7 @@ export type UseCommands = (
 ) => { commands: Command[]; groups: string[]; loading: boolean }
 
 /**
- * The root route of every product (IngestIQ, InsightIQ, Settings & Management): sends a signed-out user to the portal,
+ * The root route of every product (IngestIQ, InsightIQ, Monitoring, Settings & Management): sends a signed-out user to the portal,
  * then shows the product in ProductShell with the user's tabs, search (Ctrl/Cmd+K), the AI Assist
  * panel, the user menu and the product switcher. A product passes its id and its search commands.
  */

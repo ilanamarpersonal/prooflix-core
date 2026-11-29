@@ -33,6 +33,14 @@ spec:
       # named e.g. "prooflix-spark" they would look like PROOFLIX_SPARK_* settings.
       # Services are reached by DNS name.
       enableServiceLinks: false
+      # Monitoring reads the cluster with its own read-only service account (monitoring-rbac.yaml);
+      # without it the pod gets no Kubernetes token at all
+      {{- if .Values.monitoring.enabled }}
+      serviceAccountName: {{ include "prooflix.fullname" . }}
+      automountServiceAccountToken: true
+      {{- else }}
+      automountServiceAccountToken: false
+      {{- end }}
       # Let running pipelines finish their current step on shutdown
       terminationGracePeriodSeconds: 60
       containers:
@@ -114,6 +122,31 @@ spec:
                 secretKeyRef:
                   name: {{ . }}
                   key: password
+            {{- end }}
+            {{- end }}
+            {{- with .Values.monitoring.prometheus }}
+            {{- if .url }}
+            # Monitoring reads Kubernetes CPU and memory from Prometheus (monitoring.prometheus)
+            - name: PROOFLIX_PROMETHEUS_URL
+              value: {{ .url | quote }}
+            {{- with .user }}
+            - name: PROOFLIX_PROMETHEUS_USER
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .existingSecret }}
+            - name: PROOFLIX_PROMETHEUS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: password
+                  optional: true
+            - name: PROOFLIX_PROMETHEUS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: token
+                  optional: true
+            {{- end }}
             {{- end }}
             {{- end }}
             {{- if or .Values.postgres.enabled .Values.postgres.externalUrl }}

@@ -1,0 +1,41 @@
+{{- if .Values.monitoring.enabled }}
+# The Monitoring product reads CPU and memory usage (metrics.k8s.io, served by metrics-server),
+# node capacity and pod limits, cluster-wide and read-only (principle 9). The server keeps only
+# names, usage, capacity and limits: never pod specs or their environment.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "prooflix.fullname" . }}
+  labels:
+    {{- include "prooflix.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  # cluster-wide names: the namespace keeps two releases of the same name apart
+  name: {{ include "prooflix.fullname" . }}-{{ .Release.Namespace }}-monitoring
+  labels:
+    {{- include "prooflix.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["nodes", "pods"]
+    verbs: ["get", "list"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["nodes", "pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "prooflix.fullname" . }}-{{ .Release.Namespace }}-monitoring
+  labels:
+    {{- include "prooflix.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "prooflix.fullname" . }}-{{ .Release.Namespace }}-monitoring
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "prooflix.fullname" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

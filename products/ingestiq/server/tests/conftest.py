@@ -76,3 +76,10 @@ def sample_workspace(tmp_path: Path) -> Path:
 def _no_sign_in_by_default(monkeypatch):
     """Settings.from_env() turns sign-in on unless PROOFLIX_AUTH=0; tests that want it set it."""
     monkeypatch.setenv("PROOFLIX_AUTH", "0")
+
+
+@pytest.fixture(autouse=True)
+def _no_kubernetes_by_default(monkeypatch, tmp_path):
+    """The Monitoring poller (started with the app) must never reach a real cluster from the tests."""
+    monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
+    monkeypatch.setenv("KUBECONFIG", str(tmp_path / "no-kubeconfig"))
