@@ -81,6 +81,7 @@ TAB_PATHS: dict[str, tuple[str, ...]] = {
     "/api/ontology/exports": ("objects", "ontology"),  # exports of object sets
     "/api/mcp": ("objects", "ontology"),  # the MCP server's status and personal tokens (/mcp itself takes tokens)
     "/api/system": ("system",),
+    "/api/home": TABS,  # the portal home page's figures, only for the products each user can open
     "/api/ai-assist/status": TABS,  # whether AI Assist can answer: any signed-in user
     "/api/ai-assist/ask": TABS,  # general questions from the AI Assist panel on any screen
     "/api/ai-assist/fix": ("system",),  # proposed setting changes: the System tab's power

@@ -445,6 +445,7 @@ A limit alerts once every sample of a target has been at or above it for `sustai
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | `/api/auth/status` | | `{enabled, setup_needed, user, tabs, products}`: whether sign-in is on, whether the first admin is still to be created, the signed-in user (`{username, role, tabs, visible_tabs, visible_products, disabled, created_at, last_login}`), and the products the server serves (`PRODUCT_TABS` in `auth.py`). A user can open a product when they have one of its tabs |
+| GET | `/api/home` | | `{products: {ingestiq?: {runs, failed, running, last_finished}, insightiq?: {types, searchable}, monitoring?: {state, cpu, memory, alerts}}, attention: [{text, href, tone}]}`: the portal home page's live figures, each product's only for a user with a tab that shows them (runs: Pipelines or Ingestion; objects: Objects or Object Model; the cluster: Monitoring). A product whose figures can't be read is left out |
 | POST | `/api/auth/setup` | `{username, password}` | Creates the first admin and signs in; `409` once a user exists |
 | POST | `/api/auth/login` | `{username, password}` | Sets the session cookie (HttpOnly, SameSite=Lax, Secure behind TLS, 12 hours); `401` for a wrong password or a disabled account, `429` with `Retry-After` after 5 wrong passwords (locked for a minute). `500` when `users.json` exists but can't be read: the server fails closed |
 | POST | `/api/auth/logout` | | `204`, cookie removed |

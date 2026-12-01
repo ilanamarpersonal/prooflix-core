@@ -45,7 +45,7 @@ export const PRODUCTS: Product[] = [
   {
     id: "settings",
     name: "Settings & Management",
-    description: "Server settings, users and AI Assist: who can open which products and tabs.",
+    description: "Server settings, notifications, users and AI Assist: who can open which products and tabs.",
     path: "/settings/",
     color: "#475569",
   },

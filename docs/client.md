@@ -345,7 +345,7 @@ npm run build      # type-check and build to client/dist (served at /monitoring/
 
 The enterprise portal, served at `/`. It's the only sign-in page: other products send a
 signed-out user to `/` (`goToSignIn`). After signing in, the portal always shows **Home**: a
-welcome and a tile per product from `PRODUCTS`, and below them, under **Administration**, a
+greeting that follows the time of day with a one-line status ("Everything's running." or how many things need a look) and red and amber chips linking to them (failed runs in the last 24 h, Kubernetes alerts to look at), **Jump to a screen** (type part of a screen's name, ↑ ↓ and Enter; "/" or ⌘K focuses it) over the screens the user can open, and a tile per product from `PRODUCTS` with its colour bar and live figures from `/api/home` (IngestIQ: runs in 24 h, failed, last run or running now; InsightIQ: object types and objects in fast search; Monitoring: cluster CPU and memory), refreshed every minute, and below them, under **Administration**, a
 **Settings & Management** link for users who can open it (admins, and users with the System tab). A product the user can open is a link. A product the server
 doesn't serve yet shows **Coming soon**, and one the user has no tab of shows
 **No access**. A user can open a product when they have one of its tabs (`visible_products`
