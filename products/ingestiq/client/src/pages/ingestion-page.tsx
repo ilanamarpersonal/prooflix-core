@@ -895,17 +895,36 @@ function JobEditor({
                       </button>
                       <span className="text-muted-foreground text-xs">{t.columns.length} columns</span>
                       {chosen && (
-                        <span className="text-muted-foreground ml-auto text-xs">
+                        // opens the table's settings with the bronze table name ready to edit
+                        <button
+                          type="button"
+                          className="text-muted-foreground hover:text-foreground group ml-auto text-right text-xs"
+                          title="Change the bronze table name and the table's settings"
+                          onClick={() => {
+                            setOpen(source)
+                            requestAnimationFrame(() => {
+                              const el = document.getElementById(`bronze-${source}`) as HTMLInputElement | null
+                              el?.focus()
+                              el?.select()
+                            })
+                          }}
+                        >
                           →{" "}
-                          <span className={cn(foreign.has(chosen.target) && "text-amber-700 dark:text-amber-400")}>
+                          <span
+                            className={cn(
+                              "underline decoration-dotted underline-offset-2 group-hover:decoration-solid",
+                              foreign.has(chosen.target) && "text-amber-700 dark:text-amber-400",
+                            )}
+                          >
                             bronze.{chosen.target}
                             {foreign.has(chosen.target) && " (exists)"}
-                          </span>{" "}
-                          · {chosen.columns.length ? `${chosen.columns.length} columns` : "all columns"} ·{" "}
+                          </span>
+                          <Pencil className="ml-1 inline size-3 opacity-0 group-hover:opacity-100" /> ·{" "}
+                          {chosen.columns.length ? `${chosen.columns.length} columns` : "all columns"} ·{" "}
                           {chosen.watermark ? `new rows by ${chosen.watermark}` : "full copy"}
                           {chosen.watermark &&
                             (chosen.keys?.length ? ` · overwrite by ${chosen.keys.join(", ")}` : " · append")}
-                        </span>
+                        </button>
                       )}
                     </div>
                     {expanded && (
@@ -1078,6 +1097,7 @@ function TableSettings({
           <div className="flex items-center gap-1">
             <span className="text-muted-foreground font-mono text-xs">bronze.</span>
             <Input
+              id={`bronze-${chosen.source}`}
               className="h-8 w-56 font-mono"
               value={chosen.target}
               aria-invalid={!!takenBy}
