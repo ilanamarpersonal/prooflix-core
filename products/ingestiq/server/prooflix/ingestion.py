@@ -20,7 +20,7 @@ expression, shows its runs and can be stopped like every other pipeline::
           start_date: "2024-01-01"
           tables:
             - source: core.accounts
-              target: bankdb_accounts
+              target: accounts                              # bronze table: by default the same name
               columns: [account_id, balance, updated_at]   # [] = every column
               watermark: updated_at                         # null = full copy each run
               keys: [account_id]                            # rows with a key already in bronze are overwritten

@@ -73,7 +73,7 @@ export const SCREENS: Screen[] = [
     prefixes: ["/ingestion"],
     suggestions: [
       "How do I ingest a table from a database?",
-      "What's the difference between a full and an incremental load?",
+      "How do I ingest files from a shared folder?",
       "How do I schedule an ingestion job?",
     ],
   },

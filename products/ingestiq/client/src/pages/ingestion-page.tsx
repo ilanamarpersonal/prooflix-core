@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react"
-import { Link, useNavigate } from "react-router"
+import { Link, useNavigate, useSearchParams } from "react-router"
 import {
   AlarmClock,
   CalendarRange,
@@ -11,6 +11,7 @@ import {
   Pencil,
   Play,
   Plug,
+  RotateCcw,
   Plus,
   Trash2,
   X,
@@ -18,6 +19,8 @@ import {
 } from "lucide-react"
 
 import { DbIcon } from "@/components/db-icon"
+import { FolderIngestion } from "@/components/folder-ingestion"
+import { MethodPicker, Step, type IngestionMethod } from "@/components/ingestion-steps"
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { Pager } from "@prooflix/ui/components/pager"
 import { activeRunsByPipeline } from "@/components/running-badge"
@@ -39,7 +42,9 @@ import {
   useDeleteDbConnection,
   useDeleteIngestionJob,
   useIngestionJobs,
+  usePipelines,
   useRuns,
+  useSqlTables,
   useSaveDbConnection,
   useSaveIngestionJob,
   useSourceTables,
@@ -55,8 +60,59 @@ const selectClass =
   "border-input bg-background h-9 rounded-md border px-2 text-sm shadow-xs outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
 const NEW = "\u0000new"
 
-/** Copy tables of relational databases into bronze, by hand or on a cron schedule. */
+const METHOD_KEY = "prooflix-ingestion-method"
+const isMethod = (v: string | null): v is IngestionMethod => v === "database" || v === "folder"
+
+/**
+ * How data reaches bronze: first the method (directly from a database, or files in a shared folder), then
+ * the chosen method's steps. The method is in the address (?method=) and remembered in the browser.
+ */
 export function IngestionPage() {
+  const [params, setParams] = useSearchParams()
+  const fromUrl = params.get("method")
+  const method: IngestionMethod | null = isMethod(fromUrl) ? fromUrl : null
+  // the last method chosen in this browser opens again
+  useEffect(() => {
+    if (method) return
+    let last: string | null = null
+    try {
+      last = localStorage.getItem(METHOD_KEY)
+    } catch {
+      /* storage unavailable */
+    }
+    if (isMethod(last)) setParams({ method: last }, { replace: true })
+  }, [method, setParams])
+  const choose = (m: IngestionMethod) => {
+    try {
+      localStorage.setItem(METHOD_KEY, m)
+    } catch {
+      /* storage unavailable */
+    }
+    setParams({ method: m })
+  }
+
+  return (
+    <div>
+      <PageHeader
+        title="Ingestion"
+        description="Bring data into the bronze layer: copy tables directly from a database, or read the files that arrive in a shared folder. Choose a method and follow its steps."
+      />
+      <div className="grid gap-6">
+        <MethodPicker value={method} onChange={choose} />
+        {method === "database" && <DatabaseIngestion />}
+        {method === "folder" && <FolderIngestion />}
+        {!method && (
+          <p className="text-muted-foreground text-center text-sm">
+            Choose how the data arrives. You can switch at any time; both methods can be used side by side.
+          </p>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** Copy tables of relational databases into bronze, by hand or on a cron schedule: connect, choose, run. */
+function DatabaseIngestion() {
   const [editingConnection, setEditingConnection] = useState<string | null>(null)
   const [editingJob, setEditingJob] = useState<string | null>(null)
   const jobs = useIngestionJobs()
@@ -82,20 +138,36 @@ export function IngestionPage() {
       return next
     })
 
+  const jobCount = jobs.data?.jobs.length ?? 0
   return (
-    <div>
-      <PageHeader
-        title="Ingestion"
-        description="Copy tables of Oracle, SQL Server, MySQL and PostgreSQL databases into the bronze layer. Define a connection, choose the tables, columns and the column that tells which rows are new, and run the job by hand or on a schedule."
-        actions={
+    <div className="grid">
+      <Step
+        n={1}
+        title="Connect to the database"
+        description="Add a connection to Oracle, SQL Server, MySQL or PostgreSQL and test it. Its password is kept as a secret."
+        done={!!connections.data?.length}
+      >
+        <ConnectionsCard editing={editingConnection} setEditing={setEditingConnection} />
+      </Step>
+
+      <Step
+        n={2}
+        title="Choose the tables"
+        description="An ingestion job copies tables of one connection: choose the tables, their columns and the column that tells which rows are new."
+        done={jobCount > 0}
+      >
+        <div className="flex flex-wrap items-center gap-3">
           <Button onClick={() => setEditingJob(NEW)} disabled={!connections.data?.length || editingJob !== null}>
             <Plus /> New ingestion job
           </Button>
-        }
-      />
-      <div className="grid gap-4">
-        <ConnectionsCard editing={editingConnection} setEditing={setEditingConnection} />
-
+          <span className="text-muted-foreground text-sm">
+            {!connections.data?.length
+              ? "Add a connection first (step 1)."
+              : jobCount
+                ? `${jobCount} job${jobCount === 1 ? "" : "s"} so far; edit one with its pencil below.`
+                : "No jobs yet."}
+          </span>
+        </div>
         {editingJob !== null && (
           <JobEditor
             key={editingJob}
@@ -104,7 +176,14 @@ export function IngestionPage() {
             onDone={() => setEditingJob(null)}
           />
         )}
+      </Step>
 
+      <Step
+        n={3}
+        title="Run or schedule the jobs"
+        description="Run a job now, give it a schedule (its pencil), ingest only the rows between two dates, or reset it to copy again from its start date."
+        last
+      >
         <Card className="gap-0 overflow-hidden py-0">
           <CardHeader className="flex flex-row items-center gap-3 border-b px-4 py-3">
             <CardTitle className="flex-1 text-base">Ingestion jobs</CardTitle>
@@ -215,7 +294,7 @@ export function IngestionPage() {
             </div>
           )}
         </Card>
-      </div>
+      </Step>
     </div>
   )
 }
@@ -411,6 +490,20 @@ function JobRow({
     mutationFn: (id: string) => api.runJobForDates(id, null, null),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["runs"] }),
   })
+  // forget the job's progress: run it again from its start date, replacing those rows in bronze
+  const reset = useMutation({
+    mutationFn: (id: string) => api.resetIngestionJob(id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["runs"] }),
+  })
+  const askReset = () => {
+    const from = job.start_date ? `its start date ${job.start_date}` : "the system start date (or the beginning)"
+    const ok = window.confirm(
+      `Reset ${job.name}? It forgets what it has copied and runs now from ${from}.\n\n` +
+        "Rows already in bronze are replaced, not duplicated (merged by key, or that date range replaced). " +
+        "Tables with a numeric watermark (an id) are skipped.",
+    )
+    if (ok) reset.mutate(job.id, { onSuccess: (run) => canOpenRuns && navigate(`/runs/${run.id}`) })
+  }
   const remove = useDeleteIngestionJob()
   const last = runs.data?.[0]
   const active = runs.data?.filter((r) => !TERMINAL_STATUSES.includes(r.status))
@@ -452,13 +545,17 @@ function JobRow({
         <span title={job.tables.map((t) => `${t.source} → bronze.${t.target}`).join("\n")}>
           {job.tables.length} table{job.tables.length === 1 ? "" : "s"}
         </span>
-        <div className="text-muted-foreground max-w-56 truncate text-xs">
-          {job.tables
-            .slice(0, 3)
-            .map((t) => t.target)
-            .join(", ")}
-          {job.tables.length > 3 && ", …"}
-        </div>
+        {/* each table as it is named in the database, and the bronze table it lands in */}
+        <ul className="grid max-w-80 gap-0.5 text-xs">
+          {job.tables.slice(0, 3).map((t) => (
+            <li key={t.source} className="flex min-w-0 items-center gap-1" title={`${t.source} → bronze.${t.target}`}>
+              <code className="text-foreground truncate font-mono">{t.source}</code>
+              <span className="text-muted-foreground shrink-0">→</span>
+              <span className="text-muted-foreground truncate">bronze.{t.target}</span>
+            </li>
+          ))}
+          {job.tables.length > 3 && <li className="text-muted-foreground">and {job.tables.length - 3} more</li>}
+        </ul>
         <div className="text-muted-foreground text-xs">from {job.start_date ?? "the system start date"}</div>
       </TableCell>
       <TableCell className="text-sm">
@@ -514,6 +611,16 @@ function JobRow({
           >
             <CalendarRange />
           </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={askReset}
+            disabled={reset.isPending || !!active?.length || job.errors.length > 0}
+            aria-label={`Reset ${job.name}`}
+            title="Reset: forget its progress and run again from the start date"
+          >
+            {reset.isPending ? <Loader2 className="animate-spin" /> : <RotateCcw />}
+          </Button>
           <Button size="sm" variant="outline" onClick={onEdit} aria-label={`Edit ${job.name}`}>
             <Pencil />
           </Button>
@@ -530,8 +637,8 @@ function JobRow({
             <Trash2 />
           </Button>
         </div>
-        {(start.error || remove.error) && (
-          <p className="text-destructive mt-1 text-xs">{(start.error ?? remove.error)?.message}</p>
+        {(start.error || reset.error || remove.error) && (
+          <p className="text-destructive mt-1 text-xs">{(start.error ?? reset.error ?? remove.error)?.message}</p>
         )}
       </TableCell>
     </TableRow>
@@ -566,6 +673,34 @@ function JobEditor({
   const trigger = useTrigger(job?.schedule)
   const tables = useSourceTables(connection || null)
   const save = useSaveIngestionJob()
+  // bronze tables other jobs already write (target → job), to warn before two jobs share one
+  const allJobs = useIngestionJobs()
+  const takenBy = useMemo(() => {
+    const m = new Map<string, string>()
+    for (const j of allJobs.data?.jobs ?? []) if (j.id !== job?.id) for (const t of j.tables) m.set(t.target, j.id)
+    return m
+  }, [allJobs.data, job?.id])
+  // bronze tables that exist already and no ingestion job writes (they have no _source_table column; another
+  // pipeline does, such as Bronze from the shared folder): copying into one mixes two sources and fails when a
+  // column's type differs
+  const sqlTables = useSqlTables()
+  const foreign = useMemo(
+    () =>
+      new Set(
+        (sqlTables.data ?? [])
+          .filter((t) => t.schema.split(".").pop() === "bronze" && !t.columns.some((c) => c.name === "_source_table"))
+          .map((t) => t.name),
+      ),
+    [sqlTables.data],
+  )
+  const clashing = [...picked.values()].filter((t) => foreign.has(t.target))
+  const prefixed = (t: JobTable) => slug(`${connection}_${t.target}`)
+  const renameClashing = () =>
+    setPicked((prev) => {
+      const next = new Map(prev)
+      for (const t of clashing) next.set(t.source, { ...t, target: prefixed(t) })
+      return next
+    })
 
   // a new job is named after its connection until the user types an id
   const [idTouched, setIdTouched] = useState(!!job)
@@ -599,24 +734,36 @@ function JobEditor({
       const next = new Map(prev)
       const source = `${t.schema}.${t.name}`
       if (next.has(source)) next.delete(source)
-      else
-        next.set(source, {
-          source,
-          target: slug(`${connection}_${t.name}`),
-          columns: [],
-          watermark: suggestWatermark(t),
-          keys: t.primary_key,
-        })
+      else next.set(source, newTable(t))
+      return next
+    })
+  // the tables shown (the filter applies): all ticked (keeping the settings of ones already ticked), or none
+  const shownSources = shown.map((t) => `${t.schema}.${t.name}`)
+  const allShown = shownSources.length > 0 && shownSources.every((src) => picked.has(src))
+  const someShown = shownSources.some((src) => picked.has(src))
+  const toggleAllShown = () =>
+    setPicked((prev) => {
+      const next = new Map(prev)
+      for (const t of shown) {
+        const source = `${t.schema}.${t.name}`
+        if (allShown) next.delete(source)
+        else if (!next.has(source)) next.set(source, newTable(t))
+      }
       return next
     })
   const updateTable = (source: string, change: Partial<JobTable>) =>
     setPicked((prev) => new Map(prev).set(source, { ...prev.get(source)!, ...change }))
 
-  const submit = () =>
+  // a new job's id that is taken: by another ingestion job (offer to update it) or another pipeline (choose another)
+  const pipelines = usePipelines()
+  const existingJob = !job ? allJobs.data?.jobs.find((j) => j.id === id) : undefined
+  const takenByPipeline = !job && !existingJob && !!pipelines.data?.some((p) => p.id === id)
+
+  const submit = (update = false) =>
     save.mutate(
       {
         id,
-        createOnly: !job,
+        createOnly: !job && !update,
         body: {
           name: name.trim() || null,
           connection,
@@ -706,6 +853,23 @@ function JobEditor({
               {shown.length === 0 && tables.data && (
                 <p className="text-muted-foreground p-3">{tables.data.length ? "No table matches." : "No tables."}</p>
               )}
+              {shown.length > 0 && (
+                <label className="bg-muted/40 sticky top-0 z-10 flex items-center gap-2 border-b px-3 py-1.5 text-sm">
+                  <input
+                    type="checkbox"
+                    className="accent-primary size-4"
+                    aria-label={filter.trim() ? "Select all matching tables" : "Select all tables"}
+                    checked={allShown}
+                    ref={(el) => {
+                      if (el) el.indeterminate = someShown && !allShown
+                    }}
+                    onChange={toggleAllShown}
+                  />
+                  <span className="font-medium">
+                    {filter.trim() ? `All ${shown.length} matching tables` : `All ${shown.length} tables`}
+                  </span>
+                </label>
+              )}
               {shown.map((t) => {
                 const source = `${t.schema}.${t.name}`
                 const chosen = picked.get(source)
@@ -732,8 +896,12 @@ function JobEditor({
                       <span className="text-muted-foreground text-xs">{t.columns.length} columns</span>
                       {chosen && (
                         <span className="text-muted-foreground ml-auto text-xs">
-                          → bronze.{chosen.target} ·{" "}
-                          {chosen.columns.length ? `${chosen.columns.length} columns` : "all columns"} ·{" "}
+                          →{" "}
+                          <span className={cn(foreign.has(chosen.target) && "text-amber-700 dark:text-amber-400")}>
+                            bronze.{chosen.target}
+                            {foreign.has(chosen.target) && " (exists)"}
+                          </span>{" "}
+                          · {chosen.columns.length ? `${chosen.columns.length} columns` : "all columns"} ·{" "}
                           {chosen.watermark ? `new rows by ${chosen.watermark}` : "full copy"}
                           {chosen.watermark &&
                             (chosen.keys?.length ? ` · overwrite by ${chosen.keys.join(", ")}` : " · append")}
@@ -746,6 +914,8 @@ function JobEditor({
                         chosen={chosen}
                         onPick={() => !chosen && toggleTable(t)}
                         onChange={(c) => updateTable(source, c)}
+                        takenBy={chosen ? takenBy.get(chosen.target) : undefined}
+                        exists={!!chosen && foreign.has(chosen.target)}
                       />
                     )}
                   </div>
@@ -781,14 +951,61 @@ function JobEditor({
           <TriggerFields trigger={trigger} manualText="The job runs only when you click Run now." />
         </div>
 
+        {clashing.length > 0 && (
+          <div role="status" className="grid gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
+            <span className="font-medium">
+              {clashing.length === 1
+                ? "A bronze table exists already"
+                : `${clashing.length} bronze tables exist already`}
+              : {clashing.map((t) => `bronze.${t.target}`).join(", ")}
+            </span>
+            <span className="text-muted-foreground">
+              Another pipeline writes {clashing.length === 1 ? "it" : "them"} (such as Bronze, from the shared folder).
+              Copying into {clashing.length === 1 ? "it" : "them"} mixes two sources, and the run fails when a column's
+              type differs. Give {clashing.length === 1 ? "it" : "each"} another name (open the table), or:
+            </span>
+            <div>
+              <Button size="sm" variant="outline" onClick={renameClashing}>
+                Rename to {clashing.length === 1 ? `bronze.${prefixed(clashing[0])}` : `${slug(connection)}_…`}
+              </Button>
+            </div>
+          </div>
+        )}
+        {existingJob && (
+          <div role="status" className="grid gap-1 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
+            <span className="font-medium">
+              The job <code className="font-mono">{existingJob.id}</code> already exists
+            </span>
+            <span className="text-muted-foreground">
+              It copies {existingJob.tables.length} table{existingJob.tables.length === 1 ? "" : "s"} of{" "}
+              {existingJob.connection}. Update it with these settings (its tables, start date and trigger are replaced),
+              or type another job id to create a new job.
+            </span>
+          </div>
+        )}
+        {takenByPipeline && (
+          <ErrorAlert
+            title="Choose another job id"
+            error={new Error(`A pipeline with id '${id}' already exists and isn't an ingestion job.`)}
+          />
+        )}
         {save.error && <ErrorAlert title="Not saved" error={save.error} />}
         <div className="flex items-center gap-2">
-          <Button
-            onClick={submit}
-            disabled={save.isPending || !id || !connection || picked.size === 0 || trigger.blocked}
-          >
-            {save.isPending && <Loader2 className="animate-spin" />} {job ? "Save job" : "Create job"}
-          </Button>
+          {existingJob ? (
+            <Button
+              onClick={() => submit(true)}
+              disabled={save.isPending || !connection || picked.size === 0 || trigger.blocked}
+            >
+              {save.isPending && <Loader2 className="animate-spin" />} Update existing job
+            </Button>
+          ) : (
+            <Button
+              onClick={() => submit()}
+              disabled={save.isPending || !id || !connection || picked.size === 0 || trigger.blocked || takenByPipeline}
+            >
+              {save.isPending && <Loader2 className="animate-spin" />} {job ? "Save job" : "Create job"}
+            </Button>
+          )}
           <Button variant="ghost" onClick={onDone}>
             Cancel
           </Button>
@@ -796,6 +1013,17 @@ function JobEditor({
       </CardContent>
     </Card>
   )
+}
+
+/** A table as it is first ticked: same name in bronze, new rows by its timestamp column, keyed by its primary key. */
+function newTable(t: SourceTable): JobTable {
+  return {
+    source: `${t.schema}.${t.name}`,
+    target: slug(t.name), // the same name as in the database; editable in its settings
+    columns: [],
+    watermark: suggestWatermark(t),
+    keys: t.primary_key,
+  }
 }
 
 /** An "updated_at"-like timestamp column, else none (a full copy). */
@@ -814,11 +1042,17 @@ function TableSettings({
   chosen,
   onPick,
   onChange,
+  takenBy,
+  exists,
 }: {
   table: SourceTable
   chosen: JobTable | undefined
   onPick: () => void
   onChange: (c: Partial<JobTable>) => void
+  /** another job that already writes this bronze table */
+  takenBy?: string
+  /** the bronze table exists already, written by another pipeline */
+  exists?: boolean
 }) {
   const all = table.columns.map((c) => c.name)
   const selected = chosen ? (chosen.columns.length ? new Set(chosen.columns) : new Set(all)) : new Set<string>()
@@ -840,15 +1074,39 @@ function TableSettings({
   return (
     <div className="bg-muted/40 grid gap-3 px-9 py-3">
       <div className="flex flex-wrap items-end gap-4">
-        <Field label="Bronze table">
+        <Field label="Bronze table" help="By default the same name as in the database; type another to rename it.">
           <div className="flex items-center gap-1">
             <span className="text-muted-foreground font-mono text-xs">bronze.</span>
             <Input
               className="h-8 w-56 font-mono"
               value={chosen.target}
+              aria-invalid={!!takenBy}
+              suggestion={slug(table.name)}
               onChange={(e) => onChange({ target: e.target.value.toLowerCase() })}
             />
+            {chosen.target !== slug(table.name) && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-8"
+                onClick={() => onChange({ target: slug(table.name) })}
+                title={`Name it ${slug(table.name)}, as in the database`}
+              >
+                <RotateCcw /> Same as database
+              </Button>
+            )}
           </div>
+          {exists && !takenBy && (
+            <p className="text-xs text-amber-700 dark:text-amber-400">
+              bronze.{chosen.target} exists already, written by another pipeline: choose another name.
+            </p>
+          )}
+          {takenBy && (
+            <p className="text-destructive text-xs">
+              The job {takenBy} already writes bronze.{chosen.target}: choose another name.
+            </p>
+          )}
         </Field>
         <Field label="Which rows each run copies">
           <select

@@ -95,8 +95,9 @@ export const api = {
   cancelRun: (id: string) => request<Run>(`/runs/${id}/cancel`, { method: "POST" }),
   workspaceTree: () => request<WorkspaceNode>("/workspace/tree"),
   linkedFolder: (kind: LinkedFolderKind) => request<LinkedFolder>(`/workspace/folders/${kind}`),
-  setLinkedFolder: (kind: LinkedFolderKind, path: string | null) =>
-    request<LinkedFolder>(`/workspace/folders/${kind}`, { method: "PUT", body: JSON.stringify({ path }) }),
+  /** path null: back to the server default (or the workspace's own folder); reset: the workspace's own folder */
+  setLinkedFolder: (kind: LinkedFolderKind, path: string | null, reset = false) =>
+    request<LinkedFolder>(`/workspace/folders/${kind}`, { method: "PUT", body: JSON.stringify({ path, reset }) }),
   workspaceFile: (path: string) => request<WorkspaceFile>(`/workspace/file?${new URLSearchParams({ path })}`),
   saveWorkspaceFile: (path: string, content: string, modified: number | null) =>
     request<WorkspaceFile>("/workspace/file", { method: "PUT", body: JSON.stringify({ path, content, modified }) }),
@@ -177,6 +178,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ from_date, to_date }),
     }),
+  /** forget a job's progress: run it again from its start date (rows in bronze replaced, not duplicated) */
+  resetIngestionJob: (id: string) =>
+    request<Run>(`/ingestion/jobs/${encodeURIComponent(id)}/reset`, { method: "POST" }),
   deleteIngestionJob: (id: string) => request<void>(`/ingestion/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
   validateSemanticYaml: (text: string) =>
     request<{ ok: boolean; error: string | null; entities?: number; metrics?: number }>("/semantic/yaml/validate", {
@@ -326,7 +330,8 @@ export const useLinkedFolder = (kind: LinkedFolderKind) =>
 export function useSetLinkedFolder(kind: LinkedFolderKind) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (path: string | null) => api.setLinkedFolder(kind, path),
+    mutationFn: ({ path, reset = false }: { path: string | null; reset?: boolean }) =>
+      api.setLinkedFolder(kind, path, reset),
     onSuccess: (data) => {
       qc.setQueryData(["workspace", "folders", kind], data)
       qc.invalidateQueries({ queryKey: ["workspace", "tree"] })

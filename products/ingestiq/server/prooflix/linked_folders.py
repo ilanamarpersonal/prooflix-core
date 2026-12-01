@@ -12,7 +12,8 @@ data, a separate Kubernetes volume), so nothing is copied into the workspace:
 The folder used for each, first match wins:
 
 1. the workspace's own choice, made in the web client and kept in
-   ``<workspace>/.prooflix/settings.json`` (``{"source_data": ..., "data_lake": ...}``)
+   ``<workspace>/.prooflix/settings.json`` (``{"source_data": ..., "data_lake": ...}``); ``null``
+   there means the workspace reset it to its own folder, ignoring the server default
 2. the server default: ``PROOFLIX_SOURCE_DATA`` / ``PROOFLIX_DATA_LAKE``
    (Helm ``sourceData`` / ``dataLake``)
 3. the workspace's own ``source/`` / ``data/`` folder
@@ -65,6 +66,7 @@ class Resolved:
     origin: Origin  # where the choice comes from
     workspace_setting: Path | None  # the workspace's own choice, if any
     server_default: Path | None  # PROOFLIX_SOURCE_DATA / PROOFLIX_DATA_LAKE, if set
+    reset: bool = False  # the workspace chose its own folder over the server default
 
 
 Defaults = dict[Kind, Path | None]
@@ -86,16 +88,25 @@ def _read_settings(workspace: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def is_reset(workspace: Path, kind: Kind) -> bool:
+    """The workspace was reset to its own folder for ``kind`` (``null`` in its settings), so the server
+    default doesn't apply."""
+    data = _read_settings(workspace)
+    return kind in data and data[kind] is None
+
+
 def read_setting(workspace: Path, kind: Kind) -> Path | None:
     """The workspace's own folder for ``kind``, or None."""
     raw = _read_settings(workspace).get(kind)
     return Path(raw).expanduser().resolve() if isinstance(raw, str) and raw.strip() else None
 
 
-def _write_setting(workspace: Path, kind: Kind, folder: Path | None) -> None:
+def _write_setting(workspace: Path, kind: Kind, folder: Path | None, reset: bool = False) -> None:
     file = _settings_file(workspace)
     data = _read_settings(workspace)
-    if folder is None:
+    if reset:
+        data[kind] = None
+    elif folder is None:
         data.pop(kind, None)
     else:
         data[kind] = str(folder)
@@ -116,6 +127,8 @@ def resolve(workspace: Path, kind: Kind, server_default: Path | None) -> Resolve
     default = Path(server_default).expanduser().resolve() if server_default else None
     if own is not None:
         return Resolved(kind, own, "workspace", own, default)
+    if is_reset(workspace, kind):
+        return Resolved(kind, workspace / KINDS[kind].link, "default", None, default, reset=True)
     if default is not None:
         return Resolved(kind, default, "server", None, default)
     return Resolved(kind, workspace / KINDS[kind].link, "default", None, None)
@@ -208,20 +221,28 @@ def apply(workspace: Path, defaults: Defaults, protected: Path | None = None) ->
 
 
 def set_workspace_setting(
-    workspace: Path, kind: Kind, folder: Path | None, server_default: Path | None, protected: Path | None = None
+    workspace: Path,
+    kind: Kind,
+    folder: Path | None,
+    server_default: Path | None,
+    protected: Path | None = None,
+    reset: bool = False,
 ) -> Resolved:
-    """Choose the workspace's folder for ``kind`` (None: back to the server default or its own folder).
+    """Choose the workspace's folder for ``kind`` (None: back to the server default or its own folder;
+    ``reset``: its own folder even when there is a server default). No files are moved or deleted.
 
     The link is changed first, so nothing is saved when the folder can't be used.
     """
     workspace = Path(workspace).resolve()
-    chosen = Path(folder).expanduser().resolve() if folder is not None else None
+    chosen = Path(folder).expanduser().resolve() if folder is not None and not reset else None
     if chosen is not None:
         target = chosen
+    elif reset:
+        target = workspace / KINDS[kind].link
     elif server_default:
         target = Path(server_default).expanduser().resolve()
     else:
         target = workspace / KINDS[kind].link
     link(workspace, kind, target, protected)
-    _write_setting(workspace, kind, chosen)
+    _write_setting(workspace, kind, chosen, reset)
     return resolve(workspace, kind, server_default)

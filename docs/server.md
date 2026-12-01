@@ -304,8 +304,8 @@ Interactive docs are at `http://127.0.0.1:8000/docs` while the server runs.
 | PUT | `/api/workspace/file` | `{path, content, modified}` | Saves an existing text file (up to 1 MB) and returns it. `409` when the file changed since it was opened (`modified`), `404` for hidden or missing files, `413` too large, `422` binary; never reaches `PROOFLIX_HOME` |
 | POST | `/api/workspace/import` | `{files: [{path, content_base64}], overwrite}` | `{written, pipelines}`; `409` with `conflicts` when files exist and `overwrite` is false |
 | DELETE | `/api/workspace/item?path=` | | Moves a file or folder to `.prooflix/trash/<time>/` |
-| GET | `/api/workspace/folders/{source-data,data-lake}` | | `{kind, link, path, origin, workspace_setting, server_default, linked}`: the folder `source/` or `data/` uses and whether it is the workspace's choice, the server default or its own folder |
-| PUT | `/api/workspace/folders/{source-data,data-lake}` | `{path}` | Sets the active workspace's folder (`null`: back to the default); `source/` or `data/` becomes a link to it. `400` if it doesn't exist, is inside the workspace, or the workspace's own folder holds files |
+| GET | `/api/workspace/folders/{source-data,data-lake}` | | `{kind, link, path, origin, workspace_setting, server_default, linked, reset}`: the folder `source/` or `data/` uses and whether it is the workspace's choice, the server default or its own folder (`reset`: chosen over the server default) |
+| PUT | `/api/workspace/folders/{source-data,data-lake}` | `{path, reset}` | Sets the active workspace's folder (`null`: back to the default; `reset: true`: the workspace's own folder even over the server default, saved as `null` in its settings, no files touched); `source/` or `data/` becomes a link to it. `400` if it doesn't exist, is inside the workspace, or the workspace's own folder holds files |
 
 **Workspaces**
 
@@ -470,6 +470,7 @@ Each API path belongs to the tabs that use it (`TAB_PATHS` in `auth.py`): for ex
 | GET | `/api/ingestion/jobs` | | `{jobs: [{id, name, connection, start_date, tables, schedule, errors}], task_ready, task_module}` |
 | PUT | `/api/ingestion/jobs/{id}[?create_only=true]` | `{name, connection, start_date, schedule, tables: [{source, target, columns, watermark}]}` | The job; writes `pipelines/<id>.yaml` (in the project that has the Spark runtime, `src/runtime/spark_session.py`). `409` when the id is another pipeline's |
 | POST | `/api/ingestion/jobs/{id}/runs` | `{from_date, to_date}` | `202 Run`: a normal run with no dates, or one for the rows between two dates (`YYYY-MM-DD`, both included; leave one out for an open side). Each table with a date watermark copies that range and overwrites what bronze has of it: by key columns, else by replacing the range. A job saved before this existed is written again with the `from_date` / `to_date` parameters first. `422` for a backwards range |
+| POST | `/api/ingestion/jobs/{job_id}/reset` | | Forgets a job's progress: runs it now as a date range from its start date (else `PROOFLIX_START_DATE`, else 1900-01-01) to now, so date-watermark tables copy those rows again and replace them in bronze (merged by key, or the range replaced); `202` with the run, `404` for an unknown job |
 | DELETE | `/api/ingestion/jobs/{id}` | | `204` (bronze tables and run history stay) |
 
 The Ingestion tab runs jobs through `POST /api/ingestion/jobs/{id}/runs` (no dates: a normal run). Tables list `primary_key` (from the database) and job tables take `keys`: the columns that identify a row, so rows already in bronze are overwritten (Delta MERGE) instead of appended.

@@ -182,6 +182,19 @@ def test_jobs_take_keys_and_a_date_range(client):
     assert r.json()["parameters"] == {"from_date": "2024-04-01", "to_date": "2024-04-30"}
 
 
+def test_reset_runs_the_job_again_from_its_start_date(client):
+    c, ws = client
+    c.put("/api/ingestion/connections/bankdb", json={"kind": "mysql", "host": "db", "database": "b", "user": "u"})
+    assert c.put("/api/ingestion/jobs/ingest_bank", json=JOB).status_code == 201
+    r = c.post("/api/ingestion/jobs/ingest_bank/reset")
+    assert r.status_code == 202, r.text
+    assert r.json()["parameters"] == {"from_date": "2024-06-01", "to_date": None}
+    # no start date (and no system start date): from the beginning
+    assert c.put("/api/ingestion/jobs/ingest_any", json={**JOB, "start_date": None}).status_code == 201
+    assert c.post("/api/ingestion/jobs/ingest_any/reset").json()["parameters"]["from_date"] == "1900-01-01"
+    assert c.post("/api/ingestion/jobs/nope/reset").status_code == 404
+
+
 def test_old_jobs_get_the_date_parameters(client):
     """A job saved before date ranges existed is written again with them when run for dates."""
     c, ws = client

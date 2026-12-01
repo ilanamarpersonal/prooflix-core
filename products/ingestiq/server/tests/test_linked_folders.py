@@ -95,6 +95,29 @@ def test_workspace_setting_without_server_default_goes_back_to_data(tmp_path):
         assert (lake / "tenant1" / "bronze" / "customers" / "part-0.parquet").is_file()
 
 
+def test_reset_ignores_the_server_default_until_cleared(tmp_path):
+    root = tmp_path / "workspaces"
+    ws = make_ws(root / "main")
+    shared = tmp_path / "shared"
+    (shared / "accounts").mkdir(parents=True)
+    (shared / "accounts" / "a.avro").write_bytes(b"x")
+    with client(root, tmp_path, source_data=shared) as c:
+        assert (ws / "source").resolve() == shared.resolve()
+        r = c.put("/api/workspace/folders/source-data", json={"path": None, "reset": True})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["origin"] == "default" and body["reset"] is True and body["linked"] is False
+        assert not (ws / "source").exists()  # the link is gone
+        assert (shared / "accounts" / "a.avro").is_file()  # the shared folder is untouched
+    with client(root, tmp_path, source_data=shared) as c:  # kept after a restart
+        assert not (ws / "source").exists()
+        assert c.get("/api/workspace/folders/source-data").json()["reset"] is True
+        # Use default: back to the server default
+        r = c.put("/api/workspace/folders/source-data", json={"path": None})
+        assert r.json()["origin"] == "server" and r.json()["reset"] is False
+        assert (ws / "source").resolve() == shared.resolve()
+
+
 def test_setting_survives_a_restart(tmp_path):
     root = tmp_path / "workspaces"
     ws = make_ws(root / "main")

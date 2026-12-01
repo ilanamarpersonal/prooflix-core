@@ -62,6 +62,7 @@ export function ProductShell<Id extends string>({
   actions,
   products,
   aside,
+  menuLinks,
   children,
 }: {
   productId: Product["id"]
@@ -75,6 +76,8 @@ export function ProductShell<Id extends string>({
   products?: string[]
   /** a panel docked to the right of the page */
   aside?: React.ReactNode
+  /** links at the foot of the side menu, above the theme toggle (AI Assist) */
+  menuLinks?: (collapsed: boolean) => React.ReactNode
   children: React.ReactNode
 }) {
   const [collapsed, setCollapsed] = useState(loadCollapsed)
@@ -146,6 +149,7 @@ export function ProductShell<Id extends string>({
           >
             <SideNav groups={groups} items={items} active={active} collapsed={collapsed} onSelect={onSelect} />
             <div className={cn("mt-auto grid gap-1 p-2", collapsed && "justify-items-center")}>
+              {menuLinks?.(collapsed)}
               <ThemeToggle compact={collapsed} />
               <Button
                 variant="ghost"

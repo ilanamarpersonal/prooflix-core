@@ -230,6 +230,8 @@ export interface LinkedFolder {
   server_default: string | null
   /** the workspace's folder is a link to it */
   linked: boolean
+  /** reset to the workspace's own folder, ignoring the server default */
+  reset?: boolean
 }
 
 // ------------------------------------------------------------ ingestion

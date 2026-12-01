@@ -94,15 +94,16 @@ export function ResizeDivider({
     >
       <div
         className={cn(
-          "bg-border group-hover:bg-primary/60 group-focus-visible:bg-primary relative transition-colors",
-          vertical ? "h-full w-px" : "h-px w-full",
+          // darker than the cards' borders, so the bar reads as a separator between them
+          "bg-muted-foreground/30 group-hover:bg-primary/60 group-focus-visible:bg-primary relative transition-colors",
+          vertical ? "h-full w-0.5 rounded-full" : "h-0.5 w-full rounded-full",
           dragging && "bg-primary",
         )}
       >
         <span
           className={cn(
-            "bg-border group-hover:bg-primary/60 group-focus-visible:bg-primary absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full transition-colors",
-            vertical ? "h-12 w-1" : "h-1 w-12",
+            "bg-muted-foreground/50 group-hover:bg-primary/60 group-focus-visible:bg-primary absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full transition-colors",
+            vertical ? "h-12 w-1.5" : "h-1.5 w-12",
             dragging && "bg-primary",
           )}
         />

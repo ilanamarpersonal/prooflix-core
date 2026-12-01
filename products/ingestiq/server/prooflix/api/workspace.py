@@ -285,10 +285,12 @@ class LinkedFolderOut(BaseModel):
     workspace_setting: str | None  # the workspace's own choice
     server_default: str | None  # PROOFLIX_SOURCE_DATA / PROOFLIX_DATA_LAKE (Helm sourceData / dataLake)
     linked: bool  # the workspace's folder is a link to it
+    reset: bool = False  # reset to the workspace's own folder, ignoring the server default
 
 
 class LinkedFolderIn(BaseModel):
     path: str | None = Field(None, description="absolute folder; null goes back to the server default or the workspace's own")
+    reset: bool = Field(False, description="use the workspace's own (empty) folder, even over the server default")
 
 
 def _kind(name: str) -> Kind:
@@ -307,6 +309,7 @@ def _folder_out(ws: Workspace, r: linked_folders.Resolved) -> LinkedFolderOut:
         workspace_setting=str(r.workspace_setting) if r.workspace_setting else None,
         server_default=str(r.server_default) if r.server_default else None,
         linked=here.is_symlink() and here.resolve() == r.path,
+        reset=r.reset,
     )
 
 
@@ -335,7 +338,9 @@ def set_linked_folder(
             raise HTTPException(status.HTTP_400_BAD_REQUEST, f"'{body.path}' is not an absolute path")
     try:
         settings = request.app.state.settings
-        r = linked_folders.set_workspace_setting(ws.root, kind, path, settings.folder_defaults[kind], settings.home)
+        r = linked_folders.set_workspace_setting(
+            ws.root, kind, path, settings.folder_defaults[kind], settings.home, reset=body.reset
+        )
     except (FolderError, OSError) as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
     return _folder_out(ws, r)

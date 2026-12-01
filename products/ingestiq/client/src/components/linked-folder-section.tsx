@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { Check, Database, FolderInput, Loader2, Pencil, RotateCcw, type LucideIcon } from "lucide-react"
+import { Check, Database, FolderInput, Loader2, Pencil, RotateCcw, X, type LucideIcon } from "lucide-react"
 
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { FolderPicker } from "@prooflix/ui/app/folder-picker"
@@ -45,7 +45,11 @@ export function LinkedFolderSection({ kind }: { kind: LinkedFolderKind }) {
   if (!folder.data) return folder.error ? <ErrorAlert title={`Could not read the ${spec.title.toLowerCase()}`} error={folder.error} /> : null
   const f = folder.data
 
-  const save = (path: string | null) => setter.mutate(path, { onSuccess: () => setEditing(false) })
+  const save = (path: string | null, reset = false) =>
+    setter.mutate({ path, reset }, { onSuccess: () => setEditing(false) })
+  // a choice to undo: the workspace's own folder or the server default in use, not the workspace's own folder
+  const canReset = f.origin !== "default"
+  const canUseDefault = !!f.workspace_setting || (!!f.reset && !!f.server_default)
 
   return (
     <div className="grid gap-2 rounded-md border p-3">
@@ -54,7 +58,7 @@ export function LinkedFolderSection({ kind }: { kind: LinkedFolderKind }) {
         <span className="text-foreground text-sm font-medium">{spec.title}</span>
         <Badge variant="outline">{ORIGIN_LABEL[f.origin]}</Badge>
         <div className="ml-auto flex gap-2">
-          {f.workspace_setting && !editing && (
+          {canUseDefault && !editing && (
             <Button
               size="sm"
               variant="ghost"
@@ -63,6 +67,17 @@ export function LinkedFolderSection({ kind }: { kind: LinkedFolderKind }) {
               title={f.server_default ? `Back to the server default ${f.server_default}` : `Back to ${f.link}/ in the workspace`}
             >
               <RotateCcw /> Use default
+            </Button>
+          )}
+          {canReset && !editing && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => save(null, true)}
+              disabled={setter.isPending}
+              title={`Clear the folder: ${f.link}/ goes back to the workspace's own folder. No files are touched.`}
+            >
+              <X /> Reset
             </Button>
           )}
           {!editing && (

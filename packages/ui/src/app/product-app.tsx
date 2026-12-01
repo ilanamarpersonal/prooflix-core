@@ -3,7 +3,7 @@ import { Navigate, Outlet } from "react-router"
 import { useQueryClient } from "@tanstack/react-query"
 import { Loader2, Search } from "lucide-react"
 
-import { AiAssistDockPanel, AiAssistDockProvider, AiAssistToggle } from "../ai-assist/dock"
+import { AiAssistDockPanel, AiAssistDockProvider, AiAssistMenuLink, AiAssistToggle } from "../ai-assist/dock"
 import { goToSignIn, useAuthStatus, type AuthUser } from "../auth/api"
 import { UserMenu } from "../auth/user-menu"
 import { ProductIcon } from "../components/product-icon"
@@ -169,6 +169,7 @@ function Shell({
             </>
           }
           aside={<AiAssistDockPanel />}
+          menuLinks={(collapsed) => <AiAssistMenuLink compact={collapsed} />}
         >
           {sections.length === 0 ? (
             <p className="text-muted-foreground text-sm">

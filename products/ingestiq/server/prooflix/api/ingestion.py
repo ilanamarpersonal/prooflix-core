@@ -252,3 +252,21 @@ async def run_job_for_dates(job_id: str, body: RangeRun, ws: Workspace = Depends
         return executor.start(job_id, params).model_copy(deep=True)
     except PipelineValidationError as e:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "; ".join(e.errors)) from None
+
+
+EARLIEST = "1900-01-01"  # a reset with no start date at all: every row with a date watermark
+
+
+@router.post("/jobs/{job_id}/reset", response_model=Run, status_code=status.HTTP_202_ACCEPTED)
+async def reset_job(job_id: str, request: Request, ws: Workspace = Depends(get_workspace),
+                    executor: PipelineExecutor = Depends(get_executor)) -> Run:
+    """Forget a job's progress: run it again from its start date (else the system start date, else
+    the beginning), as a date range up to now. Each table with a date or timestamp watermark copies
+    those rows again and replaces them in bronze (merged by key, or that range replaced), so nothing
+    is duplicated; the next normal run continues from there. Tables with an integer watermark are
+    skipped, and tables without a watermark are copied whole on every run anyway."""
+    if not ws.exists(job_id) or (job := job_of(ws.load(job_id))) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No ingestion job '{job_id}'")
+    system = request.app.state.settings.start_date  # ISO 8601 time, or None
+    start = job["start_date"] or (system[:10] if system else None) or EARLIEST
+    return await run_job_for_dates(job_id, RangeRun(from_date=start, to_date=None), ws, executor)

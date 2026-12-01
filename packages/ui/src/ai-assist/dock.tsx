@@ -309,6 +309,41 @@ export function AiAssistToggle() {
   )
 }
 
+/**
+ * The side menu's AI Assist link: opens AI Assist in the page's place, filling the screen right of the menu;
+ * clicked again (or Esc) it goes back to the page.
+ */
+export function AiAssistMenuLink({ compact }: { compact: boolean }) {
+  const { available, open, setOpen, expanded, setExpanded, error } = useAiAssistDock()
+  if (!available) return null
+  const full = open && expanded
+  const label = full ? "Back to the page" : "AI Assist"
+  return (
+    <Button
+      variant={full ? "secondary" : "ghost"}
+      size={compact ? "icon" : "sm"}
+      onClick={() => {
+        if (full) return setExpanded(false)
+        setExpanded(true)
+        setOpen(true)
+      }}
+      aria-pressed={full}
+      aria-label={full ? "Back to the page (Esc)" : "Open AI Assist in the full right panel"}
+      title={full ? "Back to the page (Esc)" : "Open AI Assist in the full right panel"}
+      className={cn("relative", !compact && "w-full justify-start")}
+    >
+      <AiAssistIcon className="size-4" />
+      {!compact && label}
+      {error && !open && (
+        <span
+          aria-label="this screen shows an error"
+          className="bg-destructive ring-sidebar absolute top-1 left-5 size-2 rounded-full ring-2"
+        />
+      )}
+    </Button>
+  )
+}
+
 // the panel's width, set with the divider on its left edge and remembered in the browser
 const WIDTH_KEY = "prooflix-ai-assist-width"
 const DEFAULT_WIDTH = 384 // 24rem
