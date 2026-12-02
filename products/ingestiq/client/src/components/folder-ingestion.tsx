@@ -57,7 +57,7 @@ function formatSize(bytes: number) {
 }
 
 /** A pipeline reads the shared folder when it declares a source_dir parameter (Bronze does). */
-const readsFolder = (p: PipelineSummary) => "source_dir" in p.parameters
+export const readsFolder = (p: PipelineSummary) => "source_dir" in p.parameters
 
 /**
  * Ingestion from a shared folder, in three steps: choose the folder (source/ links to it), check the tables

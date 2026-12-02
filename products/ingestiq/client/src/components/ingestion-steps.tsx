@@ -1,4 +1,4 @@
-import { Check, Database, FolderInput, GitCompareArrows, RadioTower, type LucideIcon } from "lucide-react"
+import { Check, Database, FolderInput, GitCompareArrows, Loader2, RadioTower, type LucideIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 
@@ -36,51 +36,88 @@ const METHODS: { id: IngestionMethod; title: string; icon: LucideIcon; descripti
 
 /**
  * The ways data reaches bronze, as cards: large on the first visit (nothing chosen yet), a compact
- * switch above the steps once one is chosen.
+ * switch above the steps once one is chosen. ``running``: how many of a method's ingestions are going
+ * (a spinner on its card); ``action``: a control in the card's corner (Start or Stop its ingestions).
  */
 export function MethodPicker({
   value,
   onChange,
+  running,
+  action,
 }: {
   value: IngestionMethod | null
   onChange: (method: IngestionMethod) => void
+  running?: Partial<Record<IngestionMethod, number>>
+  action?: (method: IngestionMethod) => React.ReactNode
 }) {
   return (
     <div role="radiogroup" aria-label="Ingestion method" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
       {METHODS.map((m) => {
         const Icon = m.icon
         const on = value === m.id
+        const going = running?.[m.id] ?? 0
         return (
-          <button
+          <div
             key={m.id}
-            type="button"
-            role="radio"
-            aria-checked={on}
-            onClick={() => onChange(m.id)}
             className={cn(
-              "bg-card group flex items-start gap-4 rounded-xl border text-left shadow-xs transition-all outline-none",
-              "focus-visible:ring-ring/50 hover:border-primary/40 focus-visible:ring-[3px]",
-              value ? "p-3" : "p-5 hover:-translate-y-0.5 hover:shadow-md",
+              "bg-card relative rounded-xl border shadow-xs transition-all hover:border-primary/40",
+              !value && "hover:-translate-y-0.5 hover:shadow-md",
               on && "border-primary ring-primary/20 ring-2",
             )}
           >
-            <span
+            <button
+              type="button"
+              role="radio"
+              aria-checked={on}
+              onClick={() => onChange(m.id)}
               className={cn(
-                "bg-primary/10 text-primary flex shrink-0 items-center justify-center rounded-lg",
-                value ? "size-9" : "size-12",
-                on && "bg-primary text-primary-foreground",
+                "group flex w-full items-start gap-4 rounded-xl text-left outline-none",
+                "focus-visible:ring-ring/50 focus-visible:ring-[3px]",
+                value ? "p-3" : "p-5",
+                action && "pr-14",
               )}
             >
-              <Icon className={value ? "size-4" : "size-6"} />
-            </span>
-            <span className="grid min-w-0 flex-1 gap-1">
-              <span className="flex items-center gap-2 font-medium">
-                {m.title}
-                {on && <Check className="text-primary size-4" />}
+              <span
+                className={cn(
+                  "bg-primary/10 text-primary relative flex shrink-0 items-center justify-center rounded-lg",
+                  value ? "size-9" : "size-12",
+                  on && "bg-primary text-primary-foreground",
+                  going > 0 && "rounded-full",
+                  going > 0 && !on && "bg-status-running/15 text-status-running",
+                )}
+              >
+                <Icon className={cn(value ? "size-4" : "size-6", going > 0 && "animate-pulse")} />
+                {going > 0 && (
+                  <>
+                    {/* a ring that keeps turning while the method's ingestions run */}
+                    <span
+                      aria-hidden
+                      className="border-status-running/25 border-t-status-running absolute -inset-1 animate-spin rounded-full border-2"
+                    />
+                    <span className="bg-status-running absolute -top-1 -right-1 size-2.5 animate-ping rounded-full" />
+                    <span className="bg-status-running ring-card absolute -top-1 -right-1 size-2.5 rounded-full ring-2" />
+                  </>
+                )}
               </span>
-              <span className={cn("text-muted-foreground text-sm", value && "line-clamp-1")}>{m.description}</span>
-            </span>
-          </button>
+              <span className="grid min-w-0 flex-1 gap-1">
+                <span className="flex items-center gap-2 font-medium">
+                  <span className="truncate">{m.title}</span>
+                  {on && <Check className="text-primary size-4 shrink-0" />}
+                  {going > 0 && (
+                    <span
+                      className="text-status-running flex shrink-0 items-center gap-1 text-xs font-normal"
+                      title={`${going} ingestion${going === 1 ? " is" : "s are"} running`}
+                    >
+                      <Loader2 className="size-3.5 animate-spin" />
+                      {going > 1 ? `${going} running` : "running"}
+                    </span>
+                  )}
+                </span>
+                <span className={cn("text-muted-foreground text-sm", value && "line-clamp-1")}>{m.description}</span>
+              </span>
+            </button>
+            {action && <div className={cn("absolute right-2", value ? "top-2" : "top-3")}>{action(m.id)}</div>}
+          </div>
         )
       })}
     </div>

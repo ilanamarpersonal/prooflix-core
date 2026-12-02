@@ -15,13 +15,14 @@ import {
   Plus,
   RadioTower,
   RefreshCw,
+  Square,
   Trash2,
   X,
   XCircle,
 } from "lucide-react"
 
 import { DbIcon } from "@/components/db-icon"
-import { FolderIngestion } from "@/components/folder-ingestion"
+import { FolderIngestion, readsFolder } from "@/components/folder-ingestion"
 import { INGESTION_METHODS, MethodPicker, Step, type IngestionMethod } from "@/components/ingestion-steps"
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { Pager } from "@prooflix/ui/components/pager"
@@ -53,9 +54,10 @@ import {
   useAuthStatus,
   useCdcCheck,
   useKafkaTopics,
+  useCancelRun,
 } from "@/lib/api"
 import { describeCron } from "@/lib/schedule"
-import type { DbConnection, DbKind, IngestionJob, JobMethod, JobTable, SourceTable } from "@/lib/types"
+import type { DbConnection, DbKind, IngestionJob, JobMethod, JobTable, Run, SourceTable } from "@/lib/types"
 import { TERMINAL_STATUSES } from "@/lib/types"
 import { usePagination } from "@prooflix/ui/lib/use-pagination"
 import { cn, formatDateTime } from "@/lib/utils"
@@ -94,6 +96,8 @@ export function IngestionPage() {
     }
     setParams({ method: m })
   }
+  const activity = useMethodActivity()
+  const running = Object.fromEntries(INGESTION_METHODS.map((m) => [m, activity[m].active.length]))
 
   return (
     <div>
@@ -102,7 +106,12 @@ export function IngestionPage() {
         description="Bring data into the bronze layer: copy tables directly from a database, read the files that arrive in a shared folder, capture a database's changes from its log, or read Kafka topics. Choose a method and follow its steps."
       />
       <div className="grid gap-6">
-        <MethodPicker value={method} onChange={choose} />
+        <MethodPicker
+          value={method}
+          onChange={choose}
+          running={running}
+          action={(m) => <MethodToggle method={m} activity={activity[m]} />}
+        />
         {method === "database" && <JobsIngestion key="query" mode="query" />}
         {method === "folder" && <FolderIngestion />}
         {method === "cdc" && <JobsIngestion key="cdc" mode="cdc" />}
@@ -114,6 +123,94 @@ export function IngestionPage() {
         )}
       </div>
     </div>
+  )
+}
+
+const METHOD_OF_JOB: Record<JobMethod, IngestionMethod> = { query: "database", cdc: "cdc", stream: "kafka" }
+const METHOD_TITLE: Record<IngestionMethod, string> = {
+  database: "Direct from a database",
+  folder: "Shared folder",
+  cdc: "Database CDC",
+  kafka: "Kafka stream",
+}
+
+/** Per method: the pipelines that ingest with it (that can start now) and their runs that are going. */
+type MethodActivity = { startable: { id: string; start: () => Promise<Run> }[]; active: Run[] }
+
+function useMethodActivity(): Record<IngestionMethod, MethodActivity> {
+  const jobs = useIngestionJobs()
+  const pipelines = usePipelines()
+  const runs = useRuns({ rootOnly: true, limit: 200 })
+  return useMemo(() => {
+    const going = activeRunsByPipeline(runs.data)
+    const out = Object.fromEntries(
+      INGESTION_METHODS.map((m) => [m, { startable: [], active: [] } as MethodActivity]),
+    ) as Record<IngestionMethod, MethodActivity>
+    const add = (m: IngestionMethod, id: string, ok: boolean, start: () => Promise<Run>) => {
+      const active = going.get(id)
+      if (active) out[m].active.push(...active)
+      else if (ok) out[m].startable.push({ id, start })
+    }
+    for (const j of jobs.data?.jobs ?? [])
+      add(METHOD_OF_JOB[j.method ?? "query"], j.id, !j.errors.length, () => api.runJobForDates(j.id, null, null))
+    for (const p of (pipelines.data ?? []).filter(readsFolder)) add("folder", p.id, true, () => api.startRun(p.id, {}))
+    return out
+  }, [jobs.data, pipelines.data, runs.data])
+}
+
+/** A method card's corner: Stop its running ingestions, or Start all of them (each one not running yet). */
+function MethodToggle({ method, activity }: { method: IngestionMethod; activity: MethodActivity }) {
+  const qc = useQueryClient()
+  const cancel = useCancelRun()
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const { active, startable } = activity
+  const title = METHOD_TITLE[method]
+  const n = (k: number) => `${k} ingestion${k === 1 ? "" : "s"}`
+
+  const stop = async () => {
+    if (!window.confirm(`Stop ${n(active.length)} of ${title}? Continuous jobs stay stopped until started again.`))
+      return
+    setPending(true)
+    setError(null)
+    const results = await Promise.allSettled(active.map((r) => cancel.mutateAsync(r.id)))
+    setPending(false)
+    const failed = results.filter((r) => r.status === "rejected").length
+    if (failed) setError(`${failed} could not be stopped`)
+  }
+  const start = async () => {
+    if (!window.confirm(`Start ${n(startable.length)} of ${title} now?\n\n${startable.map((s) => s.id).join("\n")}`))
+      return
+    setPending(true)
+    setError(null)
+    const results = await Promise.allSettled(startable.map((s) => s.start()))
+    setPending(false)
+    void qc.invalidateQueries({ queryKey: ["runs"] })
+    const failed = results
+      .map((r, i) => (r.status === "rejected" ? `${startable[i].id}: ${(r.reason as Error).message}` : null))
+      .filter(Boolean)
+    if (failed.length) setError(`Not started: ${failed.join("; ")}`)
+  }
+
+  const on = active.length > 0
+  const label = on
+    ? `Stop ${n(active.length)} of ${title}`
+    : startable.length
+      ? `Start ${n(startable.length)} of ${title}`
+      : `${title}: no ingestion to start`
+  return (
+    <Button
+      size="icon"
+      variant="outline"
+      onClick={on ? stop : start}
+      disabled={pending || (!on && !startable.length)}
+      aria-label={label}
+      aria-pressed={on}
+      title={error ? `${label}. ${error}` : label}
+      className={cn("size-8", on && "text-destructive hover:text-destructive", error && "border-destructive")}
+    >
+      {pending ? <Loader2 className="animate-spin" /> : on ? <Square className="fill-current" /> : <Play />}
+    </Button>
   )
 }
 
