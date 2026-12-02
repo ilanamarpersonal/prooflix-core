@@ -249,7 +249,7 @@ export interface DbKind {
   kind: string
   label: string
   /** "stream": Kafka; "database": the relational databases */
-  family: "database" | "stream"
+  family: "database" | "stream" | "storage"
   /** Database CDC can read its change log */
   cdc: boolean
   fields: DbField[]
@@ -306,11 +306,11 @@ export interface JobTable {
   /** columns identifying a row: rows already in bronze are overwritten; [] = append. Missing in jobs saved before keys existed */
   keys?: string[]
   /** Kafka: how a message's value is read */
-  format?: "json" | "text" | null
+  format?: "json" | "text" | "csv" | "parquet" | "avro" | null
 }
 
 /** query: new rows by a watermark; cdc: the database's change log; stream: Kafka topics */
-export type JobMethod = "query" | "cdc" | "stream"
+export type JobMethod = "query" | "cdc" | "stream" | "files"
 
 export interface IngestionJobIn {
   method: JobMethod
@@ -329,6 +329,17 @@ export interface IngestionJob extends Omit<IngestionJobIn, "schedule"> {
   name: string
   schedule: { cron: string; timezone: string; enabled: boolean; next_run: string | null } | null
   errors: string[]
+}
+
+/** A folder of a storage connection that holds files: a possible table. */
+export interface StorageFolder {
+  /** the folder's prefix in the bucket ("" = the top) */
+  name: string
+  files: number
+  bytes: number
+  /** the most common file format in it */
+  format: "csv" | "json" | "parquet" | "avro" | null
+  modified: string | null
 }
 
 export interface KafkaTopic {

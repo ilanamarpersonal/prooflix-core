@@ -6,10 +6,16 @@ import { activeRunsByPipeline } from "@/components/running-badge"
 import { api, useIngestionJobs, usePipelines, useRuns } from "@/lib/api"
 import type { JobMethod, Run } from "@/lib/types"
 
-export const METHOD_OF_JOB: Record<JobMethod, IngestionMethod> = { query: "database", cdc: "cdc", stream: "kafka" }
+export const METHOD_OF_JOB: Record<JobMethod, IngestionMethod> = {
+  query: "database",
+  cdc: "cdc",
+  stream: "kafka",
+  files: "cloud",
+}
 export const METHOD_TITLE: Record<IngestionMethod, string> = {
   database: "Direct from a database",
   folder: "Shared folder",
+  cloud: "Cloud storage",
   cdc: "Database CDC",
   kafka: "Kafka stream",
 }

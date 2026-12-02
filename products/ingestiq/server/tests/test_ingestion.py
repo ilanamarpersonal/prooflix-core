@@ -31,7 +31,7 @@ def test_jdbc_urls_per_type():
         "sqlserver": "com.microsoft.sqlserver.jdbc.SQLServerDriver",
         "mysql": "com.mysql.cj.jdbc.Driver",
         "postgresql": "org.postgresql.Driver",
-        "kafka": "",
+        "kafka": "", "s3": "", "azure": "", "gcs": "",
     }
     kafka = Connection("k", "kafka", "broker", 9092, "", "")
     assert kafka.jdbc_url == "broker:9092"  # a Kafka connection's address is its bootstrap server
@@ -113,7 +113,7 @@ JOB = {
 def test_connection_and_job_api(client):
     c, ws = client
     kinds = c.get("/api/ingestion/kinds").json()
-    assert [k["kind"] for k in kinds] == ["oracle", "sqlserver", "mysql", "postgresql", "kafka"]
+    assert [k["kind"] for k in kinds] == ["oracle", "sqlserver", "mysql", "postgresql", "kafka", "s3", "azure", "gcs"]
     oracle_fields = [f["key"] for f in kinds[0]["fields"]]
     assert "connect_by" in oracle_fields and "encrypt" not in oracle_fields
 
@@ -217,8 +217,8 @@ def test_old_jobs_get_the_date_parameters(client):
 # ------------------------------------------------------------ Database CDC and Kafka
 from prooflix.connections import kafka_settings  # noqa: E402
 from prooflix.tasks import PLATFORM_TASKS  # noqa: E402
-from prooflix.tasks.cdc_ingest import (SNAPSHOT_SUFFIX, _mysql_position, _pg_position,  # noqa: E402
-                                       parse_test_decoding, slot_name)
+from prooflix.tasks.cdc_ingest import (READERS, SNAPSHOT_SUFFIX, _mssql_position, _mysql_position,  # noqa: E402
+                                       _pg_position, parse_test_decoding, slot_name)
 
 KAFKA = {"kind": "kafka", "host": "broker", "port": 9092, "options": {"security_protocol": "PLAINTEXT"}}
 
@@ -282,7 +282,13 @@ def test_a_method_reads_its_kind_of_connection(client):
     assert c.get("/api/ingestion/connections/bankdb/topics").status_code == 422
     kinds = {k["kind"]: (k["family"], k["cdc"]) for k in c.get("/api/ingestion/kinds").json()}
     assert kinds["kafka"] == ("stream", False) and kinds["mysql"] == ("database", True)
-    assert kinds["oracle"] == ("database", False)
+    assert kinds["oracle"] == ("database", False) and kinds["sqlserver"] == ("database", True)
+    # SQL Server's change tables are read like the other logs
+    c.put("/api/ingestion/connections/mssql", json={"kind": "sqlserver", "host": "db", "database": "bank", "user": "u"})
+    r = c.put("/api/ingestion/jobs/cdc_mssql", json={**cdc, "connection": "mssql",
+                                                      "tables": [{"source": "dbo.t", "target": "t", "keys": ["id"]}]})
+    assert r.status_code == 201, r.text
+    assert set(READERS) == {k for k, (family, can) in kinds.items() if can}
 
 
 def test_reset_and_runs_of_cdc_and_kafka_jobs(client):
@@ -334,6 +340,11 @@ def test_change_positions_sort_in_log_order():
     assert _mysql_position("binlog.000002", 1037, 5) < snapshot < _mysql_position("binlog.000002", 1200, 0)
     assert _mysql_position("binlog.000002", 99999, 0) < _mysql_position("binlog.000010", 4, 0)
     assert _pg_position(26742640, 3) < _pg_position(26742640) < _pg_position(26742641, 0)
+    lsn, next_lsn = bytes.fromhex("0000002a000004b80003"), bytes.fromhex("0000002a000004c00001")
+    seq = bytes.fromhex("0000002a000004b80002")
+    assert _mssql_position(lsn, seq, 1) < _mssql_position(lsn) < _mssql_position(next_lsn, seq, 0)
+    assert _mssql_position(lsn, seq, 0) < _mssql_position(lsn, seq, 1)
+    assert _mssql_position(None) == "0" * 20 + ":" + SNAPSHOT_SUFFIX  # no change captured yet
 
 
 def test_a_continuous_job_is_a_continuous_pipeline(client):
@@ -362,3 +373,45 @@ def test_two_jobs_cant_write_one_bronze_table(client):
     r = c.put("/api/ingestion/jobs/second", json=cdc)
     assert r.status_code == 409 and "first" in r.json()["detail"]
     assert c.put("/api/ingestion/jobs/first", json=JOB).status_code == 200  # a job may rewrite its own tables
+
+
+def test_cloud_storage_jobs_read_folders_of_a_bucket(client):
+    c, ws = client
+    r = c.put("/api/ingestion/connections/lake", json={"kind": "s3", "host": "minio.local", "port": 9000,
+                                                        "database": "landing", "user": "key", "password": "secret",
+                                                        "options": {"use_tls": False, "region": "eu-west-1"}})
+    assert r.status_code == 200, r.text
+    assert r.json()["jdbc_url"] == "s3://landing" and r.json()["options"] == {"use_tls": False, "region": "eu-west-1"}
+    assert r.json()["password"] == MASK
+    c.put("/api/ingestion/connections/bankdb", json={"kind": "mysql", "host": "db", "database": "b", "user": "u"})
+    job = {"method": "files", "connection": "lake", "start_date": "2024-06-01",
+           "tables": [{"source": "sales/2024", "target": "sales", "format": "csv"},
+                      {"source": "", "target": "top", "format": "parquet"}]}
+    r = c.put("/api/ingestion/jobs/files_lake", json=job)
+    assert r.status_code == 201, r.text
+    doc = yaml.safe_load((ws / "pipelines" / "files_lake.yaml").read_text())
+    task = doc["tasks"][0]
+    assert task["entrypoint"] == "prooflix.tasks.object_ingest:run" and task["entrypoint"] in PLATFORM_TASKS
+    assert task["parameters"]["folders"][0] == {"source": "sales/2024", "target": "sales", "format": "csv"}
+    assert task["parameters"]["start_date"] == "2024-06-01" and doc["parameters"] == {"reload": False}
+    assert c.get("/api/ingestion/jobs").json()["jobs"][0]["tables"][1]["source"] == ""
+    assert c.post("/api/ingestion/jobs/files_lake/reset").json()["parameters"] == {"reload": True}
+    # a folder needs a format a file reader knows; a storage job reads a storage connection, and only it does
+    bad = {**job, "tables": [{"source": "x", "target": "x", "format": "text"}]}
+    assert c.put("/api/ingestion/jobs/files_x", json=bad).status_code == 422
+    assert c.put("/api/ingestion/jobs/files_y", json={**job, "connection": "bankdb"}).status_code == 422
+    assert c.put("/api/ingestion/jobs/q", json={**JOB, "connection": "lake"}).status_code == 422
+    assert c.get("/api/ingestion/connections/bankdb/folders").status_code == 422
+    r = c.put("/api/ingestion/jobs/files_live", json={**job, "continuous": True,
+                                                      "tables": [{"source": "a", "target": "a", "format": "json"}]})
+    assert r.status_code == 201 and r.json()["continuous"] is True
+
+
+def test_storage_helpers():
+    from prooflix.storage import format_of
+    from prooflix.tasks.object_ingest import _in_folder
+
+    assert format_of("a/b/part-0001.snappy.parquet") == "parquet" and format_of("x.csv.gz") == "csv"
+    assert format_of("events.jsonl") == "json" and format_of("_SUCCESS") is None
+    assert _in_folder("sales/2024/a.csv", "sales/2024") and not _in_folder("sales/2024/q1/a.csv", "sales/2024")
+    assert _in_folder("a.csv", "") and not _in_folder("x/a.csv", "")

@@ -38,6 +38,7 @@ PLATFORM_TASKS = frozenset({
     "prooflix.tasks.jdbc_ingest:run",
     "prooflix.tasks.cdc_ingest:run",
     "prooflix.tasks.kafka_ingest:run",
+    "prooflix.tasks.object_ingest:run",
     "prooflix.tasks.link_tables:build",
 })
 # pipelines written before these tasks moved here still run them

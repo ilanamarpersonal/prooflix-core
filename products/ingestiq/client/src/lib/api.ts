@@ -22,6 +22,7 @@ import {
   type IngestionJobs,
   type SourceTable,
   type KafkaTopic,
+  type StorageFolder,
   type CdcCheck,
   type PipelineSummary,
   type Run,
@@ -169,6 +170,8 @@ export const api = {
       { method: "POST" },
     ),
   sourceTables: (name: string) => request<SourceTable[]>(`/ingestion/connections/${encodeURIComponent(name)}/tables`),
+  storageFolders: (name: string) =>
+    request<StorageFolder[]>(`/ingestion/connections/${encodeURIComponent(name)}/folders`),
   kafkaTopics: (name: string) => request<KafkaTopic[]>(`/ingestion/connections/${encodeURIComponent(name)}/topics`),
   cdcCheck: (name: string) => request<CdcCheck>(`/ingestion/connections/${encodeURIComponent(name)}/cdc-check`),
   ingestionJobs: () => request<IngestionJobs>("/ingestion/jobs"),
@@ -423,6 +426,14 @@ export const useSourceTables = (name: string | null) =>
   useQuery({
     queryKey: ["ingestion", "tables", name],
     queryFn: () => api.sourceTables(name!),
+    enabled: !!name,
+    retry: false,
+  })
+
+export const useStorageFolders = (name: string | null) =>
+  useQuery({
+    queryKey: ["ingestion", "folders", name],
+    queryFn: () => api.storageFolders(name!),
     enabled: !!name,
     retry: false,
   })

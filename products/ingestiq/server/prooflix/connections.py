@@ -1,7 +1,8 @@
 """Connections that ingestion jobs read from (the Ingestion tab).
 
-A connection is a relational database (Oracle, SQL Server, MySQL or PostgreSQL) or a
-Kafka cluster (``family`` "stream"). Each type asks for its own fields (``KINDS``): Oracle connects to a service name
+A connection is a relational database (Oracle, SQL Server, MySQL or PostgreSQL), a
+Kafka cluster (``family`` "stream") or a bucket of cloud object storage (``family`` "storage": S3,
+Azure Blob / ADLS, Google Cloud Storage; see ``storage.py``). Each type asks for its own fields (``KINDS``): Oracle connects to a service name
 or a SID, SQL Server has encryption settings, MySQL and PostgreSQL a database.
 Connections are server-wide and kept in ``PROOFLIX_HOME/connections.json``
 (readable by the server's user only), never in the workspace, so passwords don't
@@ -74,7 +75,7 @@ class Kind:
     fields: tuple[FieldSpec, ...]
     jdbc_url: Callable[["Connection"], str]  # Kafka: the bootstrap server, host:port
     watermark: Callable[[str, int | None], bool]  # (column type, scale) -> can mark new rows
-    family: str = "database"  # database | stream
+    family: str = "database"  # database | stream | storage
     cdc: bool = False  # Database CDC can read its change log (MySQL binlog, PostgreSQL logical decoding)
 
     @property
@@ -128,7 +129,7 @@ KINDS: dict[str, Kind] = {
             FieldSpec("encrypt", "Encrypt the connection", "bool", True, required=False),
             FieldSpec("trust_server_certificate", "Trust the server certificate", "bool", False, required=False,
                       help="Accept a self-signed certificate (test servers)"),
-        ), _sqlserver_url, _sqlserver_watermark),
+        ), _sqlserver_url, _sqlserver_watermark, cdc=True),
         Kind("mysql", "MySQL", "com.mysql.cj.jdbc.Driver", (
             _HOST, _port(3306), FieldSpec("database", "Database"), _USER, _PASSWORD,
         ), lambda c: f"jdbc:mysql://{c.host}:{c.port}/{c.database}", _generic_watermark, cdc=True),
@@ -148,9 +149,40 @@ KINDS: dict[str, Kind] = {
             FieldSpec("user", "User", required=False, help="With SASL security only"),
             _PASSWORD,
         ), lambda c: f"{c.host}:{c.port}", lambda t, s: False, family="stream"),
+        # cloud object storage (storage.py): one bucket or container; the files are read by object_ingest
+        Kind("s3", "Amazon S3", "", (
+            FieldSpec("host", "Endpoint", default="s3.amazonaws.com",
+                      help="s3.amazonaws.com for AWS; the host of an S3-compatible store (MinIO, R2) otherwise"),
+            _port(443),
+            FieldSpec("use_tls", "Use TLS (https)", "bool", True, required=False),
+            FieldSpec("region", "Region", default="us-east-1", required=False, help="AWS: the bucket's region"),
+            FieldSpec("database", "Bucket"),
+            FieldSpec("user", "Access key ID", required=False,
+                      help="A key that may list and read the bucket (s3:ListBucket, s3:GetObject)"),
+            FieldSpec("password", "Secret access key", "password", required=False),
+        ), lambda c: f"s3://{c.database}", lambda t, s: False, family="storage"),
+        Kind("azure", "Azure Blob / ADLS", "", (
+            FieldSpec("host", "Blob endpoint", help="<account>.blob.core.windows.net (or an emulator's host)"),
+            _port(443),
+            FieldSpec("use_tls", "Use TLS (https)", "bool", True, required=False),
+            FieldSpec("database", "Container"),
+            FieldSpec("user", "Storage account"),
+            FieldSpec("password", "Account key", "password", required=False,
+                      help="Read access is enough; keep it as a secret"),
+        ), lambda c: f"abfs://{c.database}@{c.user}", lambda t, s: False, family="storage"),
+        Kind("gcs", "Google Cloud Storage", "", (
+            FieldSpec("host", "Endpoint", default="storage.googleapis.com",
+                      help="storage.googleapis.com, or an emulator's host"),
+            _port(443),
+            FieldSpec("use_tls", "Use TLS (https)", "bool", True, required=False),
+            FieldSpec("database", "Bucket"),
+            FieldSpec("password", "Service account key (JSON)", "password", required=False,
+                      help="Paste the key file's JSON; a role with storage.objects.list and get is enough"),
+        ), lambda c: f"gs://{c.database}", lambda t, s: False, family="storage"),
     )
 }
-OPTION_KEYS = {"connect_by", "encrypt", "trust_server_certificate", "security_protocol", "sasl_mechanism"}
+OPTION_KEYS = {"connect_by", "encrypt", "trust_server_certificate", "security_protocol", "sasl_mechanism", "region",
+               "use_tls"}
 
 
 # what a host and a database / service name may contain: nothing that adds JDBC URL
@@ -480,16 +512,70 @@ def _postgresql_checks(cur, user: str) -> list[dict]:
     ]
 
 
+def _sqlserver_checks(cur, user: str) -> list[dict]:
+    cur.execute("SELECT is_cdc_enabled, DB_NAME(), CAST(SERVERPROPERTY('EngineEdition') AS int), "
+                "IS_MEMBER('db_owner'), IS_SRVROLEMEMBER('sysadmin') FROM sys.databases WHERE name = DB_NAME()")
+    enabled, database, edition, owner, admin = cur.fetchone()
+    db_name = "[" + str(database).replace("]", "]]") + "]"
+    tables, agent, retention = 0, None, None
+    if enabled:
+        cur.execute("SELECT count(DISTINCT source_object_id) FROM cdc.change_tables")
+        tables = int(cur.fetchone()[0])
+        try:  # the capture job's last run, from msdb (needs read access there)
+            cur.execute("SELECT j.enabled, (SELECT TOP 1 a.stop_execution_date FROM msdb.dbo.sysjobactivity a "
+                        "WHERE a.job_id = j.job_id ORDER BY a.session_id DESC), "
+                        "(SELECT TOP 1 a.start_execution_date FROM msdb.dbo.sysjobactivity a "
+                        "WHERE a.job_id = j.job_id ORDER BY a.session_id DESC) "
+                        "FROM msdb.dbo.cdc_jobs c JOIN msdb.dbo.sysjobs j ON j.job_id = c.job_id "
+                        "WHERE c.database_id = DB_ID() AND c.job_type = 'capture'")
+            row = cur.fetchone()
+            agent = bool(row and row[0] and row[2] is not None and row[1] is None)  # started and not stopped
+            cur.execute("SELECT retention FROM msdb.dbo.cdc_jobs WHERE database_id = DB_ID() AND job_type = 'cleanup'")
+            row = cur.fetchone()
+            retention = int(row[0]) if row else None
+        except Exception:  # noqa: BLE001 - no access to msdb: can't tell
+            agent = None
+    cur.execute("SELECT HAS_PERMS_BY_NAME('cdc', 'SCHEMA', 'SELECT')")
+    readable = bool(cur.fetchone()[0]) or bool(owner) or bool(admin)
+    days = retention / 1440 if retention else None
+    checks = [
+        _check("edition", "The edition supports change data capture", edition in (2, 3, 8),
+               {2: "Standard", 3: "Enterprise or Developer", 4: "Express", 5: "Azure SQL Database",
+                8: "Azure SQL Managed Instance"}.get(edition, f"engine edition {edition}"),
+               "Use SQL Server Standard, Enterprise or Developer, or Azure SQL Managed Instance (Express has no "
+               "SQL Server Agent)."),
+        _check("cdc_db", "Change data capture is on for the database", bool(enabled),
+               f"{database}: " + ("on" if enabled else "off"),
+               f"USE {db_name};\nEXEC sys.sp_cdc_enable_db;  -- needs sysadmin"),
+        _check("tables", "Tables are captured", tables > 0, f"{tables} table{'' if tables == 1 else 's'} captured",
+               "EXEC sys.sp_cdc_enable_table @source_schema = N'dbo', @source_name = N'<table>', @role_name = NULL;"
+               "  -- for each table the job reads; needs db_owner"),
+        _check("agent", "SQL Server Agent runs the capture job", agent is not False,
+               "running" if agent else "can't tell (no access to msdb)" if agent is None else "not running",
+               "Start SQL Server Agent (in Docker: MSSQL_AGENT_ENABLED=true), and keep its cdc capture job enabled."),
+        _check("privileges", "The user can read the changes", readable,
+               "can read the cdc schema" if readable else "no SELECT on the cdc schema",
+               f"ALTER ROLE db_owner ADD MEMBER [{user}];  -- or GRANT SELECT ON SCHEMA::cdc TO [{user}];"),
+    ]
+    if days is not None:
+        checks.append(_check("retention", "Changes are kept long enough", days >= 1, f"kept {days:g} days",
+                             "EXEC sys.sp_cdc_change_job @job_type = N'cleanup', @retention = 10080;  -- 7 days: "
+                             "run the job more often than this"))
+    return checks
+
+
 def cdc_check(conn: Connection) -> dict:
     """Whether the database's change log can be read: {ready, checks: [{key, label, ok, detail, fix}]}."""
     if not KINDS[conn.kind].cdc:
         return {"ready": False, "checks": [_check("kind", "Change data capture is supported", False,
-                f"{KINDS[conn.kind].label} isn't supported yet", "Use MySQL or PostgreSQL, or copy by watermark.")]}
+                f"{KINDS[conn.kind].label} isn't supported yet",
+                "Use MySQL, PostgreSQL or SQL Server, or copy by watermark.")]}
     try:
         db = _connect(conn)
         try:
             cur = db.cursor()
-            checks = (_mysql_checks if conn.kind == "mysql" else _postgresql_checks)(cur, conn.user)
+            checks = {"mysql": _mysql_checks, "postgresql": _postgresql_checks,
+                      "sqlserver": _sqlserver_checks}[conn.kind](cur, conn.user)
         finally:
             db.close()
     except Exception as e:  # noqa: BLE001 - every driver has its own errors

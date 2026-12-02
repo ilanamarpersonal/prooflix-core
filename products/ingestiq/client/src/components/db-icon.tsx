@@ -7,7 +7,8 @@ import { cn } from "@/lib/utils"
  * carry Oracle's or Microsoft's logos (their owners asked for them to be removed),
  * so Oracle and SQL Server are drawn marks in their brand colors: Oracle's red
  * ring and a red database cylinder. Replace them with official artwork if your
- * license allows it.
+ * license allows it. The storage types (S3, Azure Blob / ADLS, Google Cloud Storage) are a drawn bucket
+ * in each one's color.
  */
 const ICONS: Record<string, { title: string; color: string; node: React.ReactNode }> = {
   mysql: {
@@ -58,6 +59,39 @@ const ICONS: Record<string, { title: string; color: string; node: React.ReactNod
         <ellipse cx="12" cy="5.5" rx="8" ry="3" />
         <path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13" />
         <path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" />
+      </g>
+    ),
+  },
+  s3: {
+    title: "Amazon S3",
+    color: "#E25444",
+    node: (
+      <g fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M4 6.5c0 1.4 3.6 2.5 8 2.5s8-1.1 8-2.5S16.4 4 12 4 4 5.1 4 6.5Z" />
+        <path d="M4 6.5 6 19c.2 1.1 2.8 2 6 2s5.8-.9 6-2l2-12.5" />
+        <path d="M5.2 12.5c1.4.8 3.9 1.3 6.8 1.3s5.4-.5 6.8-1.3" />
+      </g>
+    ),
+  },
+  azure: {
+    title: "Azure Blob / ADLS",
+    color: "#0078D4",
+    node: (
+      <g fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M4 6.5c0 1.4 3.6 2.5 8 2.5s8-1.1 8-2.5S16.4 4 12 4 4 5.1 4 6.5Z" />
+        <path d="M4 6.5 6 19c.2 1.1 2.8 2 6 2s5.8-.9 6-2l2-12.5" />
+        <path d="M5.2 12.5c1.4.8 3.9 1.3 6.8 1.3s5.4-.5 6.8-1.3" />
+      </g>
+    ),
+  },
+  gcs: {
+    title: "Google Cloud Storage",
+    color: "#4285F4",
+    node: (
+      <g fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M4 6.5c0 1.4 3.6 2.5 8 2.5s8-1.1 8-2.5S16.4 4 12 4 4 5.1 4 6.5Z" />
+        <path d="M4 6.5 6 19c.2 1.1 2.8 2 6 2s5.8-.9 6-2l2-12.5" />
+        <path d="M5.2 12.5c1.4.8 3.9 1.3 6.8 1.3s5.4-.5 6.8-1.3" />
       </g>
     ),
   },

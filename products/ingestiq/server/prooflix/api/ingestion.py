@@ -15,8 +15,9 @@ from pydantic import BaseModel, Field
 
 from ..connections import (KINDS, Connection, ConnectionStore, DatabaseUnreachable, cdc_check, describe,
                            kinds_for_client, topics)
+from ..storage import folders as storage_folders
 from ..engine import PipelineExecutor, Scheduler
-from ..ingestion import (ENTRYPOINT, RESET_PARAMETER, TASK_MODULE, JobSpec, Method, job_of, render, spec_of,
+from ..ingestion import (ENTRYPOINT, FAMILY, RESET_PARAMETER, TASK_MODULE, JobSpec, Method, job_of, render, spec_of,
                          takes_dates, task_project, valid_id)
 from ..runs.models import Run
 from ..pipelines import Workspace
@@ -70,8 +71,16 @@ class SourceTable(BaseModel):
 
 class TestResult(BaseModel):
     ok: bool
-    tables: int | None = None  # tables, or topics for Kafka
+    tables: int | None = None  # tables, topics for Kafka, folders with files for cloud storage
     error: str | None = None
+
+
+class FolderOut(BaseModel):
+    name: str  # the folder's prefix in the bucket ("" = the top)
+    files: int
+    bytes: int
+    format: str | None  # the most common file format in it
+    modified: str | None  # the newest file's time
 
 
 class TopicOut(BaseModel):
@@ -146,7 +155,11 @@ def delete_connection(name: str, store: ConnectionStore = Depends(get_connection
 async def test_connection(name: str, store: ConnectionStore = Depends(get_connections)) -> TestResult:
     conn = _find(store, name)
     try:
-        found = await asyncio.to_thread(topics if KINDS[conn.kind].family == "stream" else describe, conn)
+        family = KINDS[conn.kind].family
+        if family == "storage":
+            found = await asyncio.to_thread(_folders, conn)
+        else:
+            found = await asyncio.to_thread(topics if family == "stream" else describe, conn)
     except DatabaseUnreachable as e:
         return TestResult(ok=False, error=str(e))
     return TestResult(ok=True, tables=len(found))
@@ -171,6 +184,28 @@ async def source_topics(name: str, store: ConnectionStore = Depends(get_connecti
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"{name} is not a Kafka connection")
     try:
         return await asyncio.to_thread(topics, conn)
+    except DatabaseUnreachable as e:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(e)) from None
+
+
+def _folders(conn: Connection) -> list[dict]:
+    try:
+        return storage_folders(conn.for_task())
+    except Exception as e:  # noqa: BLE001 - boto3, azure and google errors, timeouts, DNS
+        text = (str(e).strip() or type(e).__name__).splitlines()[0][:500]
+        if conn.password:
+            text = text.replace(conn.password, "********")
+        raise DatabaseUnreachable(text) from None
+
+
+@router.get("/connections/{name}/folders", response_model=list[FolderOut])
+async def source_folders(name: str, store: ConnectionStore = Depends(get_connections)) -> list[dict]:
+    """A storage connection's folders that hold files (each a possible table), with their file counts."""
+    conn = _find(store, name)
+    if KINDS[conn.kind].family != "storage":
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"{name} is not a storage connection")
+    try:
+        return await asyncio.to_thread(_folders, conn)
     except DatabaseUnreachable as e:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(e)) from None
 
@@ -240,13 +275,15 @@ def save_job(job_id: str, body: JobSpec, response: Response, create_only: bool =
     if conn is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"No connection named '{body.connection}'")
     kind = KINDS[conn.kind]
-    if (body.method == "stream") != (kind.family == "stream"):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
-                            "A Kafka job reads a Kafka connection" if body.method == "stream"
-                            else f"{body.connection} is a Kafka connection: use the Kafka method")
+    if FAMILY[body.method] != kind.family:
+        reads = {"stream": "A Kafka job reads a Kafka connection",
+                 "files": "A Cloud storage job reads a storage connection (S3, Azure, GCS)"}
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, reads.get(body.method) or (
+            f"{body.connection} is a Kafka connection: use the Kafka method" if kind.family == "stream"
+            else f"{body.connection} is cloud storage: use the Cloud storage method"))
     if body.method == "cdc" and not kind.cdc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
-                            f"Change data capture doesn't support {kind.label} yet (MySQL and PostgreSQL do)")
+                            f"Change data capture doesn't support {kind.label} yet (MySQL, PostgreSQL and SQL Server do)")
     if ws.exists(job_id):
         current = ws.load(job_id)
         if create_only:

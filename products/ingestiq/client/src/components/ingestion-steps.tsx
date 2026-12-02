@@ -1,9 +1,18 @@
-import { Check, Database, FolderInput, GitCompareArrows, Loader2, RadioTower, type LucideIcon } from "lucide-react"
+import {
+  Check,
+  Cloud,
+  Database,
+  FolderInput,
+  GitCompareArrows,
+  Loader2,
+  RadioTower,
+  type LucideIcon,
+} from "lucide-react"
 
 import { cn } from "@/lib/utils"
 
-export type IngestionMethod = "database" | "folder" | "cdc" | "kafka"
-export const INGESTION_METHODS: IngestionMethod[] = ["database", "folder", "cdc", "kafka"]
+export type IngestionMethod = "database" | "folder" | "cloud" | "cdc" | "kafka"
+export const INGESTION_METHODS: IngestionMethod[] = ["database", "folder", "cloud", "cdc", "kafka"]
 
 const METHODS: { id: IngestionMethod; title: string; icon: LucideIcon; description: string }[] = [
   {
@@ -20,11 +29,18 @@ const METHODS: { id: IngestionMethod; title: string; icon: LucideIcon; descripti
       "Files (Avro, Parquet, CSV, JSON) dropped in a shared folder, one sub-folder per table, read by a pipeline.",
   },
   {
+    id: "cloud",
+    title: "Cloud storage",
+    icon: Cloud,
+    description:
+      "New files (CSV, JSON, Parquet, Avro) in Amazon S3, Azure Blob / ADLS or Google Cloud Storage, one folder per table.",
+  },
+  {
     id: "cdc",
     title: "Database CDC",
     icon: GitCompareArrows,
     description:
-      "Read the change log of MySQL or PostgreSQL: every insert, update and delete, applied to bronze by key.",
+      "Read the change log of MySQL, PostgreSQL or SQL Server: every insert, update and delete, applied to bronze by key.",
   },
   {
     id: "kafka",
@@ -51,7 +67,11 @@ export function MethodPicker({
   action?: (method: IngestionMethod) => React.ReactNode
 }) {
   return (
-    <div role="radiogroup" aria-label="Ingestion method" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+    <div
+      role="radiogroup"
+      aria-label="Ingestion method"
+      className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5"
+    >
       {METHODS.map((m) => {
         const Icon = m.icon
         const on = value === m.id

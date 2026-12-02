@@ -32,6 +32,7 @@ A job has one of three methods (``method``), each with its platform task:
     query    prooflix.tasks.jdbc_ingest:run    new rows by a watermark column (above)
     cdc      prooflix.tasks.cdc_ingest:run     the database's change log: inserts, updates and deletes
     stream   prooflix.tasks.kafka_ingest:run   messages of Kafka topics (``source`` is the topic)
+    files    prooflix.tasks.object_ingest:run  new files in cloud object storage (``source`` is a folder)
 """
 
 from __future__ import annotations
@@ -52,15 +53,17 @@ from .pipelines.workspace import PipelineDefinition
 
 ENTRYPOINT = "prooflix.tasks.jdbc_ingest:run"
 LEGACY_ENTRYPOINT = "bronze.jdbc_ingest:run"  # jobs saved before the task moved into Prooflix
-Method = Literal["query", "cdc", "stream"]
+Method = Literal["query", "cdc", "stream", "files"]
 ENTRYPOINTS: dict[str, str] = {
     "query": ENTRYPOINT,
     "cdc": "prooflix.tasks.cdc_ingest:run",
     "stream": "prooflix.tasks.kafka_ingest:run",
+    "files": "prooflix.tasks.object_ingest:run",
 }
+FAMILY = {"query": "database", "cdc": "database", "stream": "stream", "files": "storage"}  # the connections each reads
 METHOD_OF = {**{e: m for m, e in ENTRYPOINTS.items()}, LEGACY_ENTRYPOINT: "query"}
 # the run parameter each method's Reset sets (query jobs reset with a date range instead)
-RESET_PARAMETER = {"cdc": "resnapshot", "stream": "replay"}
+RESET_PARAMETER = {"cdc": "resnapshot", "stream": "replay", "files": "reload"}
 TASK_MODULE = RUNTIME_MODULE  # what the workspace must have: the Spark runtime the platform task uses
 TARGET_PATTERN = r"^[a-z_][a-z0-9_]*$"
 HEADER = (
@@ -73,17 +76,20 @@ HEADERS = {
            "# Configure it there: saving the job rewrites this file.\n",
     "stream": "# Managed by the Ingestion tab: appends the messages of Kafka topics to bronze.\n"
               "# Configure it there: saving the job rewrites this file.\n",
+    "files": "# Managed by the Ingestion tab: appends the new files of cloud storage folders to bronze.\n"
+             "# Configure it there: saving the job rewrites this file.\n",
 }
 
 
 class JobTable(BaseModel):
-    source: str = Field(min_length=1, description='"schema.table" in the database')
+    source: str = Field(description='"schema.table" in the database, a topic, or a folder ("" = the top)')
     target: str = Field(pattern=TARGET_PATTERN, description="bronze table name")
     columns: list[str] = Field(default_factory=list, description="[] = every column")
     watermark: str | None = Field(default=None, description="column marking new rows; None = full copy")
     keys: list[str] = Field(default_factory=list,
                             description="columns identifying a row: a row already in bronze is overwritten")
-    format: Literal["json", "text"] | None = Field(default=None, description="stream: how a message's value is read")
+    format: Literal["json", "text", "csv", "parquet", "avro"] | None = Field(
+        default=None, description="stream: how a message's value is read (json, text); files: the files' format")
 
 
 class JobSchedule(BaseModel):
@@ -94,7 +100,7 @@ class JobSchedule(BaseModel):
 
 class JobSpec(BaseModel):
     method: Method = "query"
-    continuous: bool = False  # cdc / stream: runs all the time, applying changes within seconds (no schedule)
+    continuous: bool = False  # cdc / stream / files: runs all the time, applying changes within seconds
     name: str | None = None
     schedule: JobSchedule | None = None  # None: runs only when started
     connection: str = Field(min_length=1)
@@ -128,7 +134,7 @@ class JobSpec(BaseModel):
     def _per_method(self) -> "JobSpec":
         if self.continuous:
             if self.method == "query":
-                raise ValueError("Only Database CDC and Kafka jobs run continuously")
+                raise ValueError("Only Database CDC, Kafka and Cloud storage jobs run continuously")
             self.schedule = None
         for t in self.tables:
             if self.method == "cdc":
@@ -139,6 +145,12 @@ class JobSpec(BaseModel):
             elif self.method == "stream":
                 t.columns, t.keys, t.watermark = [], [], None
                 t.format = t.format or "json"
+                if t.format not in ("json", "text"):
+                    raise ValueError(f"{t.source}: a Kafka topic's messages are read as json or text")
+            elif self.method == "files":
+                t.columns, t.keys, t.watermark = [], [], None
+                if t.format not in ("csv", "json", "parquet", "avro"):
+                    raise ValueError(f"{t.source or 'the top folder'}: the files' format: csv, json, parquet or avro")
             else:
                 t.format = None
         return self
@@ -161,13 +173,19 @@ def job_of(definition: PipelineDefinition) -> dict | None:
         "name": spec.name or definition.id,
         "connection": p.get("connection"),
         "start_date": p.get("start_date"),
-        "tables": (p.get("topics") if method == "stream" else p.get("tables")) or [],
+        "tables": p.get(ITEMS.get(method, "tables")) or [],
         "schedule": spec.schedule.model_dump() if spec.schedule else None,
     }
 
 
+ITEMS = {"stream": "topics", "files": "folders"}  # the task parameter listing what a job reads
+
+
 def _describe(job: JobSpec) -> str:
     n = len(job.tables)
+    if job.method == "files":
+        return f"Appends the new files of {n} folder{'s' if n != 1 else ''} of {job.connection} to bronze " \
+               "(Ingestion tab)."
     if job.method == "stream":
         return f"Appends the messages of {n} Kafka topic{'s' if n != 1 else ''} of {job.connection} to bronze " \
                "(Ingestion tab)."
@@ -206,10 +224,10 @@ def render(job_id: str, job: JobSpec) -> str:
 
 
 def _render_other(job_id: str, job: JobSpec, schedule) -> str:
-    """A Database CDC or Kafka job: its Reset parameter instead of the date range."""
+    """A Database CDC, Kafka or Cloud storage job: its Reset parameter instead of the date range."""
     reset = RESET_PARAMETER[job.method]
-    if job.method == "stream":
-        items = {"topics": [{"source": t.source, "target": t.target, "format": t.format} for t in job.tables]}
+    if job.method in ITEMS:
+        items = {ITEMS[job.method]: [{"source": t.source, "target": t.target, "format": t.format} for t in job.tables]}
     else:
         items = {"tables": [{"source": t.source, "target": t.target, "columns": t.columns, "keys": t.keys}
                             for t in job.tables]}
@@ -224,7 +242,7 @@ def _render_other(job_id: str, job: JobSpec, schedule) -> str:
             "type": "python",
             "entrypoint": ENTRYPOINTS[job.method],
             "parameters": {"connection": job.connection, **items,
-                           **({"start_date": job.start_date} if job.method == "stream" else {}),
+                           **({"start_date": job.start_date} if job.method in ITEMS else {}),
                            **({"continuous": True} if job.continuous else {}),
                            reset: f"${{params.{reset}}}"},
         }],

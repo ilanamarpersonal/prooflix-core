@@ -14,6 +14,7 @@ import {
   RotateCcw,
   Plus,
   RadioTower,
+  Cloud,
   RefreshCw,
   Square,
   Trash2,
@@ -55,6 +56,7 @@ import {
   useAuthStatus,
   useCdcCheck,
   useKafkaTopics,
+  useStorageFolders,
   useCancelRun,
 } from "@/lib/api"
 import { describeCron } from "@/lib/schedule"
@@ -117,6 +119,7 @@ export function IngestionPage() {
         {method === "folder" && <FolderIngestion />}
         {method === "cdc" && <JobsIngestion key="cdc" mode="cdc" />}
         {method === "kafka" && <JobsIngestion key="stream" mode="stream" />}
+        {method === "cloud" && <JobsIngestion key="files" mode="files" />}
         {!method && (
           <p className="text-muted-foreground text-center text-sm">
             Choose how the data arrives. You can switch at any time; the methods can be used side by side.
@@ -202,13 +205,24 @@ const MODE_TEXT: Record<
   cdc: {
     connect: "Connect to the database",
     connectText:
-      "Add a connection to MySQL or PostgreSQL. Change data capture reads the database's change log, the way a replica does.",
+      "Add a connection to MySQL, PostgreSQL or SQL Server. Change data capture reads the database's change log, the way a replica does.",
     choose: "Choose the tables",
     chooseText:
       "A CDC job captures tables of one connection. Its first run copies each table (a snapshot); each run after it applies the inserts, updates and deletes logged since, by the table's key.",
     runText:
       "Run a job now or give it a schedule: run it more often than the database removes its log. Reset takes a new snapshot of every table.",
     newJob: "New CDC job",
+  },
+  files: {
+    connect: "Connect to the storage",
+    connectText:
+      "Add a connection to a bucket or container: Amazon S3 (or S3-compatible such as MinIO), Azure Blob / ADLS, or Google Cloud Storage, and test it. Its key is kept as a secret.",
+    choose: "Choose the folders",
+    chooseText:
+      "A Cloud storage job reads folders of one bucket, each into its bronze table (one folder per table, like the shared folder): CSV, JSON, Parquet or Avro files.",
+    runText:
+      "Each run reads the files not read yet and stops, or runs continuously. Run it now or give it a schedule; Reset reads every file again.",
+    newJob: "New Cloud storage job",
   },
   stream: {
     connect: "Connect to Kafka",
@@ -226,6 +240,7 @@ const MODE_TEXT: Record<
 function fitsMode(kind: DbKind | undefined, mode: JobMethod) {
   if (!kind) return false
   if (mode === "stream") return kind.family === "stream"
+  if (mode === "files") return kind.family === "storage"
   return kind.family === "database" && (mode === "query" || kind.cdc)
 }
 
@@ -288,7 +303,9 @@ function JobsIngestion({ mode }: { mode: JobMethod }) {
           done={false}
         >
           {!connections.data?.length ? (
-            <p className="text-muted-foreground text-sm">Add a MySQL or PostgreSQL connection first (step 1).</p>
+            <p className="text-muted-foreground text-sm">
+              Add a MySQL, PostgreSQL or SQL Server connection first (step 1).
+            </p>
           ) : (
             <div className="grid gap-2">
               {connections.data.map((c) => (
@@ -306,14 +323,21 @@ function JobsIngestion({ mode }: { mode: JobMethod }) {
           </Button>
           <span className="text-muted-foreground text-sm">
             {!connections.data?.length
-              ? `Add a ${mode === "stream" ? "Kafka" : mode === "cdc" ? "MySQL or PostgreSQL" : ""} connection first (step 1).`
+              ? `Add a ${mode === "stream" ? "Kafka" : mode === "cdc" ? "MySQL, PostgreSQL or SQL Server" : mode === "files" ? "storage" : ""} connection first (step 1).`
               : jobCount
                 ? `${jobCount} job${jobCount === 1 ? "" : "s"} so far; edit one with its pencil below.`
                 : "No jobs yet."}
           </span>
         </div>
         {editingJob !== null &&
-          (mode === "stream" ? (
+          (mode === "files" ? (
+            <FilesJobEditor
+              key={editingJob}
+              job={editingJob === NEW ? null : (modeJobs.find((j) => j.id === editingJob) ?? null)}
+              connections={connections.data ?? []}
+              onDone={() => setEditingJob(null)}
+            />
+          ) : mode === "stream" ? (
             <KafkaJobEditor
               key={editingJob}
               job={editingJob === NEW ? null : (modeJobs.find((j) => j.id === editingJob) ?? null)}
@@ -412,7 +436,7 @@ function JobsIngestion({ mode }: { mode: JobMethod }) {
                   </TableHead>
                   <TableHead>Job</TableHead>
                   <TableHead>Connection</TableHead>
-                  <TableHead>{mode === "stream" ? "Topics" : "Tables"}</TableHead>
+                  <TableHead>{mode === "stream" ? "Topics" : mode === "files" ? "Folders" : "Tables"}</TableHead>
                   <TableHead>Trigger</TableHead>
                   <TableHead>Last run</TableHead>
                   <TableHead className="w-0" />
@@ -652,9 +676,11 @@ function JobRow({
             "then reads the change log from there."
         : mode === "stream"
           ? `Reset ${job.name}? It reads its topics again from ${from} now, replacing their bronze tables.`
-          : `Reset ${job.name}? It forgets what it has copied and runs now from ${from}.\n\n` +
-            "Rows already in bronze are replaced, not duplicated (merged by key, or that date range replaced). " +
-            "Tables with a numeric watermark (an id) are skipped.",
+          : mode === "files"
+            ? `Reset ${job.name}? It reads every file of its folders again (from ${from}) now, replacing their bronze tables.`
+            : `Reset ${job.name}? It forgets what it has copied and runs now from ${from}.\n\n` +
+              "Rows already in bronze are replaced, not duplicated (merged by key, or that date range replaced). " +
+              "Tables with a numeric watermark (an id) are skipped.",
     )
     if (ok) reset.mutate(job.id, { onSuccess: (run) => canOpenRuns && navigate(`/runs/${run.id}`) })
   }
@@ -711,7 +737,11 @@ function JobRow({
           {job.tables.length > 3 && <li className="text-muted-foreground">and {job.tables.length - 3} more</li>}
         </ul>
         <div className="text-muted-foreground text-xs">
-          {mode === "cdc" ? "inserts, updates and deletes by key" : `from ${job.start_date ?? "the system start date"}`}
+          {mode === "cdc"
+            ? "inserts, updates and deletes by key"
+            : mode === "files"
+              ? `new files, from ${job.start_date ?? "the system start date"}`
+              : `from ${job.start_date ?? "the system start date"}`}
         </div>
       </TableCell>
       <TableCell className="text-sm">
@@ -799,7 +829,9 @@ function JobRow({
                 ? "Reset: take a new snapshot of every table"
                 : mode === "stream"
                   ? "Reset: read the topics again from the start"
-                  : "Reset: forget its progress and run again from the start date"
+                  : mode === "files"
+                    ? "Reset: read every file again"
+                    : "Reset: forget its progress and run again from the start date"
             }
           >
             {reset.isPending ? <Loader2 className="animate-spin" /> : <RotateCcw />}
@@ -1474,13 +1506,14 @@ function ConnectionsCard({
 }) {
   const all = useDbConnections()
   const allKinds = useDbKinds()
-  // only the types this method reads: Kafka for streams, MySQL and PostgreSQL for CDC
+  // only the types this method reads: Kafka for streams, MySQL, PostgreSQL and SQL Server for CDC
   const kinds = { ...allKinds, data: allKinds.data?.filter((k) => fitsMode(k, mode)) }
   const connections = {
     ...all,
     data: kinds.data && all.data?.filter((c) => kinds.data!.some((k) => k.kind === c.kind)),
   }
   const stream = mode === "stream"
+  const storage = mode === "files"
   const remove = useDeleteDbConnection()
   const [tests, setTests] = useState<Record<string, { ok: boolean; text: string } | "pending">>({})
   const kindLabel = (k: string) => kinds.data?.find((x) => x.kind === k)?.label ?? k
@@ -1492,7 +1525,10 @@ function ConnectionsCard({
       setTests((t) => ({
         ...t,
         [name]: r.ok
-          ? { ok: true, text: `connected · ${r.tables} ${stream ? "topics" : "tables"}` }
+          ? {
+              ok: true,
+              text: `connected · ${r.tables} ${stream ? "topics" : storage ? "folders with files" : "tables"}`,
+            }
           : { ok: false, text: r.error ?? "failed" },
       }))
     } catch (e) {
@@ -1503,8 +1539,16 @@ function ConnectionsCard({
   return (
     <Card className="gap-0 overflow-hidden py-0">
       <CardHeader className="flex flex-row items-center gap-3 border-b px-4 py-3">
-        {stream ? <RadioTower className="text-primary size-4" /> : <Database className="text-primary size-4" />}
-        <CardTitle className="flex-1 text-base">{stream ? "Kafka connections" : "Database connections"}</CardTitle>
+        {stream ? (
+          <RadioTower className="text-primary size-4" />
+        ) : storage ? (
+          <Cloud className="text-primary size-4" />
+        ) : (
+          <Database className="text-primary size-4" />
+        )}
+        <CardTitle className="flex-1 text-base">
+          {stream ? "Kafka connections" : storage ? "Storage connections" : "Database connections"}
+        </CardTitle>
         <Button variant="outline" size="sm" onClick={() => setEditing(NEW)} disabled={editing !== null}>
           <Plus /> Add connection
         </Button>
@@ -1530,11 +1574,13 @@ function ConnectionsCard({
       ) : !connections.data?.length ? (
         editing === null && (
           <p className="text-muted-foreground p-4 text-sm">
-            {stream
-              ? "No Kafka connections yet. Add one for each cluster to read from. A password stays on the Prooflix server (not in the workspace or git)."
-              : mode === "cdc"
-                ? "No MySQL or PostgreSQL connections yet. The password stays on the Prooflix server; the user needs the right to read the change log (step 2 checks it)."
-                : "No connections yet. Add one for each database to ingest from. The password stays on the Prooflix server (not in the workspace or git); a read-only database user is enough."}
+            {storage
+              ? "No storage connections yet. Add one for each bucket or container to read from (Amazon S3 or S3-compatible, Azure Blob / ADLS, Google Cloud Storage). Its key stays on the Prooflix server (not in the workspace or git); read access is enough."
+              : stream
+                ? "No Kafka connections yet. Add one for each cluster to read from. A password stays on the Prooflix server (not in the workspace or git)."
+                : mode === "cdc"
+                  ? "No MySQL, PostgreSQL or SQL Server connections yet. The password stays on the Prooflix server; the user needs the right to read the change log (step 2 checks it)."
+                  : "No connections yet. Add one for each database to ingest from. The password stays on the Prooflix server (not in the workspace or git); a read-only database user is enough."}
           </p>
         )
       ) : (
@@ -1543,7 +1589,7 @@ function ConnectionsCard({
             <TableRow>
               <TableHead>Name</TableHead>
               <TableHead>Type</TableHead>
-              <TableHead>{stream ? "Bootstrap server" : "JDBC URL"}</TableHead>
+              <TableHead>{stream ? "Bootstrap server" : storage ? "Location" : "JDBC URL"}</TableHead>
               <TableHead>User</TableHead>
               <TableHead>Status</TableHead>
               <TableHead className="w-0" />
@@ -1650,7 +1696,9 @@ function ConnectionForm({
     const next = kinds.find((x) => x.kind === k)!
     // keep what was typed in the shared fields; the port follows the type
     const fresh = initialValues(next, current)
-    for (const key of ["host", "database", "user", "password"]) if (values[key]) fresh[key] = values[key]
+    const defaultHost = kind.fields.find((f) => f.key === "host")?.default
+    for (const key of ["host", "database", "user", "password"])
+      if (values[key] && !(key === "host" && values[key] === defaultHost)) fresh[key] = values[key]
     setValues(fresh)
   }
 
@@ -1683,7 +1731,7 @@ function ConnectionForm({
 
   return (
     <div className="bg-muted/30 grid gap-4 border-b px-4 py-4 text-sm">
-      <div role="radiogroup" aria-label="Database type" className="flex flex-wrap gap-1.5">
+      <div role="radiogroup" aria-label="Connection type" className="flex flex-wrap gap-1.5">
         {kinds.map((k) => (
           <button
             key={k.kind}
@@ -2092,6 +2140,303 @@ function KafkaJobEditor({
               (trigger.blocked && !continuous) ||
               takenById ||
               clashes.length > 0
+            }
+          >
+            {save.isPending && <Loader2 className="animate-spin" />}{" "}
+            {job ? "Save job" : existingJob ? "Update existing job" : "Create job"}
+          </Button>
+          <Button variant="ghost" onClick={onDone}>
+            Cancel
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+const FILE_FORMATS = [
+  { value: "csv", label: "CSV (with a header row)" },
+  { value: "json", label: "JSON (one record per line)" },
+  { value: "parquet", label: "Parquet" },
+  { value: "avro", label: "Avro" },
+] as const
+
+const formatBytes = (n: number) =>
+  n < 1024
+    ? `${n} B`
+    : n < 1 << 20
+      ? `${(n / 1024).toFixed(1)} KB`
+      : n < 1 << 30
+        ? `${(n / (1 << 20)).toFixed(1)} MB`
+        : `${(n / (1 << 30)).toFixed(1)} GB`
+
+/** A Cloud storage job: folders of one bucket, each into its bronze table, with the files' format. */
+function FilesJobEditor({
+  job,
+  connections,
+  onDone,
+}: {
+  job: IngestionJob | null
+  connections: DbConnection[]
+  onDone: () => void
+}) {
+  const [id, setId] = useState(job?.id ?? "")
+  const [idTouched, setIdTouched] = useState(!!job)
+  const [name, setName] = useState(job?.name ?? "")
+  const [connection, setConnection] = useState(job?.connection ?? connections[0]?.name ?? "")
+  const [startDate, setStartDate] = useState(job?.start_date ?? "")
+  const [filter, setFilter] = useState("")
+  const [picked, setPicked] = useState<Map<string, JobTable>>(
+    () => new Map((job?.tables ?? []).map((t) => [t.source, t])),
+  )
+  const trigger = useTrigger(job?.schedule)
+  const [continuous, setContinuous] = useState(job?.continuous ?? false)
+  const folders = useStorageFolders(connection || null)
+  const save = useSaveIngestionJob()
+  const allJobs = useIngestionJobs()
+  const pipelines = usePipelines()
+  useEffect(() => {
+    if (!idTouched && connection) setId(`files_${slug(connection)}`)
+  }, [connection, idTouched])
+  const takenBy = useMemo(() => {
+    const m = new Map<string, string>()
+    for (const j of allJobs.data?.jobs ?? []) if (j.id !== job?.id) for (const t of j.tables) m.set(t.target, j.id)
+    return m
+  }, [allJobs.data, job?.id])
+  const existingJob = !job ? allJobs.data?.jobs.find((j) => j.id === id) : undefined
+  const takenById = !job && !!(existingJob ? existingJob.method !== "files" : pipelines.data?.some((p) => p.id === id))
+  const clashes = [...picked.values()].filter((t) => takenBy.has(t.target))
+  const unformatted = [...picked.values()].filter((t) => !t.format)
+  const shown = (folders.data ?? []).filter((f) => f.name.toLowerCase().includes(filter.toLowerCase()))
+  const targetOf = (folder: string) => slug(folder.split("/").filter(Boolean).pop() ?? "") || "files"
+  const toggle = (folder: string, format: JobTable["format"]) =>
+    setPicked((prev) => {
+      const next = new Map(prev)
+      if (next.has(folder)) next.delete(folder)
+      else next.set(folder, { source: folder, target: targetOf(folder), columns: [], watermark: null, format })
+      return next
+    })
+  const update = (folder: string, change: Partial<JobTable>) =>
+    setPicked((prev) => new Map(prev).set(folder, { ...prev.get(folder)!, ...change }))
+  const submit = () =>
+    save.mutate(
+      {
+        id,
+        createOnly: !job && !existingJob,
+        body: {
+          method: "files",
+          name: name.trim() || null,
+          connection,
+          start_date: startDate || null,
+          schedule: continuous ? null : trigger.schedule,
+          continuous,
+          tables: [...picked.values()],
+        },
+      },
+      { onSuccess: onDone },
+    )
+
+  return (
+    <Card className="gap-0 py-0">
+      <CardHeader className="flex flex-row items-center gap-3 border-b px-4 py-3">
+        <CardTitle className="flex-1 text-base">{job ? `Edit ${job.name}` : "New Cloud storage job"}</CardTitle>
+        <Button variant="ghost" size="sm" onClick={onDone}>
+          <X /> Close
+        </Button>
+      </CardHeader>
+      <CardContent className="grid gap-5 px-4 py-4 text-sm">
+        <div className="flex flex-wrap items-end gap-4">
+          <Field label="Job id (the pipeline it is saved as)">
+            <Input
+              className="w-56 font-mono"
+              value={id}
+              disabled={!!job}
+              onChange={(e) => {
+                setIdTouched(true)
+                setId(e.target.value.toLowerCase())
+              }}
+              placeholder="files_landing"
+            />
+          </Field>
+          <Field label="Name (optional)">
+            <Input className="w-56" value={name} onChange={(e) => setName(e.target.value)} suggestion={id} />
+          </Field>
+          <Field label="Storage connection">
+            <select
+              className={cn(selectClass, "w-64")}
+              value={connection}
+              onChange={(e) => {
+                setConnection(e.target.value)
+                setPicked(new Map())
+              }}
+            >
+              {connections.map((c) => (
+                <option key={c.name} value={c.name}>
+                  {c.name} ({c.jdbc_url})
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Start date (first run reads files written from here on)">
+            <div className="flex items-center gap-1">
+              <Input type="date" className="w-44" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
+              {startDate && (
+                <Button variant="ghost" size="sm" onClick={() => setStartDate("")} aria-label="Clear the start date">
+                  <X />
+                </Button>
+              )}
+            </div>
+          </Field>
+        </div>
+        {!startDate && (
+          <p className="text-muted-foreground -mt-3 text-xs">
+            No start date: the first run reads the files written since the system start date (PROOFLIX_START_DATE), or
+            every file.
+          </p>
+        )}
+
+        <div className="grid gap-2">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="font-medium">Folders</span>
+            <span className="text-muted-foreground">{picked.size} selected</span>
+            <Input
+              className="h-8 w-56"
+              placeholder="Filter folders"
+              aria-label="Filter folders"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+            />
+            <Button
+              size="sm"
+              variant="ghost"
+              className="ml-auto"
+              onClick={() => folders.refetch()}
+              disabled={folders.isFetching || !connection}
+            >
+              <RefreshCw className={folders.isFetching ? "animate-spin" : undefined} /> Refresh
+            </Button>
+          </div>
+          <p className="text-muted-foreground text-xs">
+            Each folder that holds files can be a table: the files directly in it are read (not those in its
+            sub-folders).
+          </p>
+          {folders.error && <ErrorAlert title={`Can't list the files of ${connection}`} error={folders.error} />}
+          {folders.isLoading ? (
+            <Skeleton className="h-24" />
+          ) : (
+            <div className="max-h-[28rem] overflow-y-auto rounded-md border">
+              {folders.data?.length === 0 && <p className="text-muted-foreground p-3">The bucket has no files.</p>}
+              {folders.data && folders.data.length > 0 && shown.length === 0 && (
+                <p className="text-muted-foreground p-3">No folder matches the filter.</p>
+              )}
+              {shown.map((f) => {
+                const chosen = picked.get(f.name)
+                return (
+                  <div
+                    key={f.name}
+                    className={cn(
+                      "flex flex-wrap items-center gap-3 border-b px-3 py-1.5 last:border-b-0",
+                      chosen && "bg-accent/30",
+                    )}
+                  >
+                    <label className="flex min-w-56 items-center gap-2">
+                      <input
+                        type="checkbox"
+                        className="accent-primary size-4"
+                        aria-label={`Read ${f.name || "the top folder"}`}
+                        checked={!!chosen}
+                        onChange={() => toggle(f.name, f.format)}
+                      />
+                      <span className="font-mono">{f.name ? `${f.name}/` : "(top of the bucket)"}</span>
+                    </label>
+                    <span className="text-muted-foreground text-xs">
+                      {f.files.toLocaleString()} file{f.files === 1 ? "" : "s"} · {formatBytes(f.bytes)}
+                      {f.format ? ` · ${f.format}` : ""}
+                      {f.modified ? ` · newest ${formatDateTime(f.modified)}` : ""}
+                    </span>
+                    {chosen && (
+                      <div className="ml-auto flex flex-wrap items-center gap-2">
+                        <span className="text-muted-foreground font-mono text-xs">→ bronze.</span>
+                        <Input
+                          aria-label={`Bronze table of ${f.name || "the top folder"}`}
+                          className="h-8 w-48 font-mono"
+                          value={chosen.target}
+                          aria-invalid={takenBy.has(chosen.target) || undefined}
+                          onChange={(e) => update(f.name, { target: e.target.value.toLowerCase() })}
+                        />
+                        <select
+                          aria-label={`Format of the files in ${f.name || "the top folder"}`}
+                          className={cn(selectClass, "h-8")}
+                          value={chosen.format ?? ""}
+                          aria-invalid={!chosen.format || undefined}
+                          onChange={(e) => update(f.name, { format: e.target.value as JobTable["format"] })}
+                        >
+                          {!chosen.format && <option value="">Choose the format…</option>}
+                          {FILE_FORMATS.map((o) => (
+                            <option key={o.value} value={o.value}>
+                              {o.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+          {/* folders chosen earlier that the bucket no longer has files in */}
+          {folders.data &&
+            [...picked.keys()]
+              .filter((n) => !folders.data.some((f) => f.name === n))
+              .map((n) => (
+                <p key={n} className="text-destructive text-xs">
+                  {n || "The top of the bucket"} has no files any more.{" "}
+                  <button className="underline" onClick={() => toggle(n, null)}>
+                    Remove it
+                  </button>
+                </p>
+              ))}
+        </div>
+
+        <div className="grid gap-3">
+          <span className="font-medium">Trigger</span>
+          <RunModeChoice continuous={continuous} onChange={setContinuous} />
+          {!continuous && <TriggerFields trigger={trigger} manualText="The job runs only when you click Run now." />}
+        </div>
+
+        {clashes.length > 0 && (
+          <p className="text-destructive text-sm">
+            {clashes.map((t) => `bronze.${t.target} (job ${takenBy.get(t.target)})`).join(", ")}: another job already
+            writes it. Choose another name.
+          </p>
+        )}
+        {unformatted.length > 0 && (
+          <p className="text-destructive text-sm">
+            Choose the format of {unformatted.map((t) => t.source || "the top folder").join(", ")}.
+          </p>
+        )}
+        {existingJob && !takenById && (
+          <p className="text-sm text-amber-700 dark:text-amber-400">
+            The job {existingJob.id} already exists: saving replaces its folders, start date and trigger.
+          </p>
+        )}
+        {takenById && (
+          <ErrorAlert title="Choose another job id" error={new Error(`'${id}' is already used by another pipeline.`)} />
+        )}
+        {save.error && <ErrorAlert title="Not saved" error={save.error} />}
+        <div className="flex items-center gap-2">
+          <Button
+            onClick={submit}
+            disabled={
+              save.isPending ||
+              !id ||
+              !connection ||
+              picked.size === 0 ||
+              (trigger.blocked && !continuous) ||
+              takenById ||
+              clashes.length > 0 ||
+              unformatted.length > 0
             }
           >
             {save.isPending && <Loader2 className="animate-spin" />}{" "}

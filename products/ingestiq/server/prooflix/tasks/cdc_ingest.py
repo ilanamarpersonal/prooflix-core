@@ -6,6 +6,8 @@ database writes for its replicas:
 
     MySQL        the binary log (ROW format), read like a replica does (python-mysql-replication)
     PostgreSQL   logical decoding: a replication slot named prooflix_<job> with the test_decoding plugin
+    SQL Server   its own change data capture: the change tables SQL Server Agent fills for each table
+                 enabled with sys.sp_cdc_enable_table (read with cdc.fn_cdc_get_all_changes_<instance>)
 
 Each table becomes tenant1.bronze.<target> holding the table's current rows, plus:
 
@@ -24,7 +26,8 @@ after a failed run. A deleted row is flagged, not removed, so the table's positi
 
 ``resnapshot`` (the Ingestion tab's Reset) takes the snapshot of every table again. So does a run
 whose PostgreSQL slot is missing (dropped by hand). If MySQL has already removed the binary log
-file a table's position is in (binlog_expire_logs_seconds), the run fails and asks for a Reset.
+file a table's position is in (binlog_expire_logs_seconds), the run fails and asks for a Reset, and so
+does SQL Server once its cleanup job has removed changes a table hasn't applied yet (3 days by default).
 
 ``continuous`` (a continuous job) keeps going after that: it reads the log again every couple of seconds
 and applies what is new, until the run is stopped, so a change reaches bronze within seconds.
@@ -310,6 +313,134 @@ def drop_slot(conn: dict, job: str) -> None:
         pass
 
 
+# ------------------------------------------------------------ SQL Server: change tables
+ZERO_LSN = "0" * 20
+
+
+def _mssql_position(lsn: bytes | None, seqval: bytes | None = None, row: int | None = None) -> str:
+    """lsn and seqval as 20 hex digits each (they sort as text); the snapshot's ends with ~."""
+    head = bytes(lsn).hex() if lsn else ZERO_LSN
+    if seqval is None:
+        return f"{head}:{SNAPSHOT_SUFFIX}"
+    return f"{head}:{bytes(seqval).hex()}:{row:08d}"
+
+
+def _lsn_sql(lsn: bytes) -> str:
+    """An LSN as a binary literal (pytds would send bytes as text); only hex digits come out."""
+    return "0x" + bytes(lsn).hex()
+
+
+def _mssql_name(name: str) -> str:
+    return "[" + name.replace("]", "]]") + "]"
+
+
+class MsSqlLog:
+    """Reads the change tables SQL Server's capture job (SQL Server Agent) fills from the transaction log."""
+
+    def __init__(self, conn: dict, job: str):
+        self.conn = conn
+        self.scanned: str | None = None  # the highest LSN read: where the next pass can start
+        self.position_of = None  # (schema, table) -> the table's own position (set by run)
+
+    def _db(self):
+        import pytds
+
+        return pytds.connect(server=self.conn["host"], port=int(self.conn["port"]), database=self.conn["database"],
+                             user=self.conn["user"], password=self.conn["password"], login_timeout=10, timeout=120,
+                             autocommit=True)
+
+    def prepare(self, resnapshot: bool) -> bool:
+        return False  # SQL Server keeps the change tables itself: nothing to create
+
+    def current(self) -> str:
+        db = self._db()
+        try:
+            cur = db.cursor()
+            cur.execute("SELECT is_cdc_enabled FROM sys.databases WHERE name = DB_NAME()")
+            if not cur.fetchone()[0]:
+                raise RuntimeError(f"change data capture is off for the database {self.conn['database']}: "
+                                   "run EXEC sys.sp_cdc_enable_db (see Prepare the database)")
+            cur.execute("SELECT sys.fn_cdc_get_max_lsn()")
+            return _mssql_position(cur.fetchone()[0])
+        finally:
+            db.close()
+
+    def _instances(self, cur) -> dict[tuple[str, str], str]:
+        """(schema, table) -> its newest capture instance."""
+        cur.execute("SELECT s.name, t.name, ct.capture_instance FROM cdc.change_tables ct "
+                    "JOIN sys.tables t ON t.object_id = ct.source_object_id "
+                    "JOIN sys.schemas s ON s.schema_id = t.schema_id ORDER BY ct.create_date")
+        return {(r[0], r[1]): r[2] for r in cur.fetchall()}
+
+    def changes(self, start: str, tables: set[tuple[str, str]]):
+        """Committed changes after `start` (inclusive of its LSN), a batch at a time."""
+        db = self._db()
+        try:
+            cur = db.cursor()
+            instances = self._instances(cur)
+            missing = sorted(f"{s}.{t}" for s, t in tables if (s, t) not in instances)
+            if missing:
+                raise RuntimeError(
+                    "change data capture is off for " + ", ".join(missing) + ": enable it with EXEC "
+                    "sys.sp_cdc_enable_table @source_schema = N'<schema>', @source_name = N'<table>', "
+                    "@role_name = NULL (see Prepare the database), then Reset the job")
+            cur.execute("SELECT sys.fn_cdc_get_max_lsn(), DATEDIFF(minute, GETUTCDATE(), GETDATE())")
+            to_lsn, offset = cur.fetchone()
+            if to_lsn is None:
+                return  # the capture job hasn't run yet
+            shift = timedelta(minutes=int(offset or 0))  # the change times are the server's local time
+            from_lsn = bytes.fromhex(start.split(":")[0])
+            batch = []
+            for (schema, table) in sorted(tables):
+                instance = instances[(schema, table)]
+                cur.execute("SELECT sys.fn_cdc_get_min_lsn(%s)", (instance,))
+                low = cur.fetchone()[0]
+                begin = max(from_lsn, bytes(low)) if low else from_lsn
+                if begin > bytes(to_lsn):
+                    continue
+                own = self.position_of(schema, table) if self.position_of else start
+                if low and own.split(":")[0] < bytes(low).hex() and own.split(":")[0] != ZERO_LSN:
+                    # the cleanup job removed changes this table hasn't applied yet
+                    cur.execute(f"SELECT sys.fn_cdc_decrement_lsn({_lsn_sql(low)})")
+                    if own.split(":")[0] < bytes(cur.fetchone()[0]).hex():
+                        raise RuntimeError(
+                            f"SQL Server no longer has the changes of {schema}.{table} after {own} (removed by its "
+                            "cleanup job, after 3 days by default): Reset the job to take a new snapshot")
+                cur.execute(
+                    f"SELECT c.*, sys.fn_cdc_map_lsn_to_time(c.__$start_lsn) AS __$committed_at "
+                    f"FROM cdc.{_mssql_name('fn_cdc_get_all_changes_' + instance)}"
+                    f"({_lsn_sql(begin)}, {_lsn_sql(to_lsn)}, N'all') c ORDER BY c.__$start_lsn, c.__$seqval")
+                names = [d[0] for d in cur.description]
+                last, row = None, 0
+                while rows := cur.fetchmany(5_000):
+                    for r in rows:
+                        rec = dict(zip(names, r))
+                        key = (bytes(rec["__$start_lsn"]), bytes(rec["__$seqval"]))
+                        row = row + 1 if key == last else 0
+                        last = key
+                        op = {1: "delete", 2: "insert", 4: "update"}.get(int(rec["__$operation"]))
+                        if op is None:
+                            continue  # 3: an update's old values ('all' doesn't return them)
+                        at = rec["__$committed_at"]
+                        at = (at - shift).replace(tzinfo=timezone.utc) if at is not None else None
+                        values = {k: _text(v) for k, v in rec.items() if not k.startswith("__$")}
+                        batch.append((schema, table, op, _mssql_position(key[0], key[1], row), at, values))
+                    if len(batch) >= BATCH:
+                        yield batch, None
+                        batch = []
+            self.scanned = _mssql_position(bytes(to_lsn))
+            if batch:
+                yield batch, None
+        finally:
+            db.close()
+
+    def commit(self, marker) -> None:
+        pass  # SQL Server's cleanup job removes old changes by age, not by what was read
+
+    def resume(self, start: str) -> str:
+        return max(start, self.scanned) if self.scanned else start
+
+
 # ------------------------------------------------------------ bronze
 def _position(rt, spark, ref) -> str | None:
     from pyspark.sql import functions as F
@@ -390,14 +521,14 @@ def run(connection: str, tables: list[dict], resnapshot=False, continuous=False,
     log = ctx.log
     conn = ctx.connection(connection)
     kind = conn["kind"]
-    if kind not in ("mysql", "postgresql"):
-        raise ValueError(f"change data capture supports MySQL and PostgreSQL, not {kind}")
+    if kind not in READERS:
+        raise ValueError(f"change data capture supports MySQL, PostgreSQL and SQL Server, not {kind}")
     resnapshot, continuous = _truthy(resnapshot), _truthy(continuous)
     stopping = getattr(ctx, "stopping", lambda: False)
     rt = workspace_runtime()
     spark = rt.get_spark(ctx)
     catalog = rt.tenant_catalog(ctx, schemas=(SCHEMA,))
-    reader = (MySqlLog if kind == "mysql" else PgLog)(conn, ctx.pipeline)
+    reader = READERS[kind](conn, ctx.pipeline)
     log(f"{connection}: {kind} change log" + (" (Reset: new snapshots)" if resnapshot else ""))
     if reader.prepare(resnapshot) and not resnapshot:
         log(f"created the replication slot {reader.slot}: taking a snapshot of every table")
@@ -417,6 +548,9 @@ def run(connection: str, tables: list[dict], resnapshot=False, continuous=False,
             log(f"{t['source']} -> {ref.name}: snapshot, {rows:,} rows")
         positions[t["target"]] = pos
         out[t["target"]] = {"inserted": 0, "updated": 0, "deleted": 0}
+
+    if hasattr(reader, "position_of"):
+        reader.position_of = lambda schema, name: positions[by_source[(schema, name)]["target"]]
 
     def one_pass(start: str) -> int:
         """Apply what the log has after `start`; returns how many changes were applied."""
@@ -461,3 +595,6 @@ def run(connection: str, tables: list[dict], resnapshot=False, continuous=False,
             f"({s['deleted']:,} of them deletes, flagged)")
     return {"tables": out, "rows": sum(s["inserted"] + s["updated"] for s in out.values()),
             "connection": connection, "schema": SCHEMA}
+
+
+READERS = {"mysql": MySqlLog, "postgresql": PgLog, "sqlserver": MsSqlLog}
