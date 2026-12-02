@@ -259,6 +259,14 @@ def save_job(job_id: str, body: JobSpec, response: Response, create_only: bool =
                                 f"'{job_id}' is an ingestion job of another method; choose another id")
     else:
         response.status_code = status.HTTP_201_CREATED
+    # two jobs writing one bronze table mix their rows (and a CDC snapshot or Kafka replay replaces the other's)
+    for other in ws.load_all().values():
+        if other.id != job_id and (j := job_of(other)) is not None:
+            shared = {t.target for t in body.tables} & {t.get("target") for t in j["tables"]}
+            if shared:
+                raise HTTPException(status.HTTP_409_CONFLICT,
+                                    f"The job {other.id} already writes bronze.{', bronze.'.join(sorted(shared))}: "
+                                    "give this job's tables other bronze names")
     project = task_project(ws)
     if project is None:
         raise HTTPException(status.HTTP_409_CONFLICT,

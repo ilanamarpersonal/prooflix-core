@@ -94,6 +94,10 @@ class TopicReader:
 
         self.rt, self.spark, self.topic, self.fmt, self.log = rt, spark, topic, fmt, log
         self.ref = catalog.table(SCHEMA, target)
+        if rt.table_exists(spark, self.ref) and "_kafka_offset" not in spark.read.table(self.ref.name).columns:
+            raise ValueError(f"bronze.{target} exists and another pipeline writes it (it has no _kafka_offset column, "
+                             f"so no Kafka job made it). Give the topic another bronze name, such as "
+                             f"{connection}_{target}")
         self.tag = f"{connection}:{topic}"
         self.replace = replay  # Reset: the first write replaces the table
         self.total = 0

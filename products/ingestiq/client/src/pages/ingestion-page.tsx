@@ -881,6 +881,8 @@ function JobEditor({
   const takenByPipeline = !job && !existingJob && !!pipelines.data?.some((p) => p.id === id)
   // CDC applies updates and deletes by key: every table needs key columns
   const keyless = cdc ? [...picked.values()].filter((t) => !t.keys?.length) : []
+  // two jobs never write one bronze table; a CDC snapshot would also replace another pipeline's table
+  const unsaveable = [...picked.values()].some((t) => takenBy.has(t.target)) || (cdc && clashing.length > 0)
 
   const submit = (update = false) =>
     save.mutate(
@@ -1123,6 +1125,7 @@ function JobEditor({
             </span>
             <span className="text-muted-foreground">
               Another pipeline writes {clashing.length === 1 ? "it" : "them"} (such as Bronze, from the shared folder).
+              {cdc && " A CDC job would replace its rows with the snapshot, so it can't be saved like this."}
               Copying into {clashing.length === 1 ? "it" : "them"} mixes two sources, and the run fails when a column's
               type differs. Give {clashing.length === 1 ? "it" : "each"} another name (open the table), or:
             </span>
@@ -1167,7 +1170,8 @@ function JobEditor({
                 !connection ||
                 picked.size === 0 ||
                 (trigger.blocked && !continuous) ||
-                keyless.length > 0
+                keyless.length > 0 ||
+                unsaveable
               }
             >
               {save.isPending && <Loader2 className="animate-spin" />} Update existing job
@@ -1182,7 +1186,8 @@ function JobEditor({
                 picked.size === 0 ||
                 (trigger.blocked && !continuous) ||
                 takenByPipeline ||
-                keyless.length > 0
+                keyless.length > 0 ||
+                unsaveable
               }
             >
               {save.isPending && <Loader2 className="animate-spin" />} {job ? "Save job" : "Create job"}

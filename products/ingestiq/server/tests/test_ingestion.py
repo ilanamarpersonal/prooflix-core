@@ -193,7 +193,8 @@ def test_reset_runs_the_job_again_from_its_start_date(client):
     assert r.status_code == 202, r.text
     assert r.json()["parameters"] == {"from_date": "2024-06-01", "to_date": None}
     # no start date (and no system start date): from the beginning
-    assert c.put("/api/ingestion/jobs/ingest_any", json={**JOB, "start_date": None}).status_code == 201
+    other = [{**t, "target": t["target"] + "_any"} for t in JOB["tables"]]  # two jobs never share a bronze table
+    assert c.put("/api/ingestion/jobs/ingest_any", json={**JOB, "start_date": None, "tables": other}).status_code == 201
     assert c.post("/api/ingestion/jobs/ingest_any/reset").json()["parameters"]["from_date"] == "1900-01-01"
     assert c.post("/api/ingestion/jobs/nope/reset").status_code == 404
 
@@ -350,3 +351,14 @@ def test_a_continuous_job_is_a_continuous_pipeline(client):
     query = {**JOB, "continuous": True}
     c.put("/api/ingestion/connections/bankdb", json={"kind": "mysql", "host": "db", "database": "b", "user": "u"})
     assert c.put("/api/ingestion/jobs/q", json=query).status_code == 422  # a watermark copy runs in batches
+
+
+def test_two_jobs_cant_write_one_bronze_table(client):
+    c, ws = client
+    c.put("/api/ingestion/connections/bankdb", json={"kind": "mysql", "host": "db", "database": "b", "user": "u"})
+    assert c.put("/api/ingestion/jobs/first", json=JOB).status_code == 201
+    target = JOB["tables"][0]["target"]
+    cdc = {"method": "cdc", "connection": "bankdb", "tables": [{"source": "b.x", "target": target, "keys": ["id"]}]}
+    r = c.put("/api/ingestion/jobs/second", json=cdc)
+    assert r.status_code == 409 and "first" in r.json()["detail"]
+    assert c.put("/api/ingestion/jobs/first", json=JOB).status_code == 200  # a job may rewrite its own tables

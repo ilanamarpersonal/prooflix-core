@@ -322,6 +322,14 @@ def _position(rt, spark, ref) -> str | None:
     return df.agg(F.max("_change_position")).first()[0]
 
 
+def _check_ours(rt, spark, ref, connection: str, target: str) -> None:
+    """Refuse a bronze table another pipeline writes: a snapshot would replace its rows."""
+    if rt.table_exists(spark, ref) and "_change_position" not in spark.read.table(ref.name).columns:
+        raise ValueError(
+            f"bronze.{target} exists and another pipeline writes it (it has no _change_position column, so no "
+            f"CDC job made it). Give this table another bronze name in the job, such as {connection}_{target}")
+
+
 def _snapshot(rt, spark, conn, kind, source, columns, ref, tag, position) -> int:
     from pyspark.sql import functions as F
     from pyspark.sql import types as T
@@ -399,6 +407,7 @@ def run(connection: str, tables: list[dict], resnapshot=False, continuous=False,
     for t in tables:
         schema, _, name = t["source"].partition(".")
         ref = catalog.table(SCHEMA, t["target"])
+        _check_ours(rt, spark, ref, connection, t["target"])
         by_source[(schema, name)] = t
         pos = None if resnapshot else _position(rt, spark, ref)
         if pos is None:
