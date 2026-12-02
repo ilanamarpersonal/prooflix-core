@@ -294,3 +294,76 @@ def test_schedule_preview(client):
 def test_manual_runs_are_marked_manual(client):
     run = client.post("/api/pipelines/hello_world/runs", json={}).json()
     assert run["trigger"] == "manual" and run["scheduled_for"] is None
+
+
+# ---------------------------------------------------------------- continuous pipelines
+LOOP_PY = '''
+def run(fail=False, ctx=None):
+    if fail:
+        raise RuntimeError("boom")
+    while not ctx.wait(0.02):  # until the run is stopped
+        pass
+    return {"stopped": True}
+'''
+
+
+def _continuous(ws_factory, fail=False):
+    (ws_factory.root / "src" / "looptask.py").write_text(LOOP_PY)
+    ws_factory.add("live", "continuous: true\nparameters:\n  fail: " + str(fail).lower()
+                   + "\ntasks:\n  - key: a\n    type: python\n    entrypoint: looptask:run\n"
+                   "    parameters:\n      fail: ${params.fail}\n")
+    return Workspace(ws_factory.root)
+
+
+def test_a_continuous_pipeline_is_kept_running_but_stop_stops_it(ws_factory):
+    ws = _continuous(ws_factory)
+    clock = Clock(utc(2026, 11, 10, 10, 0))
+
+    async def scenario():
+        scheduler, executor, store = _scheduler(ws, clock)
+        assert scheduler.tick() == []  # never started: nothing to keep running
+        run = executor.start("live")
+        await asyncio.sleep(0.2)
+        assert store.get(run.id).status == RunStatus.RUNNING and scheduler.tick() == []
+        executor.cancel(run.id)  # Stop: the task sees ctx.wait() turn true and ends
+        await _drain(executor)
+        assert store.get(run.id).status == RunStatus.CANCELLED
+        clock.now += timedelta(hours=1)
+        assert scheduler.tick() == []  # stopped by hand stays stopped
+        # a server shutdown cancels it too, but it starts again
+        executor.start("live")
+        await asyncio.sleep(0.2)
+        await executor.shutdown()
+        clock.now = store.list(pipeline="live")[0].ended_at
+        restarted, = Scheduler(ws, PipelineExecutor(ws, store), store, clock=clock).tick()
+        assert store.get(restarted).trigger == "continuous"
+
+    asyncio.run(scenario())
+
+
+def test_a_failing_continuous_pipeline_waits_longer_each_time(ws_factory):
+    ws = _continuous(ws_factory, fail=True)
+    clock = Clock(utc(2026, 11, 10, 10, 0))
+
+    async def scenario():
+        scheduler, executor, store = _scheduler(ws, clock)
+        executor.start("live")
+        await _drain(executor)
+        clock.now = store.list(pipeline="live")[0].ended_at
+        assert scheduler.tick() == []  # waits 30 s first
+        clock.now += timedelta(seconds=31)
+        assert len(scheduler.tick()) == 1
+        await _drain(executor)
+        clock.now = store.list(pipeline="live")[0].ended_at + timedelta(seconds=31)
+        assert scheduler.tick() == []  # failed again at once: now 60 s
+        clock.now += timedelta(seconds=30)
+        assert len(scheduler.tick()) == 1
+        await _drain(executor)
+
+    asyncio.run(scenario())
+
+
+def test_a_continuous_pipeline_has_no_schedule(ws_factory):
+    ws_factory.add("both", "continuous: true\ntasks:\n  - key: a\n    type: shell\n    command: 'true'\n"
+                           "schedule:\n  cron: '* * * * *'\n")
+    assert not Workspace(ws_factory.root).load("both").valid

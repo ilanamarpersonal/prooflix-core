@@ -26,6 +26,12 @@ expression, shows its runs and can be stopped like every other pipeline::
               keys: [account_id]                            # rows with a key already in bronze are overwritten
 
 The whole job, schedule included, is configured in the tab; its file is generated.
+
+A job has one of three methods (``method``), each with its platform task:
+
+    query    prooflix.tasks.jdbc_ingest:run    new rows by a watermark column (above)
+    cdc      prooflix.tasks.cdc_ingest:run     the database's change log: inserts, updates and deletes
+    stream   prooflix.tasks.kafka_ingest:run   messages of Kafka topics (``source`` is the topic)
 """
 
 from __future__ import annotations
@@ -33,9 +39,10 @@ from __future__ import annotations
 import re
 from datetime import date
 from pathlib import Path
+from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .pipelines import Workspace
 from .tasks import RUNTIME_MODULE, runtime_project
@@ -45,12 +52,28 @@ from .pipelines.workspace import PipelineDefinition
 
 ENTRYPOINT = "prooflix.tasks.jdbc_ingest:run"
 LEGACY_ENTRYPOINT = "bronze.jdbc_ingest:run"  # jobs saved before the task moved into Prooflix
+Method = Literal["query", "cdc", "stream"]
+ENTRYPOINTS: dict[str, str] = {
+    "query": ENTRYPOINT,
+    "cdc": "prooflix.tasks.cdc_ingest:run",
+    "stream": "prooflix.tasks.kafka_ingest:run",
+}
+METHOD_OF = {**{e: m for m, e in ENTRYPOINTS.items()}, LEGACY_ENTRYPOINT: "query"}
+# the run parameter each method's Reset sets (query jobs reset with a date range instead)
+RESET_PARAMETER = {"cdc": "resnapshot", "stream": "replay"}
 TASK_MODULE = RUNTIME_MODULE  # what the workspace must have: the Spark runtime the platform task uses
 TARGET_PATTERN = r"^[a-z_][a-z0-9_]*$"
 HEADER = (
     "# Managed by the Ingestion tab: copies tables of a relational database into bronze.\n"
     "# Configure it there: saving the job rewrites this file.\n"
 )
+HEADERS = {
+    "query": HEADER,
+    "cdc": "# Managed by the Ingestion tab: applies a database's changes (inserts, updates, deletes) to bronze.\n"
+           "# Configure it there: saving the job rewrites this file.\n",
+    "stream": "# Managed by the Ingestion tab: appends the messages of Kafka topics to bronze.\n"
+              "# Configure it there: saving the job rewrites this file.\n",
+}
 
 
 class JobTable(BaseModel):
@@ -60,6 +83,7 @@ class JobTable(BaseModel):
     watermark: str | None = Field(default=None, description="column marking new rows; None = full copy")
     keys: list[str] = Field(default_factory=list,
                             description="columns identifying a row: a row already in bronze is overwritten")
+    format: Literal["json", "text"] | None = Field(default=None, description="stream: how a message's value is read")
 
 
 class JobSchedule(BaseModel):
@@ -69,6 +93,8 @@ class JobSchedule(BaseModel):
 
 
 class JobSpec(BaseModel):
+    method: Method = "query"
+    continuous: bool = False  # cdc / stream: runs all the time, applying changes within seconds (no schedule)
     name: str | None = None
     schedule: JobSchedule | None = None  # None: runs only when started
     connection: str = Field(min_length=1)
@@ -98,6 +124,25 @@ class JobSpec(BaseModel):
                 raise ValueError(f"{t.source}: key column {', '.join(missing)} must be copied too")
         return tables
 
+    @model_validator(mode="after")
+    def _per_method(self) -> "JobSpec":
+        if self.continuous:
+            if self.method == "query":
+                raise ValueError("Only Database CDC and Kafka jobs run continuously")
+            self.schedule = None
+        for t in self.tables:
+            if self.method == "cdc":
+                if not t.keys:
+                    raise ValueError(f"{t.source}: change data capture needs key columns (the primary key) "
+                                     "to apply updates and deletes")
+                t.watermark, t.format = None, None
+            elif self.method == "stream":
+                t.columns, t.keys, t.watermark = [], [], None
+                t.format = t.format or "json"
+            else:
+                t.format = None
+        return self
+
 
 def job_of(definition: PipelineDefinition) -> dict | None:
     """The job a pipeline holds, or None when it isn't an ingestion job."""
@@ -105,22 +150,38 @@ def job_of(definition: PipelineDefinition) -> dict | None:
     if spec is None or len(spec.tasks) != 1:
         return None
     task = spec.tasks[0]
-    if not isinstance(task, PythonTask) or task.entrypoint not in (ENTRYPOINT, LEGACY_ENTRYPOINT):
+    if not isinstance(task, PythonTask) or task.entrypoint not in METHOD_OF:
         return None
     p = task.parameters
+    method = METHOD_OF[task.entrypoint]
     return {
         "id": definition.id,
+        "method": method,
+        "continuous": spec.continuous,
         "name": spec.name or definition.id,
         "connection": p.get("connection"),
         "start_date": p.get("start_date"),
-        "tables": p.get("tables") or [],
+        "tables": (p.get("topics") if method == "stream" else p.get("tables")) or [],
         "schedule": spec.schedule.model_dump() if spec.schedule else None,
     }
+
+
+def _describe(job: JobSpec) -> str:
+    n = len(job.tables)
+    if job.method == "stream":
+        return f"Appends the messages of {n} Kafka topic{'s' if n != 1 else ''} of {job.connection} to bronze " \
+               "(Ingestion tab)."
+    if job.method == "cdc":
+        return f"Applies the changes of {n} table{'s' if n != 1 else ''} of the {job.connection} database to " \
+               "bronze, from its change log (Ingestion tab)."
+    return f"Copies {n} table{'s' if n != 1 else ''} of the {job.connection} database into bronze (Ingestion tab)."
 
 
 def render(job_id: str, job: JobSpec) -> str:
     s = job.schedule
     schedule = (s.cron.strip(), s.timezone.strip() or "UTC", s.enabled) if s else None
+    if job.method != "query":
+        return _render_other(job_id, job, schedule)
     body = {
         "name": job.name or job_id,
         "description": f"Copies {len(job.tables)} table{'s' if len(job.tables) != 1 else ''} "
@@ -144,6 +205,34 @@ def render(job_id: str, job: JobSpec) -> str:
     return set_schedule(text, schedule) if schedule else text
 
 
+def _render_other(job_id: str, job: JobSpec, schedule) -> str:
+    """A Database CDC or Kafka job: its Reset parameter instead of the date range."""
+    reset = RESET_PARAMETER[job.method]
+    if job.method == "stream":
+        items = {"topics": [{"source": t.source, "target": t.target, "format": t.format} for t in job.tables]}
+    else:
+        items = {"tables": [{"source": t.source, "target": t.target, "columns": t.columns, "keys": t.keys}
+                            for t in job.tables]}
+    body = {
+        "name": job.name or job_id,
+        "description": _describe(job),
+        **({"continuous": True} if job.continuous else {}),
+        # set by the Ingestion tab's Reset (POST /api/ingestion/jobs/{id}/reset)
+        "parameters": {reset: False},
+        "tasks": [{
+            "key": "ingest",
+            "type": "python",
+            "entrypoint": ENTRYPOINTS[job.method],
+            "parameters": {"connection": job.connection, **items,
+                           **({"start_date": job.start_date} if job.method == "stream" else {}),
+                           **({"continuous": True} if job.continuous else {}),
+                           reset: f"${{params.{reset}}}"},
+        }],
+    }
+    text = HEADERS[job.method] + yaml.safe_dump(body, sort_keys=False, default_flow_style=None, width=120)
+    return set_schedule(text, schedule) if schedule else text
+
+
 RANGE_PARAMETERS = ("from_date", "to_date")
 
 
@@ -155,7 +244,7 @@ def takes_dates(definition: PipelineDefinition) -> bool:
 
 def spec_of(job: dict) -> JobSpec:
     """A job read back from its pipeline, to render it again."""
-    return JobSpec(name=job["name"], connection=job["connection"], start_date=job["start_date"],
+    return JobSpec(method=job.get("method", "query"), continuous=job.get("continuous", False), name=job["name"], connection=job["connection"], start_date=job["start_date"],
                    tables=job["tables"], schedule=job["schedule"])
 
 

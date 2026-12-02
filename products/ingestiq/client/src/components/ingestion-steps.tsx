@@ -1,8 +1,9 @@
-import { Check, Database, FolderInput, type LucideIcon } from "lucide-react"
+import { Check, Database, FolderInput, GitCompareArrows, RadioTower, type LucideIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 
-export type IngestionMethod = "database" | "folder"
+export type IngestionMethod = "database" | "folder" | "cdc" | "kafka"
+export const INGESTION_METHODS: IngestionMethod[] = ["database", "folder", "cdc", "kafka"]
 
 const METHODS: { id: IngestionMethod; title: string; icon: LucideIcon; description: string }[] = [
   {
@@ -18,10 +19,23 @@ const METHODS: { id: IngestionMethod; title: string; icon: LucideIcon; descripti
     description:
       "Files (Avro, Parquet, CSV, JSON) dropped in a shared folder, one sub-folder per table, read by a pipeline.",
   },
+  {
+    id: "cdc",
+    title: "Database CDC",
+    icon: GitCompareArrows,
+    description:
+      "Read the change log of MySQL or PostgreSQL: every insert, update and delete, applied to bronze by key.",
+  },
+  {
+    id: "kafka",
+    title: "Kafka stream",
+    icon: RadioTower,
+    description: "Append the messages of Kafka topics to bronze; each run reads only the messages not read yet.",
+  },
 ]
 
 /**
- * The two ways data reaches bronze, as two cards: large on the first visit (nothing chosen yet), a compact
+ * The ways data reaches bronze, as cards: large on the first visit (nothing chosen yet), a compact
  * switch above the steps once one is chosen.
  */
 export function MethodPicker({
@@ -32,7 +46,7 @@ export function MethodPicker({
   onChange: (method: IngestionMethod) => void
 }) {
   return (
-    <div role="radiogroup" aria-label="Ingestion method" className="grid gap-3 sm:grid-cols-2">
+    <div role="radiogroup" aria-label="Ingestion method" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
       {METHODS.map((m) => {
         const Icon = m.icon
         const on = value === m.id

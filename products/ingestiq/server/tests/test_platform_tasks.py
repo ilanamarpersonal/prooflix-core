@@ -113,7 +113,8 @@ def test_only_listed_platform_functions_run(client):
     assert _run(c, "links")["status"] == "FAILED"
     (ws / "pipelines" / "links.yaml").write_text(_pipeline("prooflix.auth:hash_password"))
     assert _run(c, "links")["status"] == "FAILED"
-    assert PLATFORM_TASKS == {"prooflix.tasks.jdbc_ingest:run", "prooflix.tasks.link_tables:build"}
+    assert PLATFORM_TASKS == {"prooflix.tasks.jdbc_ingest:run", "prooflix.tasks.cdc_ingest:run",
+                              "prooflix.tasks.kafka_ingest:run", "prooflix.tasks.link_tables:build"}
 
 
 def test_a_workspace_keeps_its_own_copy(client):

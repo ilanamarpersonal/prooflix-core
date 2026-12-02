@@ -31,7 +31,10 @@ def test_jdbc_urls_per_type():
         "sqlserver": "com.microsoft.sqlserver.jdbc.SQLServerDriver",
         "mysql": "com.mysql.cj.jdbc.Driver",
         "postgresql": "org.postgresql.Driver",
+        "kafka": "",
     }
+    kafka = Connection("k", "kafka", "broker", 9092, "", "")
+    assert kafka.jdbc_url == "broker:9092"  # a Kafka connection's address is its bootstrap server
 
 
 @pytest.mark.parametrize(
@@ -110,7 +113,7 @@ JOB = {
 def test_connection_and_job_api(client):
     c, ws = client
     kinds = c.get("/api/ingestion/kinds").json()
-    assert [k["kind"] for k in kinds] == ["oracle", "sqlserver", "mysql", "postgresql"]
+    assert [k["kind"] for k in kinds] == ["oracle", "sqlserver", "mysql", "postgresql", "kafka"]
     oracle_fields = [f["key"] for f in kinds[0]["fields"]]
     assert "connect_by" in oracle_fields and "encrypt" not in oracle_fields
 
@@ -208,3 +211,142 @@ def test_old_jobs_get_the_date_parameters(client):
     assert r.status_code == 202, r.text
     doc = yaml.safe_load((ws / "pipelines" / "old_job.yaml").read_text())
     assert "from_date" in doc["parameters"] and doc["tasks"][0]["parameters"]["tables"][0]["watermark"] == "ts"
+
+
+# ------------------------------------------------------------ Database CDC and Kafka
+from prooflix.connections import kafka_settings  # noqa: E402
+from prooflix.tasks import PLATFORM_TASKS  # noqa: E402
+from prooflix.tasks.cdc_ingest import (SNAPSHOT_SUFFIX, _mysql_position, _pg_position,  # noqa: E402
+                                       parse_test_decoding, slot_name)
+
+KAFKA = {"kind": "kafka", "host": "broker", "port": 9092, "options": {"security_protocol": "PLAINTEXT"}}
+
+
+def test_kafka_connection_needs_no_database_or_user(tmp_path: Path):
+    store = ConnectionStore(tmp_path)
+    saved = store.save(Connection("events", "kafka", "broker", 9092, "ignored", "", "",
+                                  {"security_protocol": "SASL_SSL", "sasl_mechanism": "SCRAM-SHA-512"}))
+    assert saved.database == ""
+    with pytest.raises(ValueError, match="user"):  # a database still needs its user
+        store.save(Connection("db", "mysql", "h", 3306, "bank", ""))
+    s = kafka_settings({**saved.for_task(), "user": "app", "password": "pw"})
+    assert s["bootstrap_servers"] == "broker:9092" and s["sasl_mechanism"] == "SCRAM-SHA-512"
+    assert s["sasl_plain_username"] == "app"
+    assert "sasl_mechanism" not in kafka_settings({**KAFKA, "user": "", "password": ""})
+
+
+def test_cdc_and_kafka_jobs_are_pipelines_of_their_tasks(client):
+    c, ws = client
+    c.put("/api/ingestion/connections/bankdb", json={"kind": "mysql", "host": "db", "database": "b", "user": "u"})
+    c.put("/api/ingestion/connections/events", json=KAFKA)
+    cdc = {"method": "cdc", "connection": "bankdb",
+           "tables": [{"source": "b.accounts", "target": "accounts", "keys": ["id"], "watermark": "x"}]}
+    r = c.put("/api/ingestion/jobs/cdc_bank", json=cdc)
+    assert r.status_code == 201, r.text
+    assert r.json()["method"] == "cdc" and r.json()["tables"][0]["keys"] == ["id"]
+    doc = yaml.safe_load((ws / "pipelines" / "cdc_bank.yaml").read_text())
+    task = doc["tasks"][0]
+    assert task["entrypoint"] == "prooflix.tasks.cdc_ingest:run" and task["entrypoint"] in PLATFORM_TASKS
+    assert doc["parameters"] == {"resnapshot": False} and task["parameters"]["resnapshot"] == "${params.resnapshot}"
+    assert "watermark" not in task["parameters"]["tables"][0]  # the log has every change: no watermark
+    # updates and deletes are applied by key: a table without keys can't be captured
+    no_keys = {**cdc, "tables": [{"source": "b.t", "target": "t"}]}
+    assert c.put("/api/ingestion/jobs/cdc_x", json=no_keys).status_code == 422
+
+    kafka = {"method": "stream", "connection": "events", "start_date": "2024-06-01",
+             "tables": [{"source": "payments", "target": "payments"}]}
+    r = c.put("/api/ingestion/jobs/kafka_events", json=kafka)
+    assert r.status_code == 201, r.text
+    assert r.json()["tables"][0]["format"] == "json"
+    task = yaml.safe_load((ws / "pipelines" / "kafka_events.yaml").read_text())["tasks"][0]
+    assert task["entrypoint"] == "prooflix.tasks.kafka_ingest:run"
+    assert task["parameters"]["topics"] == [{"source": "payments", "target": "payments", "format": "json"}]
+    assert task["parameters"]["start_date"] == "2024-06-01"
+    methods = {j["id"]: j["method"] for j in c.get("/api/ingestion/jobs").json()["jobs"]}
+    assert methods == {"cdc_bank": "cdc", "kafka_events": "stream"}
+
+
+def test_a_method_reads_its_kind_of_connection(client):
+    c, ws = client
+    c.put("/api/ingestion/connections/bankdb", json={"kind": "mysql", "host": "db", "database": "b", "user": "u"})
+    c.put("/api/ingestion/connections/ora", json={"kind": "oracle", "host": "db", "database": "XE", "user": "u"})
+    c.put("/api/ingestion/connections/events", json=KAFKA)
+    stream = {"method": "stream", "connection": "bankdb", "tables": [{"source": "t", "target": "t"}]}
+    assert c.put("/api/ingestion/jobs/k", json=stream).status_code == 422
+    assert c.put("/api/ingestion/jobs/q", json={**JOB, "connection": "events"}).status_code == 422
+    cdc = {"method": "cdc", "connection": "ora", "tables": [{"source": "s.t", "target": "t", "keys": ["id"]}]}
+    r = c.put("/api/ingestion/jobs/c", json=cdc)
+    assert r.status_code == 422 and "Oracle" in r.json()["detail"]
+    assert c.get("/api/ingestion/connections/events/tables").status_code == 422
+    assert c.get("/api/ingestion/connections/bankdb/topics").status_code == 422
+    kinds = {k["kind"]: (k["family"], k["cdc"]) for k in c.get("/api/ingestion/kinds").json()}
+    assert kinds["kafka"] == ("stream", False) and kinds["mysql"] == ("database", True)
+    assert kinds["oracle"] == ("database", False)
+
+
+def test_reset_and_runs_of_cdc_and_kafka_jobs(client):
+    c, ws = client
+    c.put("/api/ingestion/connections/bankdb", json={"kind": "postgresql", "host": "db", "database": "b", "user": "u"})
+    c.put("/api/ingestion/connections/events", json=KAFKA)
+    c.put("/api/ingestion/jobs/cdc_bank", json={"method": "cdc", "connection": "bankdb",
+                                                 "tables": [{"source": "public.t", "target": "t", "keys": ["id"]}]})
+    c.put("/api/ingestion/jobs/kafka_events", json={"method": "stream", "connection": "events",
+                                                     "tables": [{"source": "p", "target": "p"}]})
+    started = [c.post("/api/ingestion/jobs/cdc_bank/reset").json(), c.post("/api/ingestion/jobs/kafka_events/reset").json()]
+    assert started[0]["parameters"] == {"resnapshot": True} and started[1]["parameters"] == {"replay": True}
+    r = c.post("/api/ingestion/jobs/kafka_events/runs", json={})
+    assert r.status_code == 202
+    started.append(r.json())
+    assert c.post("/api/ingestion/jobs/cdc_bank/runs", json={"from_date": "2024-01-01"}).status_code == 422
+    # a saved id of another method isn't replaced by a job of this one
+    assert c.put("/api/ingestion/jobs/cdc_bank", json={"method": "stream", "connection": "events",
+                                                        "tables": [{"source": "p", "target": "q"}]}).status_code == 409
+    _wait(c, started)  # (they fail here: no database) finished before the next test imports a workspace runtime
+
+
+def _wait(c, runs):
+    import time
+
+    for run in runs:
+        for _ in range(500):
+            if c.get(f"/api/runs/{run['id']}").json()["status"] in ("SUCCEEDED", "FAILED", "CANCELLED"):
+                break
+            time.sleep(0.02)
+
+
+def test_postgresql_change_lines():
+    assert parse_test_decoding(
+        "table public.accounts: INSERT: id[integer]:1 name[character varying]:'O''Neil' n[numeric]:null"
+    ) == ("public", "accounts", "insert", {"id": "1", "name": "O'Neil", "n": None})
+    assert parse_test_decoding("table public.t: UPDATE: old-key: id[integer]:1 new-tuple: id[integer]:2 "
+                               "big[text]:unchanged-toast-datum") == ("public", "t", "update", {"id": "2"})
+    assert parse_test_decoding('table "My S"."T": DELETE: "Id x"[integer]:3') == ("My S", "T", "delete", {"Id x": "3"})
+    assert parse_test_decoding("table public.t: DELETE: (no-tuple-data)") == ("public", "t", "delete", {})
+    assert parse_test_decoding("BEGIN 742") is None
+    assert slot_name("Ingest-Bank") == "prooflix_ingest_bank"
+
+
+def test_change_positions_sort_in_log_order():
+    """Positions are compared as text: a snapshot sorts after every change it already contains."""
+    snapshot = _mysql_position("binlog.000002", 1037)
+    assert snapshot.endswith(SNAPSHOT_SUFFIX)
+    assert _mysql_position("binlog.000002", 1037, 5) < snapshot < _mysql_position("binlog.000002", 1200, 0)
+    assert _mysql_position("binlog.000002", 99999, 0) < _mysql_position("binlog.000010", 4, 0)
+    assert _pg_position(26742640, 3) < _pg_position(26742640) < _pg_position(26742641, 0)
+
+
+def test_a_continuous_job_is_a_continuous_pipeline(client):
+    c, ws = client
+    c.put("/api/ingestion/connections/events", json=KAFKA)
+    body = {"method": "stream", "continuous": True, "connection": "events",
+            "schedule": {"cron": "* * * * *", "timezone": "UTC", "enabled": True},
+            "tables": [{"source": "p", "target": "p"}]}
+    r = c.put("/api/ingestion/jobs/live", json=body)
+    assert r.status_code == 201, r.text
+    assert r.json()["continuous"] is True and r.json()["schedule"] is None  # it runs all the time instead
+    doc = yaml.safe_load((ws / "pipelines" / "live.yaml").read_text())
+    assert doc["continuous"] is True and "schedule" not in doc
+    assert doc["tasks"][0]["parameters"]["continuous"] is True
+    query = {**JOB, "continuous": True}
+    c.put("/api/ingestion/connections/bankdb", json={"kind": "mysql", "host": "db", "database": "b", "user": "u"})
+    assert c.put("/api/ingestion/jobs/q", json=query).status_code == 422  # a watermark copy runs in batches

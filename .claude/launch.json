@@ -67,6 +67,20 @@
       "port": 9200
     },
     {
+      "name": "prooflix-kafka",
+      "runtimeExecutable": "docker",
+      "runtimeArgs": [
+        "run",
+        "--rm",
+        "--name",
+        "prooflix-kafka",
+        "-p",
+        "127.0.0.1:9092:9092",
+        "apache/kafka:3.9.0"
+      ],
+      "port": 9092
+    },
+    {
       "name": "prooflix-client",
       "runtimeExecutable": "npm",
       "runtimeArgs": [

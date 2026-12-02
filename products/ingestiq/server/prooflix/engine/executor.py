@@ -39,6 +39,9 @@ AnyTask = PythonTask | ShellTask | PipelineTask
 _NOT_SUCCEEDED = (RunStatus.FAILED, RunStatus.SKIPPED, RunStatus.CANCELLED)
 
 
+SHUTDOWN_ERROR = "Stopped: the server shut down"
+
+
 class RunNotActive(Exception):
     """Raised when cancelling a run that is not running in this process."""
 
@@ -69,6 +72,7 @@ class PipelineExecutor:
         self.workspace = workspace
         self.store = store
         self.max_depth = max_depth
+        self._shutting_down = False
         self.start_date = start_date  # PROOFLIX_START_DATE, ISO 8601 (UTC); None: all data
         self.connections = connections  # name -> connection details, for ctx.connection()
         self.on_log = on_log  # (run, task key, line) for each task log line: alerts
@@ -161,6 +165,7 @@ class PipelineExecutor:
         return sum(1 for h in self._active.values() if not h.done())
 
     async def shutdown(self) -> None:
+        self._shutting_down = True  # runs cancelled now say so: a continuous pipeline is started again
         handles = [h for h in self._active.values() if not h.done()]
         for h in handles:
             h.cancel()
@@ -230,7 +235,7 @@ class PipelineExecutor:
             for key in pending:
                 run.tasks[key].status = RunStatus.CANCELLED
             run.status = RunStatus.CANCELLED
-            run.error = run.error or "Cancelled"
+            run.error = run.error or (SHUTDOWN_ERROR if self._shutting_down else "Cancelled")
             raise
         except Exception as exc:  # engine bug: never leave a run stuck in RUNNING
             log.exception("Run %s crashed", run.id)
@@ -334,6 +339,9 @@ class PipelineExecutor:
             tr.log(f"Calling {entrypoint}" + (" (a Prooflix platform task)" if is_platform(entrypoint) else ""))
             try:
                 return await run_python(func, params, ctx)
+            except asyncio.CancelledError:
+                ctx._stop.set()  # the task's thread can't be killed: a looping task sees this and ends
+                raise
             finally:
                 if is_platform(entrypoint):
                     note_workspace_modules()

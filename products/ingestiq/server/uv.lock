@@ -613,6 +613,28 @@ wheels = [
 ]
 
 [[package]]
+name = "kafka-python"
+version = "3.0.13"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/69/8f/7820b53ea017d615645cd29f5e73edf940906d20682b2b12506052a8a09b/kafka_python-3.0.13.tar.gz", hash = "sha256:27161a9f5e0620eb6ec88324e0b3bd16e86d85d204bd29f8b5e8da351f6d11d0", size = 512677, upload-time = "2026-11-06T01:33:25.702Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/3d/0a/b265b1243161b9777ea2fc28822f6f29a958299f9e19f6494098a0d02c5b/kafka_python-3.0.13-py3-none-any.whl", hash = "sha256:a415f1d0bf3c890aef37de6d6f7aa5f1f2d41aad320e8f8ce97b284c6a287b9d", size = 614308, upload-time = "2026-11-06T01:33:27.379Z" },
+]
+
+[[package]]
+name = "mysql-replication"
+version = "1.0.17"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "packaging" },
+    { name = "pymysql" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/b2/90/4f1680403239649c1611cc589c9d5d6c93301e928d52fcab212467136734/mysql_replication-1.0.17.tar.gz", hash = "sha256:59384d2d344e44cfdedc05c9089585838afdfd031a3ac514623315fdc7a364f4", size = 76245, upload-time = "2026-08-06T00:37:48.213Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c1/12/faba37ab84b717a390303e21c9fab9462e8347007d60f8b0aebd34de51bd/mysql_replication-1.0.17-py3-none-any.whl", hash = "sha256:280b13bdf290e2a83c355cd20f65a59d37b5df9197ce87f630e8b71d56745a3a", size = 84832, upload-time = "2026-08-06T00:37:47.274Z" },
+]
+
+[[package]]
 name = "opentelemetry-api"
 version = "1.45.2"
 source = { registry = "https://pypi.org/simple" }
@@ -715,6 +737,8 @@ dependencies = [
     { name = "anthropic" },
     { name = "duckdb" },
     { name = "fastapi" },
+    { name = "kafka-python" },
+    { name = "mysql-replication" },
     { name = "oracledb" },
     { name = "pg8000" },
     { name = "pyarrow" },
@@ -741,6 +765,8 @@ requires-dist = [
     { name = "anthropic", specifier = ">=2.12.0" },
     { name = "duckdb", specifier = ">=2.0.0" },
     { name = "fastapi", specifier = ">=0.115" },
+    { name = "kafka-python", specifier = ">=2.2" },
+    { name = "mysql-replication", specifier = ">=1.0.9" },
     { name = "oracledb", specifier = ">=26.1.0" },
     { name = "pg8000", specifier = ">=1.31.6" },
     { name = "pyarrow", specifier = ">=17" },

@@ -6,6 +6,9 @@ to copy, a link's SQL).
 
 - ``prooflix.tasks.jdbc_ingest:run``: copies relational database tables into bronze (the jobs of
   the Ingestion tab).
+- ``prooflix.tasks.cdc_ingest:run``: applies a database's change log (MySQL binlog, PostgreSQL
+  logical decoding) to bronze: inserts, updates and deletes (Database CDC jobs).
+- ``prooflix.tasks.kafka_ingest:run``: appends the messages of Kafka topics to bronze (Kafka jobs).
 - ``prooflix.tasks.link_tables:build``: builds the table of a computed link from its Spark SQL
   (the Object Model's computed links).
 
@@ -33,6 +36,8 @@ from types import SimpleNamespace
 
 PLATFORM_TASKS = frozenset({
     "prooflix.tasks.jdbc_ingest:run",
+    "prooflix.tasks.cdc_ingest:run",
+    "prooflix.tasks.kafka_ingest:run",
     "prooflix.tasks.link_tables:build",
 })
 # pipelines written before these tasks moved here still run them

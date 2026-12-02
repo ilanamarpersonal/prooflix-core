@@ -13,6 +13,8 @@ import {
   Plug,
   RotateCcw,
   Plus,
+  RadioTower,
+  RefreshCw,
   Trash2,
   X,
   XCircle,
@@ -20,7 +22,7 @@ import {
 
 import { DbIcon } from "@/components/db-icon"
 import { FolderIngestion } from "@/components/folder-ingestion"
-import { MethodPicker, Step, type IngestionMethod } from "@/components/ingestion-steps"
+import { INGESTION_METHODS, MethodPicker, Step, type IngestionMethod } from "@/components/ingestion-steps"
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { Pager } from "@prooflix/ui/components/pager"
 import { activeRunsByPipeline } from "@/components/running-badge"
@@ -49,9 +51,11 @@ import {
   useSaveIngestionJob,
   useSourceTables,
   useAuthStatus,
+  useCdcCheck,
+  useKafkaTopics,
 } from "@/lib/api"
 import { describeCron } from "@/lib/schedule"
-import type { DbConnection, DbKind, IngestionJob, JobTable, SourceTable } from "@/lib/types"
+import type { DbConnection, DbKind, IngestionJob, JobMethod, JobTable, SourceTable } from "@/lib/types"
 import { TERMINAL_STATUSES } from "@/lib/types"
 import { usePagination } from "@prooflix/ui/lib/use-pagination"
 import { cn, formatDateTime } from "@/lib/utils"
@@ -61,7 +65,7 @@ const selectClass =
 const NEW = "\u0000new"
 
 const METHOD_KEY = "prooflix-ingestion-method"
-const isMethod = (v: string | null): v is IngestionMethod => v === "database" || v === "folder"
+const isMethod = (v: string | null): v is IngestionMethod => INGESTION_METHODS.includes(v as IngestionMethod)
 
 /**
  * How data reaches bronze: first the method (directly from a database, or files in a shared folder), then
@@ -95,15 +99,17 @@ export function IngestionPage() {
     <div>
       <PageHeader
         title="Ingestion"
-        description="Bring data into the bronze layer: copy tables directly from a database, or read the files that arrive in a shared folder. Choose a method and follow its steps."
+        description="Bring data into the bronze layer: copy tables directly from a database, read the files that arrive in a shared folder, capture a database's changes from its log, or read Kafka topics. Choose a method and follow its steps."
       />
       <div className="grid gap-6">
         <MethodPicker value={method} onChange={choose} />
-        {method === "database" && <DatabaseIngestion />}
+        {method === "database" && <JobsIngestion key="query" mode="query" />}
         {method === "folder" && <FolderIngestion />}
+        {method === "cdc" && <JobsIngestion key="cdc" mode="cdc" />}
+        {method === "kafka" && <JobsIngestion key="stream" mode="stream" />}
         {!method && (
           <p className="text-muted-foreground text-center text-sm">
-            Choose how the data arrives. You can switch at any time; both methods can be used side by side.
+            Choose how the data arrives. You can switch at any time; the methods can be used side by side.
           </p>
         )}
       </div>
@@ -111,20 +117,82 @@ export function IngestionPage() {
   )
 }
 
-/** Copy tables of relational databases into bronze, by hand or on a cron schedule: connect, choose, run. */
-function DatabaseIngestion() {
+/** What each job method's steps say. */
+const MODE_TEXT: Record<
+  JobMethod,
+  { connect: string; connectText: string; choose: string; chooseText: string; runText: string; newJob: string }
+> = {
+  query: {
+    connect: "Connect to the database",
+    connectText:
+      "Add a connection to Oracle, SQL Server, MySQL or PostgreSQL and test it. Its password is kept as a secret.",
+    choose: "Choose the tables",
+    chooseText:
+      "An ingestion job copies tables of one connection: choose the tables, their columns and the column that tells which rows are new.",
+    runText:
+      "Run a job now, give it a schedule (its pencil), ingest only the rows between two dates, or reset it to copy again from its start date.",
+    newJob: "New ingestion job",
+  },
+  cdc: {
+    connect: "Connect to the database",
+    connectText:
+      "Add a connection to MySQL or PostgreSQL. Change data capture reads the database's change log, the way a replica does.",
+    choose: "Choose the tables",
+    chooseText:
+      "A CDC job captures tables of one connection. Its first run copies each table (a snapshot); each run after it applies the inserts, updates and deletes logged since, by the table's key.",
+    runText:
+      "Run a job now or give it a schedule: run it more often than the database removes its log. Reset takes a new snapshot of every table.",
+    newJob: "New CDC job",
+  },
+  stream: {
+    connect: "Connect to Kafka",
+    connectText: "Add a connection to a Kafka cluster (one bootstrap server) and test it.",
+    choose: "Choose the topics",
+    chooseText:
+      "A Kafka job reads topics of one connection, each into its bronze table: JSON messages become columns, other messages are kept as text.",
+    runText:
+      "Each run reads the messages not read yet and stops. Run it now or give it a schedule; Reset reads the topics again from the start.",
+    newJob: "New Kafka job",
+  },
+}
+
+/** Whether a connection's type serves a job method: Kafka for streams, a database with a readable log for CDC. */
+function fitsMode(kind: DbKind | undefined, mode: JobMethod) {
+  if (!kind) return false
+  if (mode === "stream") return kind.family === "stream"
+  return kind.family === "database" && (mode === "query" || kind.cdc)
+}
+
+/**
+ * Ingestion jobs of one method (by watermark, Database CDC or Kafka), by hand or on a cron schedule:
+ * connect, (for CDC) prepare the database, choose, run.
+ */
+function JobsIngestion({ mode }: { mode: JobMethod }) {
+  const text = MODE_TEXT[mode]
   const [editingConnection, setEditingConnection] = useState<string | null>(null)
   const [editingJob, setEditingJob] = useState<string | null>(null)
   const jobs = useIngestionJobs()
-  const connections = useDbConnections()
-  const kindOf = (name: string | null) => connections.data?.find((c) => c.name === name)?.kind ?? ""
-  const pager = usePagination(jobs.data?.jobs, 10)
+  const allConnections = useDbConnections()
+  const kinds = useDbKinds()
+  const usable = (allConnections.data ?? []).filter((c) =>
+    fitsMode(
+      kinds.data?.find((k) => k.kind === c.kind),
+      mode,
+    ),
+  )
+  const connections = { ...allConnections, data: allConnections.data && kinds.data ? usable : undefined }
+  const kindOf = (name: string | null) => allConnections.data?.find((c) => c.name === name)?.kind ?? ""
+  const modeJobs = useMemo(
+    () => (jobs.data?.jobs ?? []).filter((j) => (j.method ?? "query") === mode),
+    [jobs.data, mode],
+  )
+  const pager = usePagination(jobs.data ? modeJobs : undefined, 10)
   // every job's runs that are going, to skip them in Run all
   const runs = useRuns({ rootOnly: true, limit: 200 })
   const active = useMemo(() => activeRunsByPipeline(runs.data), [runs.data])
   // jobs ticked to run together (on any page)
   const [selected, setSelected] = useState<Set<string>>(new Set())
-  const allJobs = jobs.data?.jobs ?? []
+  const allJobs = modeJobs
   const selectable = allJobs.filter((j) => !j.errors.length)
   const chosen = allJobs.filter((j) => selected.has(j.id))
   const allChosen = selectable.length > 0 && selectable.every((j) => selected.has(j.id))
@@ -138,52 +206,66 @@ function DatabaseIngestion() {
       return next
     })
 
-  const jobCount = jobs.data?.jobs.length ?? 0
+  const jobCount = modeJobs.length
+  const step = mode === "cdc" ? 1 : 0 // CDC has a "Prepare the database" step
   return (
     <div className="grid">
-      <Step
-        n={1}
-        title="Connect to the database"
-        description="Add a connection to Oracle, SQL Server, MySQL or PostgreSQL and test it. Its password is kept as a secret."
-        done={!!connections.data?.length}
-      >
-        <ConnectionsCard editing={editingConnection} setEditing={setEditingConnection} />
+      <Step n={1} title={text.connect} description={text.connectText} done={!!connections.data?.length}>
+        <ConnectionsCard mode={mode} editing={editingConnection} setEditing={setEditingConnection} />
       </Step>
 
-      <Step
-        n={2}
-        title="Choose the tables"
-        description="An ingestion job copies tables of one connection: choose the tables, their columns and the column that tells which rows are new."
-        done={jobCount > 0}
-      >
+      {mode === "cdc" && (
+        <Step
+          n={2}
+          title="Prepare the database"
+          description="The database must log whole rows and let the connection's user read the log. Check each connection; a database administrator runs the fixes shown."
+          done={false}
+        >
+          {!connections.data?.length ? (
+            <p className="text-muted-foreground text-sm">Add a MySQL or PostgreSQL connection first (step 1).</p>
+          ) : (
+            <div className="grid gap-2">
+              {connections.data.map((c) => (
+                <CdcReadiness key={c.name} connection={c} />
+              ))}
+            </div>
+          )}
+        </Step>
+      )}
+
+      <Step n={2 + step} title={text.choose} description={text.chooseText} done={jobCount > 0}>
         <div className="flex flex-wrap items-center gap-3">
           <Button onClick={() => setEditingJob(NEW)} disabled={!connections.data?.length || editingJob !== null}>
-            <Plus /> New ingestion job
+            <Plus /> {text.newJob}
           </Button>
           <span className="text-muted-foreground text-sm">
             {!connections.data?.length
-              ? "Add a connection first (step 1)."
+              ? `Add a ${mode === "stream" ? "Kafka" : mode === "cdc" ? "MySQL or PostgreSQL" : ""} connection first (step 1).`
               : jobCount
                 ? `${jobCount} job${jobCount === 1 ? "" : "s"} so far; edit one with its pencil below.`
                 : "No jobs yet."}
           </span>
         </div>
-        {editingJob !== null && (
-          <JobEditor
-            key={editingJob}
-            job={editingJob === NEW ? null : (jobs.data?.jobs.find((j) => j.id === editingJob) ?? null)}
-            connections={connections.data ?? []}
-            onDone={() => setEditingJob(null)}
-          />
-        )}
+        {editingJob !== null &&
+          (mode === "stream" ? (
+            <KafkaJobEditor
+              key={editingJob}
+              job={editingJob === NEW ? null : (modeJobs.find((j) => j.id === editingJob) ?? null)}
+              connections={connections.data ?? []}
+              onDone={() => setEditingJob(null)}
+            />
+          ) : (
+            <JobEditor
+              key={editingJob}
+              mode={mode}
+              job={editingJob === NEW ? null : (modeJobs.find((j) => j.id === editingJob) ?? null)}
+              connections={connections.data ?? []}
+              onDone={() => setEditingJob(null)}
+            />
+          ))}
       </Step>
 
-      <Step
-        n={3}
-        title="Run or schedule the jobs"
-        description="Run a job now, give it a schedule (its pencil), ingest only the rows between two dates, or reset it to copy again from its start date."
-        last
-      >
+      <Step n={3 + step} title="Run or schedule the jobs" description={text.runText} last>
         <Card className="gap-0 overflow-hidden py-0">
           <CardHeader className="flex flex-row items-center gap-3 border-b px-4 py-3">
             <CardTitle className="flex-1 text-base">Ingestion jobs</CardTitle>
@@ -196,7 +278,7 @@ function DatabaseIngestion() {
                 <RunJobsButton jobs={chosen} active={active} label="Run selected" />
               </>
             )}
-            {allJobs.length > 0 && (
+            {allJobs.length > 0 && mode === "query" && (
               <Button
                 size="sm"
                 variant="outline"
@@ -240,12 +322,10 @@ function DatabaseIngestion() {
           )}
           {jobs.isLoading ? (
             <Skeleton className="m-4 h-20" />
-          ) : !jobs.data?.jobs.length ? (
+          ) : !modeJobs.length ? (
             <p className="text-muted-foreground p-4 text-sm">
-              No ingestion jobs yet.{" "}
-              {connections.data?.length
-                ? "Click New ingestion job to choose tables to copy."
-                : "Add a database connection first."}
+              No jobs of this method yet.{" "}
+              {connections.data?.length ? `Click ${text.newJob} to start one.` : "Add a connection first."}
             </p>
           ) : (
             <Table>
@@ -266,7 +346,7 @@ function DatabaseIngestion() {
                   </TableHead>
                   <TableHead>Job</TableHead>
                   <TableHead>Connection</TableHead>
-                  <TableHead>Tables</TableHead>
+                  <TableHead>{mode === "stream" ? "Topics" : "Tables"}</TableHead>
                   <TableHead>Trigger</TableHead>
                   <TableHead>Last run</TableHead>
                   <TableHead className="w-0" />
@@ -280,6 +360,7 @@ function DatabaseIngestion() {
                     onDates={() => setRangeFor([j.id])}
                     key={j.id}
                     job={j}
+                    mode={mode}
                     kind={kindOf(j.connection)}
                     onEdit={() => setEditingJob(j.id)}
                     editing={editingJob === j.id}
@@ -288,7 +369,7 @@ function DatabaseIngestion() {
               </TableBody>
             </Table>
           )}
-          {!!jobs.data?.jobs.length && (
+          {!!modeJobs.length && (
             <div className="px-2 pb-2">
               <Pager pagination={pager} label="jobs" />
             </div>
@@ -467,6 +548,7 @@ function RunJobsButton({
 
 function JobRow({
   job,
+  mode,
   kind,
   onEdit,
   editing,
@@ -475,6 +557,7 @@ function JobRow({
   onDates,
 }: {
   job: IngestionJob
+  mode: JobMethod
   kind: string
   selected: boolean
   onToggle: () => void
@@ -498,9 +581,14 @@ function JobRow({
   const askReset = () => {
     const from = job.start_date ? `its start date ${job.start_date}` : "the system start date (or the beginning)"
     const ok = window.confirm(
-      `Reset ${job.name}? It forgets what it has copied and runs now from ${from}.\n\n` +
-        "Rows already in bronze are replaced, not duplicated (merged by key, or that date range replaced). " +
-        "Tables with a numeric watermark (an id) are skipped.",
+      mode === "cdc"
+        ? `Reset ${job.name}? It takes a new snapshot of every table now (a full copy, replacing its bronze table), ` +
+            "then reads the change log from there."
+        : mode === "stream"
+          ? `Reset ${job.name}? It reads its topics again from ${from} now, replacing their bronze tables.`
+          : `Reset ${job.name}? It forgets what it has copied and runs now from ${from}.\n\n` +
+            "Rows already in bronze are replaced, not duplicated (merged by key, or that date range replaced). " +
+            "Tables with a numeric watermark (an id) are skipped.",
     )
     if (ok) reset.mutate(job.id, { onSuccess: (run) => canOpenRuns && navigate(`/runs/${run.id}`) })
   }
@@ -556,10 +644,31 @@ function JobRow({
           ))}
           {job.tables.length > 3 && <li className="text-muted-foreground">and {job.tables.length - 3} more</li>}
         </ul>
-        <div className="text-muted-foreground text-xs">from {job.start_date ?? "the system start date"}</div>
+        <div className="text-muted-foreground text-xs">
+          {mode === "cdc" ? "inserts, updates and deletes by key" : `from ${job.start_date ?? "the system start date"}`}
+        </div>
       </TableCell>
       <TableCell className="text-sm">
-        {!s ? (
+        {job.continuous ? (
+          <div className="grid gap-0.5">
+            <span className="flex items-center gap-1.5 font-medium">
+              <span
+                className={cn(
+                  "size-2 rounded-full",
+                  active?.length ? "bg-status-succeeded animate-pulse" : "bg-muted-foreground/40",
+                )}
+              />
+              Continuous
+            </span>
+            <span className="text-muted-foreground text-xs">
+              {active?.length
+                ? "running: changes within seconds"
+                : last
+                  ? "stopped: Start to resume"
+                  : "not started yet"}
+            </span>
+          </div>
+        ) : !s ? (
           <span className="text-muted-foreground">Manual only</span>
         ) : (
           <>
@@ -598,26 +707,34 @@ function JobRow({
               onClick={() => start.mutate(job.id, { onSuccess: (run) => canOpenRuns && navigate(`/runs/${run.id}`) })}
               disabled={start.isPending || job.errors.length > 0}
             >
-              {start.isPending ? <Loader2 className="animate-spin" /> : <Play />} Run now
+              {start.isPending ? <Loader2 className="animate-spin" /> : <Play />} {job.continuous ? "Start" : "Run now"}
             </Button>
           )}
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={onDates}
-            disabled={job.errors.length > 0}
-            aria-label={`Ingest ${job.name} between two dates`}
-            title="Ingest between two dates"
-          >
-            <CalendarRange />
-          </Button>
+          {mode === "query" && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={onDates}
+              disabled={job.errors.length > 0}
+              aria-label={`Ingest ${job.name} between two dates`}
+              title="Ingest between two dates"
+            >
+              <CalendarRange />
+            </Button>
+          )}
           <Button
             size="sm"
             variant="outline"
             onClick={askReset}
             disabled={reset.isPending || !!active?.length || job.errors.length > 0}
             aria-label={`Reset ${job.name}`}
-            title="Reset: forget its progress and run again from the start date"
+            title={
+              mode === "cdc"
+                ? "Reset: take a new snapshot of every table"
+                : mode === "stream"
+                  ? "Reset: read the topics again from the start"
+                  : "Reset: forget its progress and run again from the start date"
+            }
           >
             {reset.isPending ? <Loader2 className="animate-spin" /> : <RotateCcw />}
           </Button>
@@ -653,13 +770,16 @@ const slug = (s: string) =>
 
 function JobEditor({
   job,
+  mode,
   connections,
   onDone,
 }: {
   job: IngestionJob | null
+  mode: "query" | "cdc"
   connections: DbConnection[]
   onDone: () => void
 }) {
+  const cdc = mode === "cdc"
   const [id, setId] = useState(job?.id ?? "")
   const [name, setName] = useState(job?.name ?? "")
   const [connection, setConnection] = useState(job?.connection ?? connections[0]?.name ?? "")
@@ -671,6 +791,7 @@ function JobEditor({
   const [open, setOpen] = useState<string | null>(null)
   const [filter, setFilter] = useState("")
   const trigger = useTrigger(job?.schedule)
+  const [continuous, setContinuous] = useState(job?.continuous ?? false)
   const tables = useSourceTables(connection || null)
   const save = useSaveIngestionJob()
   // bronze tables other jobs already write (target → job), to warn before two jobs share one
@@ -705,8 +826,8 @@ function JobEditor({
   // a new job is named after its connection until the user types an id
   const [idTouched, setIdTouched] = useState(!!job)
   useEffect(() => {
-    if (!idTouched && connection) setId(`ingest_${slug(connection)}`)
-  }, [connection, idTouched])
+    if (!idTouched && connection) setId(`${cdc ? "cdc" : "ingest"}_${slug(connection)}`)
+  }, [connection, idTouched, cdc])
 
   const shown = useMemo(
     () =>
@@ -734,7 +855,7 @@ function JobEditor({
       const next = new Map(prev)
       const source = `${t.schema}.${t.name}`
       if (next.has(source)) next.delete(source)
-      else next.set(source, newTable(t))
+      else next.set(source, newTable(t, cdc))
       return next
     })
   // the tables shown (the filter applies): all ticked (keeping the settings of ones already ticked), or none
@@ -747,7 +868,7 @@ function JobEditor({
       for (const t of shown) {
         const source = `${t.schema}.${t.name}`
         if (allShown) next.delete(source)
-        else if (!next.has(source)) next.set(source, newTable(t))
+        else if (!next.has(source)) next.set(source, newTable(t, cdc))
       }
       return next
     })
@@ -758,6 +879,8 @@ function JobEditor({
   const pipelines = usePipelines()
   const existingJob = !job ? allJobs.data?.jobs.find((j) => j.id === id) : undefined
   const takenByPipeline = !job && !existingJob && !!pipelines.data?.some((p) => p.id === id)
+  // CDC applies updates and deletes by key: every table needs key columns
+  const keyless = cdc ? [...picked.values()].filter((t) => !t.keys?.length) : []
 
   const submit = (update = false) =>
     save.mutate(
@@ -765,10 +888,12 @@ function JobEditor({
         id,
         createOnly: !job && !update,
         body: {
+          method: mode,
           name: name.trim() || null,
           connection,
-          start_date: startDate || null,
-          schedule: trigger.schedule,
+          start_date: cdc ? null : startDate || null,
+          schedule: cdc && continuous ? null : trigger.schedule,
+          continuous: cdc && continuous,
           tables: [...picked.values()],
         },
       },
@@ -778,7 +903,9 @@ function JobEditor({
   return (
     <Card className="gap-0 py-0">
       <CardHeader className="flex flex-row items-center gap-3 border-b px-4 py-3">
-        <CardTitle className="flex-1 text-base">{job ? `Edit ${job.name}` : "New ingestion job"}</CardTitle>
+        <CardTitle className="flex-1 text-base">
+          {job ? `Edit ${job.name}` : cdc ? "New CDC job" : "New ingestion job"}
+        </CardTitle>
         <Button variant="ghost" size="sm" onClick={onDone}>
           <X /> Close
         </Button>
@@ -798,7 +925,7 @@ function JobEditor({
             />
           </Field>
           <Field label="Name (optional)">
-            <Input className="w-56" value={name} onChange={(e) => setName(e.target.value)} placeholder={id} />
+            <Input className="w-56" value={name} onChange={(e) => setName(e.target.value)} suggestion={id} />
           </Field>
           <Field label="Database connection">
             <select
@@ -816,18 +943,20 @@ function JobEditor({
               ))}
             </select>
           </Field>
-          <Field label="Start date (first run copies rows from here on)">
-            <div className="flex items-center gap-1">
-              <Input type="date" className="w-44" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
-              {startDate && (
-                <Button variant="ghost" size="sm" onClick={() => setStartDate("")} aria-label="Clear the start date">
-                  <X />
-                </Button>
-              )}
-            </div>
-          </Field>
+          {!cdc && (
+            <Field label="Start date (first run copies rows from here on)">
+              <div className="flex items-center gap-1">
+                <Input type="date" className="w-44" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
+                {startDate && (
+                  <Button variant="ghost" size="sm" onClick={() => setStartDate("")} aria-label="Clear the start date">
+                    <X />
+                  </Button>
+                )}
+              </div>
+            </Field>
+          )}
         </div>
-        {!startDate && (
+        {!startDate && !cdc && (
           <p className="text-muted-foreground -mt-3 text-xs">
             No start date: the first run starts from the system start date (PROOFLIX_START_DATE), or copies every row
             when that isn't set either.
@@ -921,14 +1050,25 @@ function JobEditor({
                           </span>
                           <Pencil className="ml-1 inline size-3 opacity-0 group-hover:opacity-100" /> ·{" "}
                           {chosen.columns.length ? `${chosen.columns.length} columns` : "all columns"} ·{" "}
-                          {chosen.watermark ? `new rows by ${chosen.watermark}` : "full copy"}
-                          {chosen.watermark &&
-                            (chosen.keys?.length ? ` · overwrite by ${chosen.keys.join(", ")}` : " · append")}
+                          {cdc ? (
+                            chosen.keys?.length ? (
+                              `changes by ${chosen.keys.join(", ")}`
+                            ) : (
+                              <span className="text-destructive">no key columns</span>
+                            )
+                          ) : (
+                            <>
+                              {chosen.watermark ? `new rows by ${chosen.watermark}` : "full copy"}
+                              {chosen.watermark &&
+                                (chosen.keys?.length ? ` · overwrite by ${chosen.keys.join(", ")}` : " · append")}
+                            </>
+                          )}
                         </button>
                       )}
                     </div>
                     {expanded && (
                       <TableSettings
+                        cdc={cdc}
                         table={t}
                         chosen={chosen}
                         onPick={() => !chosen && toggleTable(t)}
@@ -967,7 +1107,10 @@ function JobEditor({
 
         <div className="grid gap-3">
           <span className="font-medium">Trigger</span>
-          <TriggerFields trigger={trigger} manualText="The job runs only when you click Run now." />
+          {cdc && <RunModeChoice continuous={continuous} onChange={setContinuous} />}
+          {!(cdc && continuous) && (
+            <TriggerFields trigger={trigger} manualText="The job runs only when you click Run now." />
+          )}
         </div>
 
         {clashing.length > 0 && (
@@ -1008,19 +1151,39 @@ function JobEditor({
             error={new Error(`A pipeline with id '${id}' already exists and isn't an ingestion job.`)}
           />
         )}
+        {keyless.length > 0 && (
+          <p className="text-destructive text-sm">
+            Choose the key columns of {keyless.map((t) => t.source).join(", ")} (open the table): change data capture
+            applies updates and deletes by key.
+          </p>
+        )}
         {save.error && <ErrorAlert title="Not saved" error={save.error} />}
         <div className="flex items-center gap-2">
           {existingJob ? (
             <Button
               onClick={() => submit(true)}
-              disabled={save.isPending || !connection || picked.size === 0 || trigger.blocked}
+              disabled={
+                save.isPending ||
+                !connection ||
+                picked.size === 0 ||
+                (trigger.blocked && !continuous) ||
+                keyless.length > 0
+              }
             >
               {save.isPending && <Loader2 className="animate-spin" />} Update existing job
             </Button>
           ) : (
             <Button
               onClick={() => submit()}
-              disabled={save.isPending || !id || !connection || picked.size === 0 || trigger.blocked || takenByPipeline}
+              disabled={
+                save.isPending ||
+                !id ||
+                !connection ||
+                picked.size === 0 ||
+                (trigger.blocked && !continuous) ||
+                takenByPipeline ||
+                keyless.length > 0
+              }
             >
               {save.isPending && <Loader2 className="animate-spin" />} {job ? "Save job" : "Create job"}
             </Button>
@@ -1035,12 +1198,12 @@ function JobEditor({
 }
 
 /** A table as it is first ticked: same name in bronze, new rows by its timestamp column, keyed by its primary key. */
-function newTable(t: SourceTable): JobTable {
+function newTable(t: SourceTable, cdc = false): JobTable {
   return {
     source: `${t.schema}.${t.name}`,
     target: slug(t.name), // the same name as in the database; editable in its settings
     columns: [],
-    watermark: suggestWatermark(t),
+    watermark: cdc ? null : suggestWatermark(t),
     keys: t.primary_key,
   }
 }
@@ -1057,6 +1220,7 @@ function suggestWatermark(t: SourceTable): string | null {
 }
 
 function TableSettings({
+  cdc,
   table,
   chosen,
   onPick,
@@ -1064,6 +1228,7 @@ function TableSettings({
   takenBy,
   exists,
 }: {
+  cdc?: boolean
   table: SourceTable
   chosen: JobTable | undefined
   onPick: () => void
@@ -1128,28 +1293,32 @@ function TableSettings({
             </p>
           )}
         </Field>
-        <Field label="Which rows each run copies">
-          <select
-            className={cn(selectClass, "h-8 w-80")}
-            value={chosen.watermark ?? ""}
-            onChange={(e) => onChange({ watermark: e.target.value || null })}
-          >
-            <option value="">The whole table, replacing the copy (no watermark)</option>
-            {table.columns
-              .filter((c) => c.watermark && selected.has(c.name))
-              .map((c) => (
-                <option key={c.name} value={c.name}>
-                  New rows by {c.name} ({c.type})
-                </option>
-              ))}
-          </select>
-        </Field>
+        {!cdc && (
+          <Field label="Which rows each run copies">
+            <select
+              className={cn(selectClass, "h-8 w-80")}
+              value={chosen.watermark ?? ""}
+              onChange={(e) => onChange({ watermark: e.target.value || null })}
+            >
+              <option value="">The whole table, replacing the copy (no watermark)</option>
+              {table.columns
+                .filter((c) => c.watermark && selected.has(c.name))
+                .map((c) => (
+                  <option key={c.name} value={c.name}>
+                    New rows by {c.name} ({c.type})
+                  </option>
+                ))}
+            </select>
+          </Field>
+        )}
       </div>
-      {chosen.watermark && (
+      {(chosen.watermark || cdc) && (
         <div>
           <div className="mb-1 flex flex-wrap items-center gap-3 text-xs">
             <span className="text-muted-foreground">
-              Key columns: a row whose key is already in bronze is overwritten (none: new rows are appended)
+              {cdc
+                ? "Key columns (required): each change is applied to the bronze row with the same key"
+                : "Key columns: a row whose key is already in bronze is overwritten (none: new rows are appended)"}
             </span>
             {table.primary_key.length > 0 && (
               <button className="underline" onClick={() => onChange({ keys: table.primary_key })}>
@@ -1224,14 +1393,23 @@ function TableSettings({
 
 // ------------------------------------------------------------ connections
 function ConnectionsCard({
+  mode,
   editing,
   setEditing,
 }: {
+  mode: JobMethod
   editing: string | null
   setEditing: (name: string | null) => void
 }) {
-  const connections = useDbConnections()
-  const kinds = useDbKinds()
+  const all = useDbConnections()
+  const allKinds = useDbKinds()
+  // only the types this method reads: Kafka for streams, MySQL and PostgreSQL for CDC
+  const kinds = { ...allKinds, data: allKinds.data?.filter((k) => fitsMode(k, mode)) }
+  const connections = {
+    ...all,
+    data: kinds.data && all.data?.filter((c) => kinds.data!.some((k) => k.kind === c.kind)),
+  }
+  const stream = mode === "stream"
   const remove = useDeleteDbConnection()
   const [tests, setTests] = useState<Record<string, { ok: boolean; text: string } | "pending">>({})
   const kindLabel = (k: string) => kinds.data?.find((x) => x.kind === k)?.label ?? k
@@ -1242,7 +1420,9 @@ function ConnectionsCard({
       const r = await api.testDbConnection(name)
       setTests((t) => ({
         ...t,
-        [name]: r.ok ? { ok: true, text: `connected · ${r.tables} tables` } : { ok: false, text: r.error ?? "failed" },
+        [name]: r.ok
+          ? { ok: true, text: `connected · ${r.tables} ${stream ? "topics" : "tables"}` }
+          : { ok: false, text: r.error ?? "failed" },
       }))
     } catch (e) {
       setTests((t) => ({ ...t, [name]: { ok: false, text: (e as Error).message } }))
@@ -1252,8 +1432,8 @@ function ConnectionsCard({
   return (
     <Card className="gap-0 overflow-hidden py-0">
       <CardHeader className="flex flex-row items-center gap-3 border-b px-4 py-3">
-        <Database className="text-primary size-4" />
-        <CardTitle className="flex-1 text-base">Database connections</CardTitle>
+        {stream ? <RadioTower className="text-primary size-4" /> : <Database className="text-primary size-4" />}
+        <CardTitle className="flex-1 text-base">{stream ? "Kafka connections" : "Database connections"}</CardTitle>
         <Button variant="outline" size="sm" onClick={() => setEditing(NEW)} disabled={editing !== null}>
           <Plus /> Add connection
         </Button>
@@ -1279,8 +1459,11 @@ function ConnectionsCard({
       ) : !connections.data?.length ? (
         editing === null && (
           <p className="text-muted-foreground p-4 text-sm">
-            No connections yet. Add one for each database to ingest from. The password stays on the Prooflix server (not
-            in the workspace or git); a read-only database user is enough.
+            {stream
+              ? "No Kafka connections yet. Add one for each cluster to read from. A password stays on the Prooflix server (not in the workspace or git)."
+              : mode === "cdc"
+                ? "No MySQL or PostgreSQL connections yet. The password stays on the Prooflix server; the user needs the right to read the change log (step 2 checks it)."
+                : "No connections yet. Add one for each database to ingest from. The password stays on the Prooflix server (not in the workspace or git); a read-only database user is enough."}
           </p>
         )
       ) : (
@@ -1289,7 +1472,7 @@ function ConnectionsCard({
             <TableRow>
               <TableHead>Name</TableHead>
               <TableHead>Type</TableHead>
-              <TableHead>JDBC URL</TableHead>
+              <TableHead>{stream ? "Bootstrap server" : "JDBC URL"}</TableHead>
               <TableHead>User</TableHead>
               <TableHead>Status</TableHead>
               <TableHead className="w-0" />
@@ -1308,7 +1491,7 @@ function ConnectionsCard({
                     </span>
                   </TableCell>
                   <TableCell className="max-w-96 font-mono text-xs break-all whitespace-normal">{c.jdbc_url}</TableCell>
-                  <TableCell className="font-mono text-sm">{c.user}</TableCell>
+                  <TableCell className="font-mono text-sm">{c.user || "—"}</TableCell>
                   <TableCell className="max-w-80 text-xs whitespace-normal">
                     {t === "pending" ? (
                       <Loader2 className="size-4 animate-spin" />
@@ -1538,4 +1721,352 @@ function Field({ label, help, children }: { label: string; help?: string | null;
 function useCanOpenRuns(): boolean {
   const auth = useAuthStatus().data
   return !auth?.enabled || !!auth.user?.visible_tabs.includes("pipelines")
+}
+
+// ------------------------------------------------------------ Database CDC
+/** Whether a connection's database can be captured: each requirement, and the statement that fixes it. */
+function CdcReadiness({ connection }: { connection: DbConnection }) {
+  const check = useCdcCheck(connection.name)
+  return (
+    <div className="rounded-md border">
+      <div className="flex items-center gap-2 border-b px-3 py-2 text-sm">
+        <DbIcon kind={connection.kind} className="size-4" />
+        <span className="font-mono font-medium">{connection.name}</span>
+        {check.data &&
+          (check.data.ready ? (
+            <Badge variant="outline" className="text-status-succeeded">
+              <CheckCircle2 /> ready
+            </Badge>
+          ) : (
+            <Badge variant="outline" className="text-destructive">
+              <XCircle /> not ready
+            </Badge>
+          ))}
+        <Button
+          size="sm"
+          variant="ghost"
+          className="ml-auto"
+          onClick={() => check.refetch()}
+          disabled={check.isFetching}
+          title="Check again"
+        >
+          <RefreshCw className={check.isFetching ? "animate-spin" : undefined} /> Check
+        </Button>
+      </div>
+      {check.error ? (
+        <div className="p-3">
+          <ErrorAlert title={`Can't check ${connection.name}`} error={check.error} />
+        </div>
+      ) : check.isLoading ? (
+        <Skeleton className="m-3 h-12" />
+      ) : (
+        <ul className="grid gap-1.5 p-3 text-sm">
+          {check.data?.checks.map((c) => (
+            <li key={c.key} className="grid grid-cols-[1rem_minmax(0,1fr)] items-start gap-x-2">
+              {c.ok ? (
+                <CheckCircle2 className="text-status-succeeded mt-0.5 size-4" />
+              ) : (
+                <XCircle className="text-destructive mt-0.5 size-4" />
+              )}
+              <span>
+                {c.label} <span className="text-muted-foreground text-xs">· {c.detail}</span>
+              </span>
+              {c.fix && (
+                <code className="bg-muted col-start-2 mt-1 block rounded px-2 py-1 font-mono text-xs break-all">
+                  {c.fix}
+                </code>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+// ------------------------------------------------------------ Kafka
+/** A Kafka job: its connection, the topics it reads (each into a bronze table), how values are read, its trigger. */
+function KafkaJobEditor({
+  job,
+  connections,
+  onDone,
+}: {
+  job: IngestionJob | null
+  connections: DbConnection[]
+  onDone: () => void
+}) {
+  const [id, setId] = useState(job?.id ?? "")
+  const [idTouched, setIdTouched] = useState(!!job)
+  const [name, setName] = useState(job?.name ?? "")
+  const [connection, setConnection] = useState(job?.connection ?? connections[0]?.name ?? "")
+  const [startDate, setStartDate] = useState(job?.start_date ?? "")
+  const [picked, setPicked] = useState<Map<string, JobTable>>(
+    () => new Map((job?.tables ?? []).map((t) => [t.source, t])),
+  )
+  const trigger = useTrigger(job?.schedule)
+  const [continuous, setContinuous] = useState(job?.continuous ?? false)
+  const topics = useKafkaTopics(connection || null)
+  const save = useSaveIngestionJob()
+  const allJobs = useIngestionJobs()
+  const pipelines = usePipelines()
+  useEffect(() => {
+    if (!idTouched && connection) setId(`kafka_${slug(connection)}`)
+  }, [connection, idTouched])
+  const takenBy = useMemo(() => {
+    const m = new Map<string, string>()
+    for (const j of allJobs.data?.jobs ?? []) if (j.id !== job?.id) for (const t of j.tables) m.set(t.target, j.id)
+    return m
+  }, [allJobs.data, job?.id])
+  const existingJob = !job ? allJobs.data?.jobs.find((j) => j.id === id) : undefined
+  const takenById = !job && !!(existingJob ? existingJob.method !== "stream" : pipelines.data?.some((p) => p.id === id))
+  const clashes = [...picked.values()].filter((t) => takenBy.has(t.target))
+  const toggle = (topic: string) =>
+    setPicked((prev) => {
+      const next = new Map(prev)
+      if (next.has(topic)) next.delete(topic)
+      else next.set(topic, { source: topic, target: slug(topic), columns: [], watermark: null, format: "json" })
+      return next
+    })
+  const update = (topic: string, change: Partial<JobTable>) =>
+    setPicked((prev) => new Map(prev).set(topic, { ...prev.get(topic)!, ...change }))
+  const submit = () =>
+    save.mutate(
+      {
+        id,
+        createOnly: !job && !existingJob,
+        body: {
+          method: "stream",
+          name: name.trim() || null,
+          connection,
+          start_date: startDate || null,
+          schedule: continuous ? null : trigger.schedule,
+          continuous,
+          tables: [...picked.values()],
+        },
+      },
+      { onSuccess: onDone },
+    )
+
+  return (
+    <Card className="gap-0 py-0">
+      <CardHeader className="flex flex-row items-center gap-3 border-b px-4 py-3">
+        <CardTitle className="flex-1 text-base">{job ? `Edit ${job.name}` : "New Kafka job"}</CardTitle>
+        <Button variant="ghost" size="sm" onClick={onDone}>
+          <X /> Close
+        </Button>
+      </CardHeader>
+      <CardContent className="grid gap-5 px-4 py-4 text-sm">
+        <div className="flex flex-wrap items-end gap-4">
+          <Field label="Job id (the pipeline it is saved as)">
+            <Input
+              className="w-56 font-mono"
+              value={id}
+              disabled={!!job}
+              onChange={(e) => {
+                setIdTouched(true)
+                setId(e.target.value.toLowerCase())
+              }}
+              placeholder="kafka_events"
+            />
+          </Field>
+          <Field label="Name (optional)">
+            <Input className="w-56" value={name} onChange={(e) => setName(e.target.value)} suggestion={id} />
+          </Field>
+          <Field label="Kafka connection">
+            <select
+              className={cn(selectClass, "w-56")}
+              value={connection}
+              onChange={(e) => {
+                setConnection(e.target.value)
+                setPicked(new Map())
+              }}
+            >
+              {connections.map((c) => (
+                <option key={c.name} value={c.name}>
+                  {c.name} ({c.jdbc_url})
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Start date (first run reads messages from here on)">
+            <div className="flex items-center gap-1">
+              <Input type="date" className="w-44" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
+              {startDate && (
+                <Button variant="ghost" size="sm" onClick={() => setStartDate("")} aria-label="Clear the start date">
+                  <X />
+                </Button>
+              )}
+            </div>
+          </Field>
+        </div>
+        {!startDate && (
+          <p className="text-muted-foreground -mt-3 text-xs">
+            No start date: the first run starts from the system start date (PROOFLIX_START_DATE), or from the earliest
+            message Kafka keeps.
+          </p>
+        )}
+
+        <div className="grid gap-2">
+          <div className="flex items-center gap-3">
+            <span className="font-medium">Topics</span>
+            <span className="text-muted-foreground">{picked.size} selected</span>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="ml-auto"
+              onClick={() => topics.refetch()}
+              disabled={topics.isFetching || !connection}
+            >
+              <RefreshCw className={topics.isFetching ? "animate-spin" : undefined} /> Refresh
+            </Button>
+          </div>
+          {topics.error && <ErrorAlert title={`Can't list the topics of ${connection}`} error={topics.error} />}
+          {topics.isLoading ? (
+            <Skeleton className="h-24" />
+          ) : (
+            <div className="max-h-[28rem] overflow-y-auto rounded-md border">
+              {topics.data?.length === 0 && <p className="text-muted-foreground p-3">The cluster has no topics.</p>}
+              {topics.data?.map((t) => {
+                const chosen = picked.get(t.name)
+                return (
+                  <div
+                    key={t.name}
+                    className={cn(
+                      "flex flex-wrap items-center gap-3 border-b px-3 py-1.5 last:border-b-0",
+                      chosen && "bg-accent/30",
+                    )}
+                  >
+                    <label className="flex min-w-48 items-center gap-2">
+                      <input
+                        type="checkbox"
+                        className="accent-primary size-4"
+                        aria-label={`Read ${t.name}`}
+                        checked={!!chosen}
+                        onChange={() => toggle(t.name)}
+                      />
+                      <span className="font-mono">{t.name}</span>
+                    </label>
+                    <span className="text-muted-foreground text-xs">
+                      {t.partitions} partition{t.partitions === 1 ? "" : "s"} · {t.messages.toLocaleString()} messages
+                    </span>
+                    {chosen && (
+                      <div className="ml-auto flex flex-wrap items-center gap-2">
+                        <span className="text-muted-foreground font-mono text-xs">→ bronze.</span>
+                        <Input
+                          aria-label={`Bronze table of ${t.name}`}
+                          className="h-8 w-48 font-mono"
+                          value={chosen.target}
+                          aria-invalid={takenBy.has(chosen.target) || undefined}
+                          onChange={(e) => update(t.name, { target: e.target.value.toLowerCase() })}
+                        />
+                        <select
+                          aria-label={`How ${t.name}'s messages are read`}
+                          className={cn(selectClass, "h-8")}
+                          value={chosen.format ?? "json"}
+                          onChange={(e) => update(t.name, { format: e.target.value as "json" | "text" })}
+                        >
+                          <option value="json">JSON: fields become columns</option>
+                          <option value="text">Text: key and value columns</option>
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+          {/* topics chosen earlier that the cluster no longer has */}
+          {topics.data &&
+            [...picked.keys()]
+              .filter((n) => !topics.data.some((t) => t.name === n))
+              .map((n) => (
+                <p key={n} className="text-destructive text-xs">
+                  {n} is not in the cluster any more.{" "}
+                  <button className="underline" onClick={() => toggle(n)}>
+                    Remove it
+                  </button>
+                </p>
+              ))}
+        </div>
+
+        <div className="grid gap-3">
+          <span className="font-medium">Trigger</span>
+          <RunModeChoice continuous={continuous} onChange={setContinuous} />
+          {!continuous && <TriggerFields trigger={trigger} manualText="The job runs only when you click Run now." />}
+        </div>
+
+        {clashes.length > 0 && (
+          <p className="text-destructive text-sm">
+            {clashes.map((t) => `bronze.${t.target} (job ${takenBy.get(t.target)})`).join(", ")}: another job already
+            writes it. Choose another name.
+          </p>
+        )}
+        {existingJob && !takenById && (
+          <p className="text-sm text-amber-700 dark:text-amber-400">
+            The job {existingJob.id} already exists: saving replaces its topics, start date and trigger.
+          </p>
+        )}
+        {takenById && (
+          <ErrorAlert title="Choose another job id" error={new Error(`'${id}' is already used by another pipeline.`)} />
+        )}
+        {save.error && <ErrorAlert title="Not saved" error={save.error} />}
+        <div className="flex items-center gap-2">
+          <Button
+            onClick={submit}
+            disabled={
+              save.isPending ||
+              !id ||
+              !connection ||
+              picked.size === 0 ||
+              (trigger.blocked && !continuous) ||
+              takenById ||
+              clashes.length > 0
+            }
+          >
+            {save.isPending && <Loader2 className="animate-spin" />}{" "}
+            {job ? "Save job" : existingJob ? "Update existing job" : "Create job"}
+          </Button>
+          <Button variant="ghost" onClick={onDone}>
+            Cancel
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+/** Scheduled (runs on its trigger, then stops) or continuous (runs all the time, changes land within seconds). */
+function RunModeChoice({ continuous, onChange }: { continuous: boolean; onChange: (c: boolean) => void }) {
+  const options = [
+    {
+      value: false,
+      title: "Scheduled",
+      text: "Runs on its schedule (or when started), applies what is new, then stops.",
+    },
+    {
+      value: true,
+      title: "Continuous",
+      text: "Runs all the time and applies changes within seconds. Stop pauses it; it starts again by itself after a failure or a server restart.",
+    },
+  ]
+  return (
+    <div role="radiogroup" aria-label="How the job runs" className="grid max-w-3xl gap-2 sm:grid-cols-2">
+      {options.map((o) => (
+        <button
+          key={o.title}
+          type="button"
+          role="radio"
+          aria-checked={continuous === o.value}
+          onClick={() => onChange(o.value)}
+          className={cn(
+            "grid gap-0.5 rounded-md border p-3 text-left transition-colors",
+            continuous === o.value ? "border-primary ring-primary/20 ring-2" : "hover:bg-accent",
+          )}
+        >
+          <span className="font-medium">{o.title}</span>
+          <span className="text-muted-foreground text-xs">{o.text}</span>
+        </button>
+      ))}
+    </div>
+  )
 }

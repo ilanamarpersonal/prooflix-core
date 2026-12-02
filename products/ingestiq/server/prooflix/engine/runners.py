@@ -36,10 +36,12 @@ def _mtime(module: Any) -> float | None:
 
 def _is_inside(module: Any, src_dir: Path) -> bool:
     path = getattr(module, "__file__", None)
-    if not path:
-        return True  # namespace package or builtin: nothing to compare
+    # a namespace package (a folder without __init__.py) has no file: compare the folders it spans
+    paths = [path] if path else list(getattr(module, "__path__", None) or [])
+    if not paths:
+        return True  # builtin: nothing to compare
     try:
-        return Path(path).resolve().is_relative_to(src_dir.resolve())
+        return all(Path(p).resolve().is_relative_to(src_dir.resolve()) for p in paths)
     except OSError:
         return False
 

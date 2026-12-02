@@ -124,6 +124,11 @@ class PipelineSpec(_Model):
         description="Values returned to a calling pipeline, usually ${tasks.<key>.output...}",
     )
     schedule: ScheduleSpec | None = Field(default=None, description="Run automatically on a cron schedule")
+    continuous: bool = Field(
+        default=False,
+        description="Runs without end: its tasks loop until stopped. The scheduler starts it again when its run "
+        "fails or the server restarts (not after Stop)",
+    )
 
     @field_validator("parameters", mode="before")
     @classmethod
@@ -134,6 +139,8 @@ class PipelineSpec(_Model):
 
     @model_validator(mode="after")
     def _schedulable(self) -> "PipelineSpec":
+        if self.continuous and self.schedule is not None and self.schedule.enabled:
+            raise ValueError("A continuous pipeline runs all the time: it has no schedule")
         if self.schedule is not None and self.schedule.enabled:
             missing = [n for n, p in self.parameters.items() if p.required and p.default in (None, "")]
             if missing:

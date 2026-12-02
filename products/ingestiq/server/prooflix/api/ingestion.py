@@ -13,9 +13,11 @@ from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 
-from ..connections import KINDS, Connection, ConnectionStore, DatabaseUnreachable, describe, kinds_for_client
+from ..connections import (KINDS, Connection, ConnectionStore, DatabaseUnreachable, cdc_check, describe,
+                           kinds_for_client, topics)
 from ..engine import PipelineExecutor, Scheduler
-from ..ingestion import ENTRYPOINT, TASK_MODULE, JobSpec, job_of, render, spec_of, takes_dates, task_project, valid_id
+from ..ingestion import (ENTRYPOINT, RESET_PARAMETER, TASK_MODULE, JobSpec, Method, job_of, render, spec_of,
+                         takes_dates, task_project, valid_id)
 from ..runs.models import Run
 from ..pipelines import Workspace
 from ..pipelines.errors import PipelineValidationError
@@ -33,8 +35,8 @@ class ConnectionIn(BaseModel):
     kind: str
     host: str = Field(min_length=1)
     port: int | None = Field(default=None, ge=1, le=65535)
-    database: str = Field(min_length=1)
-    user: str = Field(min_length=1)
+    database: str = ""  # required for the database types (not Kafka)
+    user: str = ""  # required for the database types
     password: str = ""  # "********" keeps the saved one
     options: dict = {}  # per type: connect_by (Oracle), encrypt / trust_server_certificate (SQL Server)
 
@@ -68,8 +70,27 @@ class SourceTable(BaseModel):
 
 class TestResult(BaseModel):
     ok: bool
-    tables: int | None = None
+    tables: int | None = None  # tables, or topics for Kafka
     error: str | None = None
+
+
+class TopicOut(BaseModel):
+    name: str
+    partitions: int
+    messages: int
+
+
+class CdcCheckItem(BaseModel):
+    key: str
+    label: str
+    ok: bool
+    detail: str
+    fix: str | None = None
+
+
+class CdcCheck(BaseModel):
+    ready: bool  # every required check passes
+    checks: list[CdcCheckItem]
 
 
 def _jobs_using(ws: Workspace, name: str) -> list[str]:
@@ -125,17 +146,41 @@ def delete_connection(name: str, store: ConnectionStore = Depends(get_connection
 async def test_connection(name: str, store: ConnectionStore = Depends(get_connections)) -> TestResult:
     conn = _find(store, name)
     try:
-        tables = await asyncio.to_thread(describe, conn)
+        found = await asyncio.to_thread(topics if KINDS[conn.kind].family == "stream" else describe, conn)
     except DatabaseUnreachable as e:
         return TestResult(ok=False, error=str(e))
-    return TestResult(ok=True, tables=len(tables))
+    return TestResult(ok=True, tables=len(found))
 
 
 @router.get("/connections/{name}/tables", response_model=list[SourceTable], response_model_by_alias=True)
 async def source_tables(name: str, store: ConnectionStore = Depends(get_connections)) -> list[dict]:
     conn = _find(store, name)
+    if KINDS[conn.kind].family != "database":
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"{name} is not a database; list its topics")
     try:
         return await asyncio.to_thread(describe, conn)
+    except DatabaseUnreachable as e:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(e)) from None
+
+
+@router.get("/connections/{name}/topics", response_model=list[TopicOut])
+async def source_topics(name: str, store: ConnectionStore = Depends(get_connections)) -> list[dict]:
+    """A Kafka connection's topics, with their partitions and message counts."""
+    conn = _find(store, name)
+    if KINDS[conn.kind].family != "stream":
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"{name} is not a Kafka connection")
+    try:
+        return await asyncio.to_thread(topics, conn)
+    except DatabaseUnreachable as e:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(e)) from None
+
+
+@router.get("/connections/{name}/cdc-check", response_model=CdcCheck)
+async def check_cdc(name: str, store: ConnectionStore = Depends(get_connections)) -> dict:
+    """Whether Database CDC can read this database's change log, and how to turn on what is missing."""
+    conn = _find(store, name)
+    try:
+        return await asyncio.to_thread(cdc_check, conn)
     except DatabaseUnreachable as e:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(e)) from None
 
@@ -150,6 +195,8 @@ class JobSchedule(BaseModel):
 
 class JobOut(BaseModel):
     id: str
+    method: Method = "query"
+    continuous: bool = False  # runs all the time; the scheduler starts it again after a failure or a restart
     name: str
     connection: str | None
     start_date: str | None
@@ -189,15 +236,27 @@ def save_job(job_id: str, body: JobSpec, response: Response, create_only: bool =
     if not valid_id(job_id):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
                             "Job id: lowercase letters, digits, _ and -, starting with a letter or digit")
-    if store.get(body.connection) is None:
+    conn = store.get(body.connection)
+    if conn is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"No connection named '{body.connection}'")
+    kind = KINDS[conn.kind]
+    if (body.method == "stream") != (kind.family == "stream"):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            "A Kafka job reads a Kafka connection" if body.method == "stream"
+                            else f"{body.connection} is a Kafka connection: use the Kafka method")
+    if body.method == "cdc" and not kind.cdc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            f"Change data capture doesn't support {kind.label} yet (MySQL and PostgreSQL do)")
     if ws.exists(job_id):
         current = ws.load(job_id)
         if create_only:
             raise HTTPException(status.HTTP_409_CONFLICT, f"A pipeline with id '{job_id}' already exists")
-        if job_of(current) is None:
+        if (existing := job_of(current)) is None:
             raise HTTPException(status.HTTP_409_CONFLICT,
                                 f"Pipeline '{job_id}' exists and isn't an ingestion job; choose another id")
+        if existing["method"] != body.method:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                f"'{job_id}' is an ingestion job of another method; choose another id")
     else:
         response.status_code = status.HTTP_201_CREATED
     project = task_project(ws)
@@ -212,13 +271,18 @@ def save_job(job_id: str, body: JobSpec, response: Response, create_only: bool =
 
 
 @router.delete("/jobs/{job_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_job(job_id: str, ws: Workspace = Depends(get_workspace)) -> Response:
-    if not ws.exists(job_id) or job_of(ws.load(job_id)) is None:
+async def delete_job(job_id: str, ws: Workspace = Depends(get_workspace),
+                     store: ConnectionStore = Depends(get_connections)) -> Response:
+    if not ws.exists(job_id) or (job := job_of(ws.load(job_id))) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"No ingestion job '{job_id}'")
     callers = [c for c in ws.callers_of(job_id) if c != job_id]
     if callers:
         raise HTTPException(status.HTTP_409_CONFLICT, f"Called by pipeline {', '.join(callers)}")
     ws.delete(job_id)
+    if job["method"] == "cdc" and (conn := store.get(job["connection"] or "")) is not None:
+        from ..tasks.cdc_ingest import drop_slot  # a PostgreSQL slot keeps the database's log until dropped
+
+        await asyncio.to_thread(drop_slot, conn.for_task(), job_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -242,12 +306,20 @@ async def run_job_for_dates(job_id: str, body: RangeRun, ws: Workspace = Depends
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "The to date is before the from date")
     if not ws.exists(job_id) or (job := job_of(definition := ws.load(job_id))) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"No ingestion job '{job_id}'")
+    if job["method"] != "query":  # Database CDC and Kafka jobs have no date range
+        if low or high:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                                "Only jobs that copy by watermark ingest between two dates")
+        return _start(executor, job_id, {})
     if not takes_dates(definition):  # saved before date ranges existed: write it again with them
         try:
             ws.save(job_id, render(job_id, spec_of(job)))
         except PipelineValidationError as e:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "; ".join(e.errors)) from None
-    params = {"from_date": body.from_date or None, "to_date": body.to_date or None}
+    return _start(executor, job_id, {"from_date": body.from_date or None, "to_date": body.to_date or None})
+
+
+def _start(executor: PipelineExecutor, job_id: str, params: dict) -> Run:
     try:
         return executor.start(job_id, params).model_copy(deep=True)
     except PipelineValidationError as e:
@@ -264,9 +336,14 @@ async def reset_job(job_id: str, request: Request, ws: Workspace = Depends(get_w
     the beginning), as a date range up to now. Each table with a date or timestamp watermark copies
     those rows again and replaces them in bronze (merged by key, or that range replaced), so nothing
     is duplicated; the next normal run continues from there. Tables with an integer watermark are
-    skipped, and tables without a watermark are copied whole on every run anyway."""
+    skipped, and tables without a watermark are copied whole on every run anyway.
+
+    A Database CDC job takes a new snapshot of its tables (and reads the log from there); a Kafka job
+    reads its topics again from the start (its start date), replacing its bronze tables."""
     if not ws.exists(job_id) or (job := job_of(ws.load(job_id))) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"No ingestion job '{job_id}'")
+    if job["method"] in RESET_PARAMETER:
+        return _start(executor, job_id, {RESET_PARAMETER[job["method"]]: True})
     system = request.app.state.settings.start_date  # ISO 8601 time, or None
     start = job["start_date"] or (system[:10] if system else None) or EARLIEST
     return await run_job_for_dates(job_id, RangeRun(from_date=start, to_date=None), ws, executor)

@@ -248,6 +248,10 @@ export interface DbField {
 export interface DbKind {
   kind: string
   label: string
+  /** "stream": Kafka; "database": the relational databases */
+  family: "database" | "stream"
+  /** Database CDC can read its change log */
+  cdc: boolean
   fields: DbField[]
 }
 
@@ -261,6 +265,7 @@ export interface DbConnection {
   /** "********" when one is saved */
   password: string
   options: Record<string, unknown>
+  /** for Kafka, the bootstrap server (host:port) */
   jdbc_url: string
 }
 
@@ -300,9 +305,17 @@ export interface JobTable {
   watermark: string | null
   /** columns identifying a row: rows already in bronze are overwritten; [] = append. Missing in jobs saved before keys existed */
   keys?: string[]
+  /** Kafka: how a message's value is read */
+  format?: "json" | "text" | null
 }
 
+/** query: new rows by a watermark; cdc: the database's change log; stream: Kafka topics */
+export type JobMethod = "query" | "cdc" | "stream"
+
 export interface IngestionJobIn {
+  method: JobMethod
+  /** Database CDC and Kafka: runs all the time (no schedule), started again after a failure or a server restart */
+  continuous?: boolean
   name: string | null
   /** null: runs only when started */
   schedule: { cron: string; timezone: string; enabled: boolean } | null
@@ -316,6 +329,18 @@ export interface IngestionJob extends Omit<IngestionJobIn, "schedule"> {
   name: string
   schedule: { cron: string; timezone: string; enabled: boolean; next_run: string | null } | null
   errors: string[]
+}
+
+export interface KafkaTopic {
+  name: string
+  partitions: number
+  messages: number
+}
+
+export interface CdcCheck {
+  /** every required check passes */
+  ready: boolean
+  checks: { key: string; label: string; ok: boolean; detail: string; fix: string | null }[]
 }
 
 export interface IngestionJobs {

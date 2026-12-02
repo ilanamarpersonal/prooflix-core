@@ -1,7 +1,7 @@
-"""Database connections that ingestion jobs read from (the Ingestion tab).
+"""Connections that ingestion jobs read from (the Ingestion tab).
 
-A connection is a relational database: Oracle, SQL Server, MySQL or PostgreSQL.
-Each type asks for its own fields (``KINDS``): Oracle connects to a service name
+A connection is a relational database (Oracle, SQL Server, MySQL or PostgreSQL) or a
+Kafka cluster (``family`` "stream"). Each type asks for its own fields (``KINDS``): Oracle connects to a service name
 or a SID, SQL Server has encryption settings, MySQL and PostgreSQL a database.
 Connections are server-wide and kept in ``PROOFLIX_HOME/connections.json``
 (readable by the server's user only), never in the workspace, so passwords don't
@@ -12,7 +12,11 @@ JDBC URL and driver class Spark reads with.
 Listing a database's tables and columns (to pick what to ingest) uses small
 pure-Python drivers, so no database client has to be installed: pg8000, PyMySQL,
 python-oracledb (thin mode) and python-tds. The ingestion itself runs in Spark
-over JDBC.
+over JDBC. Kafka topics are listed with kafka-python (``topics``).
+
+Change data capture reads a database's change log, which has to be turned on in the
+database first; ``cdc_check`` says what is ready and what is missing (MySQL: the
+binlog; PostgreSQL: logical decoding).
 """
 
 from __future__ import annotations
@@ -66,10 +70,16 @@ def _port(default: int) -> FieldSpec:
 class Kind:
     kind: str
     label: str
-    driver: str  # JDBC driver class
+    driver: str  # JDBC driver class ("" for Kafka)
     fields: tuple[FieldSpec, ...]
-    jdbc_url: Callable[["Connection"], str]
+    jdbc_url: Callable[["Connection"], str]  # Kafka: the bootstrap server, host:port
     watermark: Callable[[str, int | None], bool]  # (column type, scale) -> can mark new rows
+    family: str = "database"  # database | stream
+    cdc: bool = False  # Database CDC can read its change log (MySQL binlog, PostgreSQL logical decoding)
+
+    @property
+    def has_database(self) -> bool:
+        return any(f.key == "database" for f in self.fields)
 
 
 _DATE_TIME = re.compile(r"^(DATE|TIMESTAMP.*|DATETIME.*|SMALLDATETIME)$")
@@ -121,13 +131,26 @@ KINDS: dict[str, Kind] = {
         ), _sqlserver_url, _sqlserver_watermark),
         Kind("mysql", "MySQL", "com.mysql.cj.jdbc.Driver", (
             _HOST, _port(3306), FieldSpec("database", "Database"), _USER, _PASSWORD,
-        ), lambda c: f"jdbc:mysql://{c.host}:{c.port}/{c.database}", _generic_watermark),
+        ), lambda c: f"jdbc:mysql://{c.host}:{c.port}/{c.database}", _generic_watermark, cdc=True),
         Kind("postgresql", "PostgreSQL", "org.postgresql.Driver", (
             _HOST, _port(5432), FieldSpec("database", "Database"), _USER, _PASSWORD,
-        ), lambda c: f"jdbc:postgresql://{c.host}:{c.port}/{c.database}", _generic_watermark),
+        ), lambda c: f"jdbc:postgresql://{c.host}:{c.port}/{c.database}", _generic_watermark, cdc=True),
+        Kind("kafka", "Kafka", "", (
+            FieldSpec("host", "Bootstrap server", help="One broker of the cluster; the others are found from it"),
+            _port(9092),
+            FieldSpec("security_protocol", "Security", "select", "PLAINTEXT", options=(
+                ("PLAINTEXT", "None (PLAINTEXT)"), ("SSL", "TLS (SSL)"),
+                ("SASL_PLAINTEXT", "User and password (SASL_PLAINTEXT)"),
+                ("SASL_SSL", "User and password over TLS (SASL_SSL)"))),
+            FieldSpec("sasl_mechanism", "SASL mechanism", "select", "PLAIN", required=False, options=(
+                ("PLAIN", "PLAIN"), ("SCRAM-SHA-256", "SCRAM-SHA-256"), ("SCRAM-SHA-512", "SCRAM-SHA-512")),
+                help="Used with SASL security only"),
+            FieldSpec("user", "User", required=False, help="With SASL security only"),
+            _PASSWORD,
+        ), lambda c: f"{c.host}:{c.port}", lambda t, s: False, family="stream"),
     )
 }
-OPTION_KEYS = {"connect_by", "encrypt", "trust_server_certificate"}
+OPTION_KEYS = {"connect_by", "encrypt", "trust_server_certificate", "security_protocol", "sasl_mechanism"}
 
 
 # what a host and a database / service name may contain: nothing that adds JDBC URL
@@ -137,10 +160,10 @@ HOST_PATTERN = re.compile(r"^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252})|\[[0-9A-Fa-f
 DATABASE_PATTERN = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.$#-]{0,127}$")
 
 
-def check_address(host: str, database: str) -> None:
+def check_address(host: str, database: str, has_database: bool = True) -> None:
     if not HOST_PATTERN.match(host or ""):
         raise ValueError("host: a host name or IP address only (no port, path or options)")
-    if not DATABASE_PATTERN.match(database or ""):
+    if has_database and not DATABASE_PATTERN.match(database or ""):
         raise ValueError("database: letters, digits and _ . $ # - only (no options)")
 
 
@@ -161,7 +184,7 @@ class Connection:
 
     @property
     def jdbc_url(self) -> str:
-        check_address(self.host, self.database)  # also for connections saved before the check
+        check_address(self.host, self.database, KINDS[self.kind].has_database)  # also for ones saved before
         return KINDS[self.kind].jdbc_url(self)
 
     def for_task(self) -> dict:
@@ -173,7 +196,8 @@ class Connection:
 
 
 def kinds_for_client() -> list[dict]:
-    return [{"kind": k.kind, "label": k.label, "fields": [asdict(f) for f in k.fields]} for k in KINDS.values()]
+    return [{"kind": k.kind, "label": k.label, "family": k.family, "cdc": k.cdc, "fields": [asdict(f) for f in k.fields]}
+            for k in KINDS.values()]
 
 
 class ConnectionStore:
@@ -228,7 +252,12 @@ class ConnectionStore:
             raise ValueError("name: lowercase letters, digits and _, starting with a letter")
         if conn.kind not in KINDS:
             raise ValueError(f"type: one of {', '.join(KINDS)}")
-        check_address(conn.host, conn.database)
+        kind = KINDS[conn.kind]
+        check_address(conn.host, conn.database, kind.has_database)
+        if not kind.has_database:
+            conn.database = ""
+        if any(f.key == "user" and f.required for f in kind.fields) and not conn.user:
+            raise ValueError("user: required")
         if not 0 < int(conn.port) < 65536:
             raise ValueError("port: 1 to 65535")
         allowed = {f.key for f in KINDS[conn.kind].fields} & OPTION_KEYS
@@ -369,3 +398,100 @@ def describe(conn: Connection) -> list[dict]:
         if (schema, table) in tables:
             tables[(schema, table)]["primary_key"].append(column)
     return list(tables.values())
+
+
+# ------------------------------------------------------------ Kafka
+def kafka_settings(conn: dict) -> dict:
+    """kafka-python client settings for a Kafka connection (as ``Connection.for_task()`` gives it)."""
+    options = conn.get("options") or {}
+    protocol = options.get("security_protocol") or "PLAINTEXT"
+    out = {"bootstrap_servers": f"{conn['host']}:{conn['port']}", "security_protocol": protocol,
+           "request_timeout_ms": 30_000}
+    if protocol.startswith("SASL"):
+        out.update(sasl_mechanism=options.get("sasl_mechanism") or "PLAIN",
+                   sasl_plain_username=conn.get("user") or "", sasl_plain_password=conn.get("password") or "")
+    return out
+
+
+def topics(conn: Connection) -> list[dict]:
+    """The cluster's topics (not Kafka's own): [{name, partitions, messages}], messages as offsets count them."""
+    try:
+        from kafka import KafkaConsumer, TopicPartition
+
+        consumer = KafkaConsumer(**kafka_settings(conn.for_task()), enable_auto_commit=False)
+        try:
+            out = []
+            for name in sorted(consumer.topics()):
+                if name.startswith("__"):
+                    continue
+                parts = [TopicPartition(name, p) for p in sorted(consumer.partitions_for_topic(name) or [])]
+                begin, end = consumer.beginning_offsets(parts), consumer.end_offsets(parts)
+                out.append({"name": name, "partitions": len(parts),
+                            "messages": sum(end[p] - begin[p] for p in parts)})
+            return out
+        finally:
+            consumer.close()
+    except Exception as e:  # noqa: BLE001 - kafka-python's errors, timeouts, DNS
+        raise DatabaseUnreachable(_clean(e, conn.password)) from None
+
+
+# ------------------------------------------------------------ change data capture
+def _check(key: str, label: str, ok: bool, detail: str, fix: str | None = None) -> dict:
+    return {"key": key, "label": label, "ok": ok, "detail": detail, "fix": None if ok else fix}
+
+
+def _mysql_checks(cur, user: str) -> list[dict]:
+    cur.execute("SHOW VARIABLES WHERE Variable_name IN "
+                "('log_bin', 'binlog_format', 'binlog_row_image', 'binlog_expire_logs_seconds')")
+    v = {str(k): str(val) for k, val in cur.fetchall()}
+    cur.execute("SHOW GRANTS")
+    grants = " ".join(str(r[0]).upper() for r in cur.fetchall())
+    replication = "ALL PRIVILEGES ON *.*" in grants or ("REPLICATION SLAVE" in grants and "REPLICATION CLIENT" in grants)
+    days = int(v.get("binlog_expire_logs_seconds") or 0) / 86400
+    return [
+        _check("log_bin", "The binary log is on", v.get("log_bin") == "ON", f"log_bin = {v.get('log_bin', '?')}",
+               "Start MySQL with the binary log (log_bin, on by default since MySQL 8.0)."),
+        _check("binlog_format", "Rows are logged (ROW format)", v.get("binlog_format") == "ROW",
+               f"binlog_format = {v.get('binlog_format', '?')}", "SET PERSIST binlog_format = 'ROW';"),
+        _check("binlog_row_image", "Whole rows are logged", v.get("binlog_row_image") == "FULL",
+               f"binlog_row_image = {v.get('binlog_row_image', '?')}", "SET PERSIST binlog_row_image = 'FULL';"),
+        _check("privileges", "The user can read the binary log", replication,
+               "REPLICATION SLAVE and REPLICATION CLIENT granted" if replication else "missing replication privileges",
+               f"GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO '{user}'@'%';"),
+        _check("retention", "The binary log is kept long enough", days == 0 or days >= 1,
+               f"kept {days:g} days" if days else "kept until removed by hand",
+               "SET PERSIST binlog_expire_logs_seconds = 604800;  -- 7 days: run the job more often than this"),
+    ]
+
+
+def _postgresql_checks(cur, user: str) -> list[dict]:
+    cur.execute("SELECT current_setting('wal_level'), current_setting('max_replication_slots')::int, "
+                "(SELECT count(*) FROM pg_replication_slots), "
+                "(SELECT rolreplication OR rolsuper FROM pg_roles WHERE rolname = current_user)")
+    wal, max_slots, used, replication = cur.fetchone()
+    return [
+        _check("wal_level", "Logical decoding is on", wal == "logical", f"wal_level = {wal}",
+               "ALTER SYSTEM SET wal_level = logical;  -- then restart PostgreSQL"),
+        _check("privileges", "The user can read changes", bool(replication),
+               "REPLICATION granted" if replication else "the user has no REPLICATION role attribute",
+               f'ALTER ROLE "{user}" WITH REPLICATION;'),
+        _check("slots", "A replication slot is free", used < max_slots, f"{used} of {max_slots} slots used",
+               "ALTER SYSTEM SET max_replication_slots = 10;  -- then restart PostgreSQL"),
+    ]
+
+
+def cdc_check(conn: Connection) -> dict:
+    """Whether the database's change log can be read: {ready, checks: [{key, label, ok, detail, fix}]}."""
+    if not KINDS[conn.kind].cdc:
+        return {"ready": False, "checks": [_check("kind", "Change data capture is supported", False,
+                f"{KINDS[conn.kind].label} isn't supported yet", "Use MySQL or PostgreSQL, or copy by watermark.")]}
+    try:
+        db = _connect(conn)
+        try:
+            cur = db.cursor()
+            checks = (_mysql_checks if conn.kind == "mysql" else _postgresql_checks)(cur, conn.user)
+        finally:
+            db.close()
+    except Exception as e:  # noqa: BLE001 - every driver has its own errors
+        raise DatabaseUnreachable(_clean(e, conn.password)) from None
+    return {"ready": all(c["ok"] for c in checks if c["key"] != "retention"), "checks": checks}

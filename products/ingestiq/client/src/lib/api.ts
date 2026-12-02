@@ -21,6 +21,8 @@ import {
   type IngestionJobIn,
   type IngestionJobs,
   type SourceTable,
+  type KafkaTopic,
+  type CdcCheck,
   type PipelineSummary,
   type Run,
   type RunTree,
@@ -167,6 +169,8 @@ export const api = {
       { method: "POST" },
     ),
   sourceTables: (name: string) => request<SourceTable[]>(`/ingestion/connections/${encodeURIComponent(name)}/tables`),
+  kafkaTopics: (name: string) => request<KafkaTopic[]>(`/ingestion/connections/${encodeURIComponent(name)}/topics`),
+  cdcCheck: (name: string) => request<CdcCheck>(`/ingestion/connections/${encodeURIComponent(name)}/cdc-check`),
   ingestionJobs: () => request<IngestionJobs>("/ingestion/jobs"),
   saveIngestionJob: (id: string, body: IngestionJobIn, createOnly: boolean) =>
     request<IngestionJob>(`/ingestion/jobs/${encodeURIComponent(id)}${createOnly ? "?create_only=true" : ""}`, {
@@ -422,6 +426,17 @@ export const useSourceTables = (name: string | null) =>
     enabled: !!name,
     retry: false,
   })
+
+export const useKafkaTopics = (name: string | null) =>
+  useQuery({
+    queryKey: ["ingestion", "topics", name],
+    queryFn: () => api.kafkaTopics(name!),
+    enabled: !!name,
+    retry: false,
+  })
+
+export const useCdcCheck = (name: string) =>
+  useQuery({ queryKey: ["ingestion", "cdc-check", name], queryFn: () => api.cdcCheck(name), retry: false })
 
 export const useIngestionJobs = () =>
   useQuery({ queryKey: ["ingestion", "jobs"], queryFn: api.ingestionJobs, refetchInterval: 10_000 })

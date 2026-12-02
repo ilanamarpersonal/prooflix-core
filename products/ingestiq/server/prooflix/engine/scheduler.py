@@ -12,6 +12,10 @@ a schedule takes effect on the next tick without a restart, and six-field
   due run is skipped (and recorded as skipped); the one after is tried as usual.
 - Scheduled runs are ordinary runs with ``trigger = "schedule"`` and the cron time
   they were due in ``scheduled_for``.
+
+A pipeline with ``continuous: true`` has no schedule: its run lasts until it is stopped. The scheduler
+starts it again (``trigger = "continuous"``) when its run fails (after a wait that grows while it keeps
+failing) or was ended by a server shutdown or crash, but not after Stop, and not before its first run.
 """
 
 from __future__ import annotations
@@ -20,20 +24,33 @@ import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from ..pipelines import Workspace
 from ..pipelines.cron import Cron
 from ..runs import RunStore
-from .executor import PipelineExecutor
+from ..runs.models import RunStatus
+from .executor import SHUTDOWN_ERROR, PipelineExecutor
 
 log = logging.getLogger(__name__)
 
 TICK_SECONDS = 1.0  # schedules can be seconds apart
+CONTINUOUS_FIRST_DELAY = 30  # seconds before a failed continuous pipeline starts again
+CONTINUOUS_MAX_DELAY = 600  # the wait doubles while it keeps failing, up to this
+CONTINUOUS_HEALTHY_SECONDS = 600  # a run that lasted this long resets the wait
 
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+@dataclass
+class ContinuousState:
+    """When a stopped continuous pipeline is started again."""
+
+    last_failed_run: str | None = None  # the run the wait below is for
+    delay: float = 0
+    retry_at: datetime | None = None
 
 
 @dataclass
@@ -65,6 +82,7 @@ class Scheduler:
         self.tick_seconds = tick_seconds
         self.clock = clock
         self.states: dict[str, ScheduleState] = {}
+        self.continuous: dict[str, ContinuousState] = {}
         self._task: asyncio.Task | None = None
 
     # ------------------------------------------------------------ lifecycle
@@ -91,12 +109,50 @@ class Scheduler:
     def _is_running(self, pipeline_id: str) -> bool:
         return any(not r.status.terminal for r in self.store.list(pipeline=pipeline_id, root_only=True, limit=50))
 
+    def _keep_running(self, pid: str, now: datetime) -> str | None:
+        """Start a continuous pipeline again unless it runs, was stopped by hand, or never ran.
+
+        It restarts after a failure (waiting longer each time: 30 s, doubling up to 10 minutes) and after
+        the server stopped (its run was interrupted or cancelled by the shutdown); Stop leaves it stopped
+        until it is started again. A run that lasted 10 minutes resets the wait.
+        """
+        runs = self.store.list(pipeline=pid, root_only=True, limit=5)
+        if not runs or any(not r.status.terminal for r in runs):
+            return None
+        last = runs[0]
+        if last.status == RunStatus.CANCELLED and last.error != SHUTDOWN_ERROR:
+            return None  # stopped by hand
+        if last.status not in (RunStatus.FAILED, RunStatus.CANCELLED):
+            return None  # a continuous task that returned on its own: it was told to stop
+        lasted = (last.ended_at - last.started_at).total_seconds() if last.ended_at and last.started_at else 0
+        state = self.continuous.setdefault(pid, ContinuousState())
+        if last.id != state.last_failed_run:
+            state.last_failed_run = last.id
+            restarted_soon = last.status == RunStatus.FAILED and lasted < CONTINUOUS_HEALTHY_SECONDS
+            state.delay = min(state.delay * 2, CONTINUOUS_MAX_DELAY) if restarted_soon and state.delay else (
+                CONTINUOUS_FIRST_DELAY if last.status == RunStatus.FAILED else 0)
+            state.retry_at = (last.ended_at or now) + timedelta(seconds=state.delay)
+        if state.retry_at and now < state.retry_at:
+            return None
+        try:
+            run = self.executor.start(pid, trigger="continuous")
+        except Exception as exc:
+            log.warning("Could not start continuous pipeline %s again: %s", pid, exc)
+            state.retry_at = now + timedelta(seconds=CONTINUOUS_MAX_DELAY)
+            return None
+        log.info("Started continuous pipeline %s again (run %s, after %s)", pid, run.id, last.status.value)
+        return run.id
+
     def tick(self) -> list[str]:
         """Start the runs that are due now. Returns the ids of the runs started."""
         now = self.clock()
         started: list[str] = []
         seen: set[str] = set()
         for pid, definition in self.workspace.load_all().items():
+            if definition.valid and definition.spec and definition.spec.continuous:
+                if (rid := self._keep_running(pid, now)) is not None:
+                    started.append(rid)
+                continue
             schedule = definition.spec.schedule if definition.valid and definition.spec else None
             if schedule is None:
                 continue

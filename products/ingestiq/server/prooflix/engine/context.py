@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -26,6 +27,9 @@ class TaskContext:
     ``ctx.connection("bankdb")`` returns a database connection defined in the
     Ingestion tab (kind, host, port, database, user, password, driver, jdbc_url),
     so passwords never have to be written in pipeline YAML.
+
+    A task that loops (a continuous pipeline's) checks ``ctx.stopping()`` or waits with
+    ``ctx.wait(seconds)``: both turn true once the run is stopped or the server shuts down.
     """
 
     run_id: str
@@ -38,6 +42,15 @@ class TaskContext:
     start_date: datetime | None = None
     _log: Callable[[str], None] = field(default=print, repr=False)
     _connections: Callable[[str], dict | None] | None = field(default=None, repr=False)
+    _stop: threading.Event = field(default_factory=threading.Event, repr=False)
+
+    def stopping(self) -> bool:
+        """True once the run is stopped (Stop, or the server shutting down)."""
+        return self._stop.is_set()
+
+    def wait(self, seconds: float) -> bool:
+        """Sleep up to `seconds`, waking when the run is stopped. Returns True when it is."""
+        return self._stop.wait(seconds)
 
     def log(self, message: object) -> None:
         """Append a line to the task log shown in the UI."""
