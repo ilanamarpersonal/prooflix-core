@@ -103,17 +103,20 @@ export function MethodPicker({
                 <span className="flex items-center gap-2 font-medium">
                   <span className="truncate">{m.title}</span>
                   {on && <Check className="text-primary size-4 shrink-0" />}
+                </span>
+                <span className={cn("text-muted-foreground text-sm", value && "line-clamp-1")}>
                   {going > 0 && (
                     <span
-                      className="text-status-running flex shrink-0 items-center gap-1 text-xs font-normal"
+                      className="text-status-running mr-1.5 inline-flex items-center gap-1 align-middle font-medium"
                       title={`${going} ingestion${going === 1 ? " is" : "s are"} running`}
                     >
                       <Loader2 className="size-3.5 animate-spin" />
                       {going > 1 ? `${going} running` : "running"}
+                      <span aria-hidden>·</span>
                     </span>
                   )}
+                  {m.description}
                 </span>
-                <span className={cn("text-muted-foreground text-sm", value && "line-clamp-1")}>{m.description}</span>
               </span>
             </button>
             {action && <div className={cn("absolute right-2", value ? "top-2" : "top-3")}>{action(m.id)}</div>}

@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { ChevronDown, PanelLeftClose, PanelLeftOpen } from "lucide-react"
+import { ChevronDown, Loader2, PanelLeftClose, PanelLeftOpen } from "lucide-react"
 
 import prooflixLogo from "../assets/prooflix-logo.svg"
 import prooflixLogoDark from "../assets/prooflix-logo-dark.svg"
@@ -20,6 +20,24 @@ export interface NavItem<Id extends string = string> {
   group: string
   /** the colour of its menu tile; none for an icon that is a tile already */
   color?: string
+}
+
+/** Tabs with work going on (id -> how many): a turning spinner by the tab's entry. */
+export type BusyTabs = Partial<Record<string, number>>
+
+/** A tab's menu icon, with a live dot while its work runs. */
+function TabIcon({ item, busy }: { item: { icon: NavItem["icon"]; color?: string }; busy?: number }) {
+  return (
+    <span className="relative inline-flex shrink-0">
+      <IconTile icon={item.icon} color={item.color} />
+      {!!busy && (
+        <>
+          <span className="bg-status-running absolute -top-0.5 -right-0.5 size-2 animate-ping rounded-full" />
+          <span className="bg-status-running ring-background absolute -top-0.5 -right-0.5 size-2 rounded-full ring-2" />
+        </>
+      )}
+    </span>
+  )
 }
 
 export interface NavGroup {
@@ -63,6 +81,7 @@ export function ProductShell<Id extends string>({
   products,
   aside,
   menuLinks,
+  busy,
   children,
 }: {
   productId: Product["id"]
@@ -78,6 +97,8 @@ export function ProductShell<Id extends string>({
   aside?: React.ReactNode
   /** links at the foot of the side menu, above the theme toggle (AI Assist) */
   menuLinks?: (collapsed: boolean) => React.ReactNode
+  /** tabs with work running now: a live dot on the icon and a spinner by the label */
+  busy?: BusyTabs
   children: React.ReactNode
 }) {
   const [collapsed, setCollapsed] = useState(loadCollapsed)
@@ -120,12 +141,12 @@ export function ProductShell<Id extends string>({
               key={id}
               type="button"
               onClick={() => onSelect(id)}
-              aria-label={label}
-              title={label}
+              aria-label={busy?.[id] ? `${label} (running)` : label}
+              title={busy?.[id] ? `${label}: running` : label}
               aria-current={active === id ? "page" : undefined}
               className={cn("rounded-md p-1.5", active === id && "bg-accent")}
             >
-              <IconTile icon={icon} color={color} />
+              <TabIcon item={{ icon, color }} busy={busy?.[id]} />
             </button>
           ))}
         </nav>
@@ -147,7 +168,14 @@ export function ProductShell<Id extends string>({
               collapsed ? "w-14" : "w-56",
             )}
           >
-            <SideNav groups={groups} items={items} active={active} collapsed={collapsed} onSelect={onSelect} />
+            <SideNav
+              groups={groups}
+              items={items}
+              active={active}
+              collapsed={collapsed}
+              onSelect={onSelect}
+              busy={busy}
+            />
             <div className={cn("mt-auto grid gap-1 p-2", collapsed && "justify-items-center")}>
               {menuLinks?.(collapsed)}
               <ThemeToggle compact={collapsed} />
@@ -180,12 +208,14 @@ function SideNav<Id extends string>({
   active,
   collapsed,
   onSelect,
+  busy,
 }: {
   groups: readonly NavGroup[]
   items: NavItem<Id>[]
   active?: Id
   collapsed: boolean
   onSelect: (id: Id) => void
+  busy?: BusyTabs
 }) {
   // groups the user closed (all open by default), remembered in the browser
   const [closed, setClosed] = useState<Set<string>>(loadClosedGroups)
@@ -231,8 +261,8 @@ function SideNav<Id extends string>({
                   key={id}
                   type="button"
                   onClick={() => onSelect(id)}
-                  title={collapsed ? label : undefined}
-                  aria-label={collapsed ? label : undefined}
+                  title={collapsed ? (busy?.[id] ? `${label}: running` : label) : undefined}
+                  aria-label={collapsed ? (busy?.[id] ? `${label} (running)` : label) : undefined}
                   aria-current={active === id ? "page" : undefined}
                   className={cn(
                     "hover:bg-sidebar-accent flex items-center gap-2.5 rounded-md py-1.5 text-left text-sm",
@@ -240,8 +270,17 @@ function SideNav<Id extends string>({
                     active === id && "bg-sidebar-accent font-medium",
                   )}
                 >
-                  <IconTile icon={icon} color={color} />
+                  <TabIcon item={{ icon, color }} busy={busy?.[id]} />
                   {!collapsed && label}
+                  {!collapsed && !!busy?.[id] && (
+                    <span
+                      className="text-status-running ml-auto flex items-center"
+                      title={`${busy[id]} running`}
+                      aria-label={`${busy[id]} running`}
+                    >
+                      <Loader2 className="size-3.5 animate-spin" />
+                    </span>
+                  )}
                 </button>
               ))}
           </div>

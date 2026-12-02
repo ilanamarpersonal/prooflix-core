@@ -22,8 +22,9 @@ import {
 } from "lucide-react"
 
 import { DbIcon } from "@/components/db-icon"
-import { FolderIngestion, readsFolder } from "@/components/folder-ingestion"
+import { FolderIngestion } from "@/components/folder-ingestion"
 import { INGESTION_METHODS, MethodPicker, Step, type IngestionMethod } from "@/components/ingestion-steps"
+import { METHOD_TITLE, useMethodActivity, type MethodActivity } from "@/components/ingestion-activity"
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { Pager } from "@prooflix/ui/components/pager"
 import { activeRunsByPipeline } from "@/components/running-badge"
@@ -57,7 +58,7 @@ import {
   useCancelRun,
 } from "@/lib/api"
 import { describeCron } from "@/lib/schedule"
-import type { DbConnection, DbKind, IngestionJob, JobMethod, JobTable, Run, SourceTable } from "@/lib/types"
+import type { DbConnection, DbKind, IngestionJob, JobMethod, JobTable, SourceTable } from "@/lib/types"
 import { TERMINAL_STATUSES } from "@/lib/types"
 import { usePagination } from "@prooflix/ui/lib/use-pagination"
 import { cn, formatDateTime } from "@/lib/utils"
@@ -124,38 +125,6 @@ export function IngestionPage() {
       </div>
     </div>
   )
-}
-
-const METHOD_OF_JOB: Record<JobMethod, IngestionMethod> = { query: "database", cdc: "cdc", stream: "kafka" }
-const METHOD_TITLE: Record<IngestionMethod, string> = {
-  database: "Direct from a database",
-  folder: "Shared folder",
-  cdc: "Database CDC",
-  kafka: "Kafka stream",
-}
-
-/** Per method: the pipelines that ingest with it (that can start now) and their runs that are going. */
-type MethodActivity = { startable: { id: string; start: () => Promise<Run> }[]; active: Run[] }
-
-function useMethodActivity(): Record<IngestionMethod, MethodActivity> {
-  const jobs = useIngestionJobs()
-  const pipelines = usePipelines()
-  const runs = useRuns({ rootOnly: true, limit: 200 })
-  return useMemo(() => {
-    const going = activeRunsByPipeline(runs.data)
-    const out = Object.fromEntries(
-      INGESTION_METHODS.map((m) => [m, { startable: [], active: [] } as MethodActivity]),
-    ) as Record<IngestionMethod, MethodActivity>
-    const add = (m: IngestionMethod, id: string, ok: boolean, start: () => Promise<Run>) => {
-      const active = going.get(id)
-      if (active) out[m].active.push(...active)
-      else if (ok) out[m].startable.push({ id, start })
-    }
-    for (const j of jobs.data?.jobs ?? [])
-      add(METHOD_OF_JOB[j.method ?? "query"], j.id, !j.errors.length, () => api.runJobForDates(j.id, null, null))
-    for (const p of (pipelines.data ?? []).filter(readsFolder)) add("folder", p.id, true, () => api.startRun(p.id, {}))
-    return out
-  }, [jobs.data, pipelines.data, runs.data])
 }
 
 /** A method card's corner: Stop its running ingestions, or Start all of them (each one not running yet). */

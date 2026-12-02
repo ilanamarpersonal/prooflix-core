@@ -7,7 +7,7 @@ import { AiAssistDockPanel, AiAssistDockProvider, AiAssistMenuLink, AiAssistTogg
 import { goToSignIn, useAuthStatus, type AuthUser } from "../auth/api"
 import { UserMenu } from "../auth/user-menu"
 import { ProductIcon } from "../components/product-icon"
-import { ProductShell } from "../layout/product-shell"
+import { ProductShell, type BusyTabs } from "../layout/product-shell"
 import { product } from "../lib/products"
 import { CommandPalette, type Command } from "./command-palette"
 import { ErrorAlert } from "./error-alert"
@@ -32,10 +32,13 @@ export type UseCommands = (
 export function ProductApp({
   productId,
   useCommands,
+  useBusy,
   alwaysHome = [],
 }: {
   productId: ProductAppId
   useCommands: UseCommands
+  /** the product's tabs with work running now (IngestIQ: Ingestion while an ingestion runs) */
+  useBusy?: () => BusyTabs
   /** tabs that always open their start page instead of the page they were last on */
   alwaysHome?: string[]
 }) {
@@ -68,6 +71,7 @@ export function ProductApp({
       user={enabled ? user : null}
       products={enabled && user ? user.visible_products : products}
       useCommands={useCommands}
+      useBusy={useBusy ?? noBusy}
       alwaysHome={alwaysHome}
     />
   )
@@ -121,22 +125,27 @@ function SignInRedirect() {
   return <Spinner />
 }
 
+const noBusy = (): BusyTabs => ({})
+
 function Shell({
   productId,
   sections,
   user,
   products,
   useCommands,
+  useBusy,
   alwaysHome,
 }: {
   productId: ProductAppId
   sections: Screen[]
   user: AuthUser | null
   products: string[]
+  useBusy: () => BusyTabs
   useCommands: UseCommands
   alwaysHome: string[]
 }) {
   const tabs = useTabs(sections, `prooflix-tab-paths-${productId}`, alwaysHome)
+  const busy = useBusy()
   const [paletteOpen, setPaletteOpen] = useState(false)
 
   // Ctrl+K / Cmd+K opens the command palette from anywhere
@@ -170,6 +179,7 @@ function Shell({
           }
           aside={<AiAssistDockPanel />}
           menuLinks={(collapsed) => <AiAssistMenuLink compact={collapsed} />}
+          busy={busy}
         >
           {sections.length === 0 ? (
             <p className="text-muted-foreground text-sm">

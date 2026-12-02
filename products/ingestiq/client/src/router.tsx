@@ -1,6 +1,7 @@
 import { createBrowserRouter } from "react-router"
 
 import { ProductApp } from "@prooflix/ui/app/product-app"
+import { useIngestiqBusy } from "@/components/ingestion-activity"
 
 import { useIngestiqCommands } from "@/lib/commands"
 import { AlertsPage } from "@/pages/alerts-page"
@@ -21,7 +22,14 @@ export const router = createBrowserRouter(
   [
     {
       path: "/",
-      element: <ProductApp productId="ingestiq" useCommands={useIngestiqCommands} alwaysHome={["pipelines"]} />,
+      element: (
+        <ProductApp
+          productId="ingestiq"
+          useCommands={useIngestiqCommands}
+          useBusy={useIngestiqBusy}
+          alwaysHome={["pipelines"]}
+        />
+      ),
       children: [
         // Pipelines tab (runs open inside it)
         { path: "pipelines", element: <PipelinesPage /> },
