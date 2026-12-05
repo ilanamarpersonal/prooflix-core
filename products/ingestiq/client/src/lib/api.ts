@@ -58,6 +58,7 @@ import {
   type SemanticModelFile,
   type AiAssistSqlFix,
   type AiAssistSqlWrite,
+  type MethodStats,
 } from "./types"
 
 // shared by every product: the API helper, its error and the 401 event
@@ -186,6 +187,7 @@ export const api = {
   kafkaTopics: (name: string) => request<KafkaTopic[]>(`/ingestion/connections/${encodeURIComponent(name)}/topics`),
   cdcCheck: (name: string) => request<CdcCheck>(`/ingestion/connections/${encodeURIComponent(name)}/cdc-check`),
   ingestionJobs: () => request<IngestionJobs>("/ingestion/jobs"),
+  ingestionMethods: () => request<MethodStats[]>("/ingestion/methods"),
   saveIngestionJob: (id: string, body: IngestionJobIn, createOnly: boolean) =>
     request<IngestionJob>(`/ingestion/jobs/${encodeURIComponent(id)}${createOnly ? "?create_only=true" : ""}`, {
       method: "PUT",
@@ -489,6 +491,10 @@ export const useCdcCheck = (name: string) =>
   useQuery({ queryKey: ["ingestion", "cdc-check", name], queryFn: () => api.cdcCheck(name), retry: false })
 
 export const useUploads = () => useQuery({ queryKey: ["ingestion", "uploads"], queryFn: api.uploads })
+
+/** The method cards' figures (jobs, schedules, runs and rows of the last 24 hours), kept fresh. */
+export const useIngestionMethods = () =>
+  useQuery({ queryKey: ["ingestion", "methods"], queryFn: api.ingestionMethods, refetchInterval: 15_000 })
 
 export const useIngestionJobs = () =>
   useQuery({ queryKey: ["ingestion", "jobs"], queryFn: api.ingestionJobs, refetchInterval: 10_000 })

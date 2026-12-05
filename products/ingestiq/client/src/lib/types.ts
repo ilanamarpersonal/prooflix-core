@@ -686,3 +686,31 @@ export interface UploadResult {
   bytes: number
   replaced: boolean
 }
+
+// ---------------------------------------------------------------- ingestion method cards
+export interface MethodHour {
+  runs: number
+  failed: number
+  rows: number
+}
+
+/** GET /api/ingestion/methods: one per method card */
+export interface MethodStats {
+  method: string
+  /** its jobs (the shared folder: the pipelines that read it) */
+  pipelines: number
+  /** connections it can use */
+  connections: number
+  running: number
+  continuous: number
+  /** with a schedule switched on */
+  scheduled: number
+  /** with a schedule switched off */
+  paused: number
+  runs_24h: number
+  failed_24h: number
+  rows_24h: number
+  last_run: { id: string; status: RunStatus; at: string } | null
+  /** the last 24 hours, oldest first */
+  hours: MethodHour[]
+}

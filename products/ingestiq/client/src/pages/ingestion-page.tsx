@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react"
 import { Link, useNavigate, useSearchParams } from "react-router"
 import {
   AlarmClock,
+  ArrowLeft,
   CalendarRange,
   CheckCircle2,
   ChevronDown,
@@ -25,7 +26,15 @@ import {
 import { DbIcon } from "@/components/db-icon"
 import { FileUploadIngestion } from "@/components/file-upload"
 import { FolderIngestion } from "@/components/folder-ingestion"
-import { INGESTION_METHODS, MethodPicker, Step, type IngestionMethod } from "@/components/ingestion-steps"
+import {
+  INGESTION_METHODS,
+  MethodPicker,
+  MethodState,
+  MethodTitle,
+  Step,
+  methodDescription,
+  type IngestionMethod,
+} from "@/components/ingestion-steps"
 import { METHOD_TITLE, useMethodActivity, type MethodActivity } from "@/components/ingestion-activity"
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { Pager } from "@prooflix/ui/components/pager"
@@ -48,6 +57,7 @@ import {
   useDeleteDbConnection,
   useDeleteIngestionJob,
   useIngestionJobs,
+  useIngestionMethods,
   usePipelines,
   useRuns,
   useSqlTables,
@@ -71,51 +81,44 @@ const selectClass =
   "border-input bg-background h-9 rounded-md border px-2 text-sm shadow-xs outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
 const NEW = "\u0000new"
 
-const METHOD_KEY = "prooflix-ingestion-method"
 const isMethod = (v: string | null): v is IngestionMethod => INGESTION_METHODS.includes(v as IngestionMethod)
 
 /**
- * How data reaches bronze: first the method (directly from a database, or files in a shared folder), then
- * the chosen method's steps. The method is in the address (?method=) and remembered in the browser.
+ * How data reaches bronze, in two screens: the menu of methods (wide cards with their state and figures) and,
+ * once one is chosen, that method's own screen with its steps and a Back button to the menu. The method is in
+ * the address (?method=), so the browser's Back works too.
  */
 export function IngestionPage() {
   const [params, setParams] = useSearchParams()
   const fromUrl = params.get("method")
   const method: IngestionMethod | null = isMethod(fromUrl) ? fromUrl : null
-  // the last method chosen in this browser opens again
+  const choose = (m: IngestionMethod) => setParams({ method: m })
+  const back = () => setParams({})
   useEffect(() => {
-    if (method) return
-    let last: string | null = null
-    try {
-      last = localStorage.getItem(METHOD_KEY)
-    } catch {
-      /* storage unavailable */
-    }
-    if (isMethod(last)) setParams({ method: last }, { replace: true })
-  }, [method, setParams])
-  const choose = (m: IngestionMethod) => {
-    try {
-      localStorage.setItem(METHOD_KEY, m)
-    } catch {
-      /* storage unavailable */
-    }
-    setParams({ method: m })
-  }
+    window.scrollTo({ top: 0 }) // (it returns a promise in some browsers: not a cleanup)
+  }, [method])
   const activity = useMethodActivity()
+  const methods = useIngestionMethods()
   const running = Object.fromEntries(INGESTION_METHODS.map((m) => [m, activity[m].active.length]))
+  const toggle = (m: IngestionMethod, labelled: boolean) => (
+    <MethodToggle method={m} activity={activity[m]} labelled={labelled} />
+  )
 
-  return (
-    <div>
-      <PageHeader
-        title="Ingestion"
-        description="Bring data into the bronze layer: copy tables directly from a database, read the files that arrive in a shared folder, capture a database's changes from its log, or read Kafka topics. Choose a method and follow its steps."
-      />
-      <div className="grid gap-6">
-        <MethodPicker
-          value={method}
-          onChange={choose}
-          running={running}
-          action={(m) => <MethodToggle method={m} activity={activity[m]} />}
+  if (method)
+    return (
+      <div>
+        <Button variant="ghost" size="sm" className="text-muted-foreground -ml-2 mb-3" onClick={back}>
+          <ArrowLeft /> Back to ingestion
+        </Button>
+        <PageHeader
+          title={<MethodTitle method={method} going={running[method]} />}
+          description={methodDescription(method)}
+          actions={
+            <div className="flex items-center gap-2">
+              <MethodState stats={methods.data?.find((s) => s.method === method)} going={running[method]} />
+              {toggle(method, true)}
+            </div>
+          }
         />
         {method === "database" && <JobsIngestion key="query" mode="query" />}
         {method === "folder" && <FolderIngestion />}
@@ -123,18 +126,36 @@ export function IngestionPage() {
         {method === "kafka" && <JobsIngestion key="stream" mode="stream" />}
         {method === "cloud" && <JobsIngestion key="files" mode="files" />}
         {method === "upload" && <FileUploadIngestion />}
-        {!method && (
-          <p className="text-muted-foreground text-center text-sm">
-            Choose how the data arrives. You can switch at any time; the methods can be used side by side.
-          </p>
-        )}
+      </div>
+    )
+
+  return (
+    <div>
+      <PageHeader
+        title="Ingestion"
+        description="Bring data into the bronze layer: copy tables directly from a database, read the files that arrive in a shared folder, capture a database's changes from its log, or read Kafka topics. Choose a method to open its settings."
+      />
+      <div className="grid gap-6">
+        <MethodPicker onChange={choose} running={running} stats={methods.data} action={toggle} />
+        <p className="text-muted-foreground text-center text-sm">
+          The methods can be used side by side; each one's settings open on their own screen.
+        </p>
       </div>
     </div>
   )
 }
 
 /** A method card's corner: Stop its running ingestions, or Start all of them (each one not running yet). */
-function MethodToggle({ method, activity }: { method: IngestionMethod; activity: MethodActivity }) {
+function MethodToggle({
+  method,
+  activity,
+  labelled,
+}: {
+  method: IngestionMethod
+  activity: MethodActivity
+  /** a text button (Run, Stop) instead of an icon */
+  labelled?: boolean
+}) {
   const qc = useQueryClient()
   const cancel = useCancelRun()
   const [pending, setPending] = useState(false)
@@ -150,6 +171,7 @@ function MethodToggle({ method, activity }: { method: IngestionMethod; activity:
     setError(null)
     const results = await Promise.allSettled(active.map((r) => cancel.mutateAsync(r.id)))
     setPending(false)
+    void qc.invalidateQueries({ queryKey: ["ingestion", "methods"] })
     const failed = results.filter((r) => r.status === "rejected").length
     if (failed) setError(`${failed} could not be stopped`)
   }
@@ -161,6 +183,7 @@ function MethodToggle({ method, activity }: { method: IngestionMethod; activity:
     const results = await Promise.allSettled(startable.map((s) => s.start()))
     setPending(false)
     void qc.invalidateQueries({ queryKey: ["runs"] })
+    void qc.invalidateQueries({ queryKey: ["ingestion", "methods"] })
     const failed = results
       .map((r, i) => (r.status === "rejected" ? `${startable[i].id}: ${(r.reason as Error).message}` : null))
       .filter(Boolean)
@@ -173,6 +196,27 @@ function MethodToggle({ method, activity }: { method: IngestionMethod; activity:
     : startable.length
       ? `Start ${n(startable.length)} of ${title}`
       : `${title}: no ingestion to start`
+  const icon = pending ? <Loader2 className="animate-spin" /> : on ? <Square className="fill-current" /> : <Play />
+  if (labelled)
+    return (
+      <Button
+        size="sm"
+        variant="outline"
+        onClick={on ? stop : start}
+        disabled={pending || (!on && !startable.length)}
+        aria-label={label}
+        aria-pressed={on}
+        title={error ? `${label}. ${error}` : label}
+        className={cn(
+          "h-7 px-2.5 text-xs",
+          on && "text-destructive hover:text-destructive",
+          error && "border-destructive",
+        )}
+      >
+        {icon}
+        {on ? (active.length > 1 ? "Stop all" : "Stop") : startable.length > 1 ? "Run all" : "Run"}
+      </Button>
+    )
   return (
     <Button
       size="icon"
@@ -184,7 +228,7 @@ function MethodToggle({ method, activity }: { method: IngestionMethod; activity:
       title={error ? `${label}. ${error}` : label}
       className={cn("size-8", on && "text-destructive hover:text-destructive", error && "border-destructive")}
     >
-      {pending ? <Loader2 className="animate-spin" /> : on ? <Square className="fill-current" /> : <Play />}
+      {icon}
     </Button>
   )
 }

@@ -8,7 +8,7 @@ cron schedule is part of the job form.
 from __future__ import annotations
 
 import asyncio
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response, status
 from pydantic import BaseModel, Field
@@ -23,7 +23,9 @@ from ..ingestion import (ENTRYPOINT, FAMILY, TARGET_PATTERN, JobTable, RESET_PAR
 from ..runs.models import Run
 from ..pipelines import Workspace
 from ..pipelines.errors import PipelineValidationError
-from .deps import get_executor, get_scheduler, get_workspace
+from ..runs import RunStatus
+from ..runs.store import RunStore
+from .deps import get_executor, get_scheduler, get_store, get_workspace
 
 router = APIRouter(prefix="/api/ingestion", tags=["ingestion"])
 
@@ -256,6 +258,107 @@ def _job_out(d, scheduler: Scheduler) -> JobOut | None:
         nxt = scheduler.next_run(d.id, s["cron"], s["timezone"], s["enabled"])
         job["schedule"] = JobSchedule(**s, next_run=nxt.isoformat() if nxt else None)
     return JobOut(**job, errors=d.errors)
+
+
+# ------------------------------------------------------------ method stats
+# the Ingestion tab's method cards, by the job method (or the shared folder's pipelines)
+CARD_OF_JOB = {"query": "database", "cdc": "cdc", "stream": "kafka", "files": "cloud", "upload": "upload"}
+CARDS = ("database", "folder", "cloud", "cdc", "kafka", "upload")
+HOURS = 24
+
+
+class HourStats(BaseModel):
+    runs: int = 0
+    failed: int = 0
+    rows: int = 0
+
+
+class LastRun(BaseModel):
+    id: str
+    status: str
+    at: str  # when it ended, else when it started or was created
+
+
+class MethodStats(BaseModel):
+    method: str
+    pipelines: int = 0  # its jobs (for the shared folder: the pipelines that read it)
+    connections: int = 0  # connections it can use (None for the shared folder and File upload)
+    running: int = 0
+    continuous: int = 0
+    scheduled: int = 0  # with a schedule switched on
+    paused: int = 0  # with a schedule switched off
+    runs_24h: int = 0
+    failed_24h: int = 0
+    rows_24h: int = 0
+    last_run: LastRun | None = None
+    hours: list[HourStats]  # the last 24 hours, oldest first
+
+
+def run_rows(run: Run) -> int:
+    """Rows the run wrote: its rows output, else the sum of its tasks' rows outputs."""
+    if isinstance(rows := run.outputs.get("rows"), int):
+        return rows
+    return sum(t.output["rows"] for t in run.tasks.values()
+               if isinstance(t.output, dict) and isinstance(t.output.get("rows"), int))
+
+
+def card_of(definition) -> str | None:
+    if job := job_of(definition):
+        return CARD_OF_JOB.get(job["method"])
+    spec = definition.spec
+    return "folder" if spec is not None and "source_dir" in spec.parameters else None
+
+
+@router.get("/methods", response_model=list[MethodStats])
+def method_stats(ws: Workspace = Depends(get_workspace), store: RunStore = Depends(get_store),
+                 connections: ConnectionStore = Depends(get_connections)) -> list[MethodStats]:
+    """Per method card: its pipelines and their schedules, connections, and the runs of the last 24 hours."""
+    out = {m: MethodStats(method=m, hours=[HourStats() for _ in range(HOURS)]) for m in CARDS}
+    owner: dict[str, str] = {}
+    for d in ws.load_all().values():
+        if (m := card_of(d)) is None:
+            continue
+        owner[d.id] = m
+        stats, spec = out[m], d.spec
+        stats.pipelines += 1
+        if spec.continuous:
+            stats.continuous += 1
+        elif spec.schedule:
+            if spec.schedule.enabled:
+                stats.scheduled += 1
+            else:
+                stats.paused += 1
+    for c in connections.list():
+        kind = KINDS.get(c.kind)
+        if kind is None:
+            continue
+        cards = {"database": ["database"] + (["cdc"] if kind.cdc else []), "stream": ["kafka"],
+                 "storage": ["cloud"]}.get(kind.family, [])
+        for m in cards:
+            out[m].connections += 1
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(hours=HOURS)
+    for r in store.list(root_only=True, limit=2000):  # newest first
+        if (m := owner.get(r.pipeline)) is None:
+            continue
+        stats = out[m]
+        if not r.status.terminal:
+            stats.running += 1
+        if stats.last_run is None and r.status != RunStatus.PENDING:
+            at = r.ended_at or r.started_at or r.created_at
+            stats.last_run = LastRun(id=r.id, status=r.status.value, at=at.isoformat())
+        if r.created_at < since:
+            continue
+        hour = stats.hours[min(HOURS - 1, HOURS - 1 - int((now - r.created_at) / timedelta(hours=1)))]
+        rows = run_rows(r)
+        failed = r.status == RunStatus.FAILED
+        hour.runs += 1
+        hour.failed += failed
+        hour.rows += rows
+        stats.runs_24h += 1
+        stats.failed_24h += failed
+        stats.rows_24h += rows
+    return list(out.values())
 
 
 @router.get("/jobs", response_model=JobsOut)

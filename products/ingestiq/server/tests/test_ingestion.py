@@ -496,3 +496,31 @@ def test_local_store_skips_partial_files(tmp_path: Path):
     store.download("t/a.csv", str(tmp_path / "copy.csv"))
     assert (tmp_path / "copy.csv").read_text() == "a\n1\n"
     assert list(LocalStore(tmp_path / "none").files()) == []
+
+
+def test_method_stats_count_jobs_connections_and_runs(client, monkeypatch):
+    c, ws = client
+    monkeypatch.setattr("prooflix.tasks.jdbc_ingest.run",
+                        lambda connection, tables, start_date=None, from_date=None, to_date=None, ctx=None:
+                        {"tables": {"t": 7}, "rows": 7})
+    c.put("/api/ingestion/connections/bankdb", json={"kind": "postgresql", "host": "db", "database": "b", "user": "u"})
+    c.put("/api/ingestion/connections/events", json=KAFKA)
+    c.put("/api/ingestion/jobs/ingest_bank", json=JOB)  # scheduled
+    c.put("/api/ingestion/jobs/ingest_paused", json={**JOB, "tables": [{**JOB["tables"][0], "target": "paused_t"}],
+                                                      "schedule": {**JOB["schedule"], "enabled": False}})
+    (ws / "pipelines" / "bronze.yaml").write_text(
+        "name: Bronze\nparameters:\n  source_dir: source\ntasks:\n  - key: a\n    type: python\n"
+        "    entrypoint: m:f\n")
+    run = c.post("/api/pipelines/ingest_bank/runs", json={}).json()
+    _wait(c, [run])
+
+    stats = {s["method"]: s for s in c.get("/api/ingestion/methods").json()}
+    assert list(stats) == ["database", "folder", "cloud", "cdc", "kafka", "upload"]
+    db = stats["database"]
+    assert (db["pipelines"], db["scheduled"], db["paused"], db["connections"]) == (2, 1, 1, 1)
+    assert (db["runs_24h"], db["failed_24h"], db["rows_24h"], db["running"]) == (1, 0, 7, 0)
+    assert db["last_run"]["id"] == run["id"] and db["last_run"]["status"] == "SUCCEEDED"
+    assert len(db["hours"]) == 24 and db["hours"][-1] == {"runs": 1, "failed": 0, "rows": 7}
+    assert stats["cdc"]["connections"] == 1 and stats["kafka"]["connections"] == 1
+    assert stats["folder"]["pipelines"] == 1 and stats["folder"]["last_run"] is None
+    assert stats["cloud"] == {**stats["cloud"], "pipelines": 0, "connections": 0, "runs_24h": 0}
