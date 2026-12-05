@@ -18,6 +18,10 @@ import {
   X,
   Wand2,
   Check,
+  CircleAlert,
+  CircleCheck,
+  Clock,
+  ListVideo,
   RotateCw,
 } from "lucide-react"
 
@@ -32,7 +36,7 @@ import { Card } from "@prooflix/ui/components/ui/card"
 import { Skeleton } from "@prooflix/ui/components/ui/skeleton"
 import { Input } from "@prooflix/ui/components/ui/input"
 import { Textarea } from "@prooflix/ui/components/ui/textarea"
-import { ApiError, api, useSqlQuery, useSqlTables } from "@/lib/api"
+import { ApiError, api, useSqlTables } from "@/lib/api"
 import { caretPosition, completeAt, type Completion, type Suggestion } from "@/lib/sql-completion"
 import type { SqlResult, SqlTable } from "@/lib/types"
 import { useFillHeight } from "@prooflix/ui/lib/use-fill-height"
@@ -53,9 +57,23 @@ interface TabsState {
   active: string
 }
 
+/** One statement of a run and what it gave. */
+interface StatementRun {
+  sql: string
+  result?: SqlResult
+  error?: unknown
+  running?: boolean
+}
+
+/** A run of the editor: every statement it held, run one after the other, and the result tab shown. */
+interface RunOutput {
+  items: StatementRun[]
+  active: number
+}
+
 // Results are kept outside the components, per query tab, so they are still
 // there when you switch query tabs or leave the SQL Editor and come back.
-const results = new Map<string, SqlResult>()
+const results = new Map<string, RunOutput>()
 
 const newId = () => Math.random().toString(36).slice(2, 10)
 
@@ -319,7 +337,7 @@ export function SqlEditorPage() {
         <div data-sql-column className="flex min-h-0 min-w-0 flex-col gap-3">
           {dock.available && (
             <AssistBar
-              key={active.id}
+              key={`assist-${active.id}`}
               ready={dock.ready}
               currentSql={active.sql}
               onAccept={(sql, run) => (run ? editorApi.current?.runSql(sql) : editorApi.current?.setSql(sql))}
@@ -337,7 +355,7 @@ export function SqlEditorPage() {
             onRename={(id, title) => updateTab(id, { title })}
           />
           <QueryEditor
-            key={active.id}
+            key={`editor-${active.id}`}
             tab={active}
             onSqlChange={(sql) => updateTab(active.id, { sql })}
             runOnMount={autoRun.current === active.id}
@@ -591,8 +609,10 @@ function QueryEditor({
       setLoadError(`${file.name} could not be read.`)
     }
   }
-  const [result, setResult] = useState<SqlResult | null>(results.get(tab.id) ?? null)
-  const query = useSqlQuery()
+  const [output, setOutput] = useState<RunOutput | null>(results.get(tab.id) ?? null)
+  const [running, setRunning] = useState(false)
+  const shown = output ? output.items[output.active] : undefined
+  const result = shown?.result ?? null
   const editor = useRef<HTMLTextAreaElement>(null)
   const [height, setHeight] = useState(loadEditorHeight)
   const [expanded, setExpanded] = useState(false)
@@ -637,19 +657,53 @@ function QueryEditor({
     })
   }
 
-  const run = (text = sql) => {
-    if (!text.trim()) return
-    query.mutate(
-      { sql: text, limit: 10000 },
-      {
-        onSuccess: (r) => {
-          results.set(tab.id, r)
-          setResult(r)
-          onQueryDone(text, null)
-        },
-        onError: (e) => onQueryDone(text, e),
-      },
-    )
+  /** Show the run's statements as they finish; the result tab shown stays the one chosen. */
+  const publish = (items: StatementRun[], active?: number) =>
+    setOutput((prev) => {
+      const next = { items: [...items], active: active ?? Math.min(prev?.active ?? 0, items.length - 1) }
+      results.set(tab.id, next)
+      return next
+    })
+  const choose = (active: number) => output && publish(output.items, active)
+
+  /** Run: the selected text (all its statements), else the query at the cursor. */
+  const runCurrent = () => {
+    const el = editor.current
+    if (el && sql.slice(el.selectionStart, el.selectionEnd).trim())
+      return run(sql.slice(el.selectionStart, el.selectionEnd))
+    return run(sql, el?.selectionStart ?? sql.length)
+  }
+
+  /** Run the text's statements in turn, each result in its own tab; with ``cursor``, only the statement there. */
+  const run = async (text = sql, cursor?: number) => {
+    if (!text.trim() || running) return
+    setRunning(true)
+    let statements = [text]
+    try {
+      const split = (await api.sqlStatements(text)).statements
+      // the cursor's statement: the first ending at or just after it (right after a ";" is still that query)
+      const here = cursor === undefined ? null : (split.find((s) => cursor <= s.end + 1) ?? split.at(-1))
+      if (split.length) statements = here ? [here.sql] : split.map((s) => s.sql)
+    } catch {
+      // not split (too many statements, the server unreachable): run it whole, so its own error says why
+    }
+    const items: StatementRun[] = statements.map((s) => ({ sql: s }))
+    publish(items, 0)
+    let failed = false
+    for (const [i, item] of items.entries()) {
+      items[i] = { ...item, running: true }
+      publish(items)
+      try {
+        items[i] = { sql: item.sql, result: await api.sqlQuery(item.sql, 10000) }
+        onQueryDone(item.sql, null)
+      } catch (e) {
+        items[i] = { sql: item.sql, error: e }
+        if (!failed) onQueryDone(item.sql, e) // AI Assist offers to fix the first failure
+        failed = true
+      }
+      publish(items)
+    }
+    setRunning(false)
   }
 
   useEffect(() => {
@@ -743,9 +797,7 @@ function QueryEditor({
             }
             if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
               e.preventDefault()
-              const el = e.currentTarget
-              const selected = sql.slice(el.selectionStart, el.selectionEnd)
-              run(selected.trim() ? selected : sql)
+              void (e.shiftKey ? run(sql) : runCurrent())
             }
             if (e.key === "Tab" && !e.shiftKey) {
               e.preventDefault()
@@ -809,8 +861,20 @@ function QueryEditor({
         )}
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-3">
-        <Button onClick={() => run()} disabled={query.isPending || !sql.trim()}>
-          <span className="contents">{query.isPending ? <Loader2 className="animate-spin" /> : <Play />}</span> Run
+        <Button
+          onClick={() => void runCurrent()}
+          disabled={running || !sql.trim()}
+          title="Run the query at the cursor, or the selected text (⌘/Ctrl + Enter)"
+        >
+          <span className="contents">{running ? <Loader2 className="animate-spin" /> : <Play />}</span> Run
+        </Button>
+        <Button
+          variant="outline"
+          onClick={() => void run(sql)}
+          disabled={running || !sql.trim()}
+          title="Run every query in the editor, one after the other, each into its own result tab (⌘/Ctrl + Shift + Enter)"
+        >
+          <ListVideo /> Run all
         </Button>
         <Button
           variant="outline"
@@ -846,11 +910,12 @@ function QueryEditor({
           </span>
         )}
         <span className="text-muted-foreground text-xs">
-          <kbd className="font-sans">⌘</kbd>/<kbd className="font-sans">Ctrl</kbd> + Enter runs the query, or just the
-          selected text · type <code className="font-mono">schema.</code> for its tables,{" "}
-          <kbd className="font-sans">Ctrl</kbd> + Space for suggestions
+          <kbd className="font-sans">⌘</kbd>/<kbd className="font-sans">Ctrl</kbd> + Enter runs the query at the cursor
+          (or the selected text), + <kbd className="font-sans">Shift</kbd> runs all, each query ending in{" "}
+          <code className="font-mono">;</code> into its own result tab · type <code className="font-mono">schema.</code>{" "}
+          for its tables, <kbd className="font-sans">Ctrl</kbd> + Space for suggestions
         </span>
-        {result && !query.isPending && (
+        {result && !shown?.running && (
           <span className="text-muted-foreground ml-auto text-xs">
             {result.row_count.toLocaleString()} row{result.row_count === 1 ? "" : "s"}
             {result.truncated && " (first 10,000 only)"} · {result.elapsed_ms} ms
@@ -871,15 +936,22 @@ function QueryEditor({
           <ErrorAlert title="Could not load the file" error={new Error(loadError)} />
         </div>
       )}
-      {query.error && (
-        <div className="shrink-0">
-          <ErrorAlert title="Query failed" error={query.error} />
-        </div>
-      )}
-      <div ref={resultsArea} className="flex min-h-0 flex-col md:flex-1">
+      <div ref={resultsArea} className="flex min-h-0 flex-col gap-2 md:flex-1">
+        {output && output.items.length > 1 && <ResultTabs output={output} onChoose={choose} />}
+        {!!shown?.error && (
+          <div className="shrink-0">
+            <ErrorAlert title="Query failed" error={shown.error} />
+          </div>
+        )}
         {result ? (
           <ResultTable result={result} />
-        ) : (
+        ) : shown?.running || (running && !shown?.error) ? (
+          <Card className="text-muted-foreground grid min-h-32 place-items-center p-6 text-sm md:flex-1">
+            <span className="flex items-center gap-2">
+              <Loader2 className="size-4 animate-spin" /> Running…
+            </span>
+          </Card>
+        ) : shown?.error ? null : (
           <Card className="text-muted-foreground grid min-h-32 place-items-center p-6 text-sm md:flex-1">
             Run a query to see its results here.
           </Card>
@@ -1151,6 +1223,54 @@ function TableItem({ table, onInsert }: { table: SqlTable; onInsert: (text: stri
             </button>
           ))}
         </div>
+      )}
+    </div>
+  )
+}
+
+/** One tab per statement of the run: its state, number and rows; the shown one's SQL under them. */
+function ResultTabs({ output, onChoose }: { output: RunOutput; onChoose: (i: number) => void }) {
+  const shown = output.items[output.active]
+  return (
+    <div className="grid shrink-0 gap-1">
+      <div role="tablist" aria-label="Results of the queries" className="flex gap-1 overflow-x-auto border-b">
+        {output.items.map((item, i) => (
+          <button
+            key={i}
+            type="button"
+            role="tab"
+            aria-selected={i === output.active}
+            title={item.sql}
+            onClick={() => onChoose(i)}
+            className={cn(
+              "-mb-px flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-1.5 text-sm transition-colors",
+              i === output.active
+                ? "border-primary text-foreground font-medium"
+                : "text-muted-foreground hover:text-foreground border-transparent",
+            )}
+          >
+            {item.running ? (
+              <Loader2 className="size-3.5 animate-spin" />
+            ) : item.error ? (
+              <CircleAlert className="text-destructive size-3.5" aria-label="failed" />
+            ) : item.result ? (
+              <CircleCheck className="text-status-succeeded size-3.5" aria-label="done" />
+            ) : (
+              <Clock className="size-3.5" aria-label="waiting" />
+            )}
+            Result {i + 1}
+            {item.result && (
+              <span className="text-muted-foreground text-xs font-normal">
+                {item.result.row_count.toLocaleString()} row{item.result.row_count === 1 ? "" : "s"}
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+      {shown && (
+        <code className="text-muted-foreground truncate font-mono text-xs" title={shown.sql}>
+          {shown.sql.replace(/\s+/g, " ")}
+        </code>
       )}
     </div>
   )

@@ -536,3 +536,31 @@ def test_drop_catalog_hides_or_deletes_all_its_schemas(client, sample_workspace)
     assert client.get("/api/catalog/hidden").json() == []
     assert (sample_workspace / "data" / "tenant1" / "bronze").is_dir()
     assert client.delete("/api/catalog/catalogs/tenant2", params={"mode": "hide"}).status_code == 404
+
+
+def test_a_script_splits_into_statements(client):
+    script = "SELECT 1 AS a; -- one; still a comment\nSELECT 'x;y' AS \"b;\" ;\n/* ; */ SELECT count(*) FROM tenant1.bronze.summary"
+    r = client.post("/api/sql/statements", json={"sql": script})
+    assert r.status_code == 200
+    statements = r.json()["statements"]
+    assert [s["sql"] for s in statements] == [
+        "SELECT 1 AS a", "-- one; still a comment\nSELECT 'x;y' AS \"b;\"", "/* ; */ SELECT count(*) FROM tenant1.bronze.summary"]
+    # where each is: from just after the previous ";" up to its own
+    assert [(s["start"], s["end"]) for s in statements] == [(0, 13), (14, script.index(" ;\n") + 1), (script.index(" ;\n") + 2, len(script))]
+    # each runs on its own through /query, which still allows only reads
+    assert [client.post("/api/sql/query", json={"sql": s["sql"]}).json()["rows"] for s in statements] == [[[1]], [["x;y"]], [[1]]]
+    two = client.post("/api/sql/statements", json={"sql": "SELECT 1; DROP TABLE x;\n-- the end"}).json()["statements"]
+    assert [s["sql"] for s in two] == ["SELECT 1", "DROP TABLE x"]  # a part with only a comment is no statement
+    assert client.post("/api/sql/query", json={"sql": "DROP TABLE x"}).status_code == 400
+    # a statement that doesn't parse comes back too: running it says why, and the others still run
+    assert [s["sql"] for s in client.post("/api/sql/statements", json={"sql": "SELEC 1; SELECT 2"}).json()["statements"]] == ["SELEC 1", "SELECT 2"]
+    assert client.post("/api/sql/statements", json={"sql": "SELECT 1;" * 51}).status_code == 400
+    # positions count the way the browser does (UTF-16), not in bytes
+    hebrew = client.post("/api/sql/statements", json={"sql": "SELECT 'שלום'; SELECT 2"}).json()["statements"]
+    assert [(s["start"], s["end"]) for s in hebrew] == [(0, 13), (14, 23)]
+
+
+def test_a_statement_with_a_trailing_comment_runs(client):
+    for sql in ["SELECT 1 AS a; -- note", "SELECT 1 AS a -- note", "SELECT 1 AS a /* note */ ;"]:
+        r = client.post("/api/sql/query", json={"sql": sql})
+        assert r.status_code == 200 and r.json()["rows"] == [[1]], sql

@@ -242,6 +242,12 @@ export const api = {
   restoreSchema: (schema: string) =>
     request<void>(`/catalog/hidden/${encodeURIComponent(schema)}`, { method: "DELETE" }),
   sqlTables: () => request<SqlTable[]>("/sql/tables"),
+  /** a script's statements (each without its ";") and where each is in it, from just after the previous ";" to its own */
+  sqlStatements: (sql: string) =>
+    request<{ statements: { sql: string; start: number; end: number }[] }>("/sql/statements", {
+      method: "POST",
+      body: JSON.stringify({ sql }),
+    }),
   sqlQuery: (sql: string, limit = 1000) =>
     request<SqlResult>("/sql/query", { method: "POST", body: JSON.stringify({ sql, limit }) }),
   clickhouseStatus: () => request<ClickHouseStatus>("/clickhouse/status"),

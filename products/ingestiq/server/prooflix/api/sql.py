@@ -479,6 +479,20 @@ def _cell(value: Any) -> Any:
     return str(value)
 
 
+def _statement_text(query: str) -> str:
+    """A statement's text without what DuckDB keeps after it: its ";" and a comment after that
+    (``select 1; -- note``), which would break the statement once it is wrapped in a subquery."""
+    tokens = duckdb.tokenize(query)
+    meaningful = [(at, kind) for at, kind in tokens if kind != duckdb.token_type.comment]
+    if meaningful and meaningful[-1][1] == duckdb.token_type.operator and query[meaningful[-1][0]] == ";":
+        query = query[: meaningful[-1][0]]
+    # a trailing comment with nothing after it would swallow the subquery's closing parenthesis
+    tokens = duckdb.tokenize(query)
+    if tokens and tokens[-1][1] == duckdb.token_type.comment:
+        query = query[: tokens[-1][0]]
+    return query.strip()
+
+
 def _only_select(conn: duckdb.DuckDBPyConnection, sql: str) -> str:
     """The single SELECT statement in sql (without a trailing ";"), or a 400."""
     try:
@@ -491,7 +505,7 @@ def _only_select(conn: duckdb.DuckDBPyConnection, sql: str) -> str:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST, "The SQL editor is read only: only queries that read data are allowed"
         )
-    return statements[0].query.strip().rstrip(";")
+    return _statement_text(statements[0].query)
 
 
 # ------------------------------------------------------------------ routes
@@ -552,6 +566,54 @@ def catalog(paths: CatalogPaths = Depends(get_catalog_paths)) -> list[CatalogSch
             )
         )
     return out
+
+
+MAX_STATEMENTS = 50  # per run of the editor
+
+
+class SqlStatementsIn(BaseModel):
+    sql: str = Field(..., min_length=1, max_length=1_000_000)
+
+
+class SqlStatement(BaseModel):
+    sql: str  # without its ";" and a comment after it
+    start: int  # where its part of the script starts and ends (at its ";"), counted the way the
+    end: int  # browser counts a text (UTF-16 code units), so the editor finds the query at the cursor
+
+
+class SqlStatements(BaseModel):
+    statements: list[SqlStatement]
+
+
+def _utf16_len(raw: bytes) -> int:
+    return len(raw.decode("utf-8", errors="replace").encode("utf-16-le")) // 2
+
+
+def split_script(sql: str) -> list[dict]:
+    """The script's statements, cut at each ";" DuckDB's tokenizer sees (not one in a string, a quoted
+    name or a comment). A part with only comments or blanks is no statement. A statement that doesn't
+    parse is still returned: running it says why, and the others still run."""
+    raw = sql.encode()
+    tokens = duckdb.tokenize(sql)  # offsets in UTF-8 bytes
+    cuts = [at for at, kind in tokens if kind == duckdb.token_type.operator and raw[at : at + 1] == b";"]
+    out, begin = [], 0
+    for cut in [*cuts, len(raw)]:
+        part = raw[begin:cut].decode("utf-8", errors="replace")
+        if any(kind != duckdb.token_type.comment for _, kind in duckdb.tokenize(part)):
+            out.append({"sql": _statement_text(part), "start": _utf16_len(raw[:begin]),
+                        "end": _utf16_len(raw[:cut])})
+        begin = cut + 1
+    return out
+
+
+@router.post("/statements", response_model=SqlStatements)
+def split_statements(body: SqlStatementsIn) -> SqlStatements:
+    """The statements of a script and where each is in it. The editor runs the one at the cursor,
+    or all of them, one by one through ``/query``, which still checks that each only reads."""
+    statements = split_script(body.sql)
+    if len(statements) > MAX_STATEMENTS:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Run at most {MAX_STATEMENTS} statements at a time")
+    return SqlStatements(statements=[SqlStatement(**st) for st in statements])
 
 
 @router.post("/query", response_model=SqlResult)
