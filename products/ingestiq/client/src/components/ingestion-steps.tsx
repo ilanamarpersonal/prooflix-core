@@ -126,6 +126,14 @@ const METHODS: {
 ]
 
 /** "now", "12 min ago", "3 h ago", "2 days ago" */
+/** When a run was: the time today ("2:59:44 PM"), else with the day ("Dec 4, 2:59:44 PM"). */
+function at(iso: string) {
+  const d = new Date(iso)
+  const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" })
+  if (d.toDateString() === new Date().toDateString()) return time
+  return `${d.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`
+}
+
 function ago(iso: string) {
   const min = Math.round((Date.now() - new Date(iso).getTime()) / 60_000)
   if (min < 1) return "now"
@@ -382,7 +390,8 @@ function MethodCard({ m, s, state, going, onChange, action }: CardProps) {
               />
               <Figure
                 label="Last run"
-                value={s.last_run ? ago(s.last_run.at) : "—"}
+                value={s.last_run ? at(s.last_run.at) : "—"}
+                sub={s.last_run ? ago(s.last_run.at) : undefined}
                 tone={s.last_run?.status === "FAILED" ? "text-status-failed" : undefined}
                 title={
                   s.last_run
@@ -434,11 +443,25 @@ function MethodCard({ m, s, state, going, onChange, action }: CardProps) {
   )
 }
 
-function Figure({ label, value, title, tone }: { label: string; value: string; title?: string; tone?: string }) {
+function Figure({
+  label,
+  value,
+  sub,
+  title,
+  tone,
+}: {
+  label: string
+  value: string
+  /** a line under the value ("3 h ago") */
+  sub?: string
+  title?: string
+  tone?: string
+}) {
   return (
     <span className="grid min-w-0 gap-0.5" title={title}>
       <span className="text-muted-foreground truncate text-[11px]">{label}</span>
       <span className={cn("truncate text-sm font-semibold tabular-nums", tone)}>{value}</span>
+      {sub && <span className="text-muted-foreground truncate text-[11px]">{sub}</span>}
     </span>
   )
 }
