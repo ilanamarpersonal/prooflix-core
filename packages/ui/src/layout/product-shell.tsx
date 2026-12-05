@@ -4,6 +4,7 @@ import { ChevronDown, Loader2, PanelLeftClose, PanelLeftOpen } from "lucide-reac
 import prooflixLogo from "../assets/prooflix-logo.svg"
 import prooflixLogoDark from "../assets/prooflix-logo-dark.svg"
 import { IconTile } from "../components/icon-tile"
+import { ResizeDivider } from "../components/resize-divider"
 import { ProductIcon } from "../components/product-icon"
 import { ThemeToggle } from "../components/theme-toggle"
 import { Button } from "../components/ui/button"
@@ -47,6 +48,27 @@ export interface NavGroup {
 
 const COLLAPSED_KEY = "prooflix-sidebar-collapsed"
 const GROUPS_KEY = "prooflix-menu-closed-groups"
+const WIDTH_KEY = "prooflix-sidebar-width"
+/** the open menu's width in px: default, narrowest and widest; dragged narrower than COLLAPSE_BELOW, it collapses */
+const MENU_WIDTH = { default: 224, min: 168, max: 400 }
+const COLLAPSE_BELOW = 112
+
+function loadWidth(): number {
+  try {
+    const w = Number(localStorage.getItem(WIDTH_KEY))
+    return w >= MENU_WIDTH.min && w <= MENU_WIDTH.max ? w : MENU_WIDTH.default
+  } catch {
+    return MENU_WIDTH.default
+  }
+}
+
+function store(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    /* storage unavailable */
+  }
+}
 
 function loadClosedGroups(): Set<string> {
   try {
@@ -104,15 +126,24 @@ export function ProductShell<Id extends string>({
   const [collapsed, setCollapsed] = useState(loadCollapsed)
   const current = product(productId)
 
-  const toggleCollapsed = () =>
-    setCollapsed((c) => {
-      try {
-        localStorage.setItem(COLLAPSED_KEY, c ? "0" : "1")
-      } catch {
-        /* storage unavailable */
-      }
-      return !c
-    })
+  const [width, setWidth] = useState(loadWidth)
+
+  const collapse = (c: boolean) => {
+    setCollapsed(c)
+    store(COLLAPSED_KEY, c ? "1" : "0")
+  }
+  const toggleCollapsed = () => collapse(!collapsed)
+  // drag the bar: narrower than COLLAPSE_BELOW collapses the menu, wider opens it at that width
+  const resizeMenu = (w: number, save = false) => {
+    if (w < COLLAPSE_BELOW) {
+      if (!collapsed) collapse(true)
+      return
+    }
+    const next = Math.min(MENU_WIDTH.max, Math.max(MENU_WIDTH.min, Math.round(w)))
+    if (collapsed) collapse(false)
+    setWidth(next)
+    if (save) store(WIDTH_KEY, String(next))
+  }
 
   return (
     <div className="flex min-h-svh flex-col">
@@ -164,9 +195,10 @@ export function ProductShell<Id extends string>({
         {items.length > 0 && (
           <aside
             className={cn(
-              "bg-sidebar text-sidebar-foreground border-sidebar-border sticky top-14 hidden h-[calc(100svh-3.5rem)] shrink-0 flex-col border-r pt-3 transition-[width] md:flex",
-              collapsed ? "w-14" : "w-56",
+              "bg-sidebar text-sidebar-foreground sticky top-14 hidden h-[calc(100svh-3.5rem)] shrink-0 flex-col pt-3 md:flex",
+              collapsed && "w-14",
             )}
+            style={collapsed ? undefined : { width }}
           >
             <SideNav
               groups={groups}
@@ -192,6 +224,17 @@ export function ProductShell<Id extends string>({
               </Button>
             </div>
           </aside>
+        )}
+        {items.length > 0 && (
+          <ResizeDivider
+            orientation="vertical"
+            className="sticky top-14 hidden h-[calc(100svh-3.5rem)] self-start md:flex"
+            label="Resize the menu"
+            value={collapsed ? 56 : width}
+            onResize={(w) => resizeMenu(w)}
+            onDone={(w) => resizeMenu(w, true)}
+            onReset={() => resizeMenu(MENU_WIDTH.default, true)}
+          />
         )}
 
         <main className="w-full min-w-0 flex-1 p-4 md:p-6">{children}</main>
