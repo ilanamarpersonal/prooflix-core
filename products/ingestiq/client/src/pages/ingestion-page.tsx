@@ -71,7 +71,16 @@ import {
 } from "@/lib/api"
 import { describeCron } from "@/lib/schedule"
 import { Switch } from "@prooflix/ui/components/ui/switch"
-import type { DbConnection, DbKind, IngestionJob, JobMethod, JobTable, Run, SourceTable } from "@/lib/types"
+import type {
+  DbConnection,
+  DbKind,
+  IngestionJob,
+  JobMethod,
+  JobTable,
+  PipelineSummary,
+  Run,
+  SourceTable,
+} from "@/lib/types"
 import { TERMINAL_STATUSES } from "@/lib/types"
 import { usePagination } from "@prooflix/ui/lib/use-pagination"
 import { cn, formatDateTime } from "@/lib/utils"
@@ -339,6 +348,7 @@ function JobsIngestion({ mode }: { mode: ConnectionMethod }) {
     <div className="grid">
       <Step n={1} title={text.connect} description={text.connectText} done={!!connections.data?.length}>
         <ConnectionsCard mode={mode} editing={editingConnection} setEditing={setEditingConnection} />
+        {mode === "stream" && <KafkaProducers kafka={usable.map((c) => c.name)} />}
       </Step>
 
       {mode === "cdc" && (
@@ -2677,4 +2687,110 @@ function Elapsed({ since }: { since: string }) {
   }, [])
   const seconds = Math.max(0, Math.round((now - new Date(since).getTime()) / 1000))
   return <>{seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`}</>
+}
+
+// ------------------------------------------------------------ Kafka test messages
+/**
+ * Pipelines that send messages to a Kafka connection (continuous ones that are not ingestion jobs, such as the
+ * bundle's kafka_test_producer), each with a switch: on starts it, off stops it.
+ */
+function KafkaProducers({ kafka }: { kafka: string[] }) {
+  const pipelines = usePipelines()
+  const jobs = useIngestionJobs()
+  const jobIds = new Set((jobs.data?.jobs ?? []).map((j) => j.id))
+  const producers = (pipelines.data ?? []).filter(
+    (p) => p.valid && p.continuous && !jobIds.has(p.id) && p.connections?.some((c) => kafka.includes(c)),
+  )
+  if (!kafka.length || !pipelines.data) return null
+  return (
+    <Card className="mt-3 gap-0 py-0">
+      <CardHeader className="border-b px-4 py-3">
+        <CardTitle className="text-base">Test messages</CardTitle>
+        <p className="text-muted-foreground text-sm">
+          Producers that send messages to your Kafka topics. Switch one on to have something to ingest.
+        </p>
+      </CardHeader>
+      {producers.length ? (
+        <ul className="divide-y">
+          {producers.map((p) => (
+            <KafkaProducerRow key={p.id} pipeline={p} kafka={kafka} />
+          ))}
+        </ul>
+      ) : (
+        <p className="text-muted-foreground p-4 text-sm">
+          None yet: a continuous pipeline whose task is given a Kafka connection shows here (the assets bundle has
+          kafka_test_producer).
+        </p>
+      )}
+    </Card>
+  )
+}
+
+function KafkaProducerRow({ pipeline, kafka }: { pipeline: PipelineSummary; kafka: string[] }) {
+  const qc = useQueryClient()
+  const canOpenRuns = useCanOpenRuns()
+  const runs = useRuns({ pipeline: pipeline.id, limit: 5 }, true)
+  const active = runs.data?.filter((r) => !TERMINAL_STATUSES.includes(r.status)) ?? []
+  const cancel = useCancelRun()
+  const turn = useMutation({
+    mutationFn: async (on: boolean) => {
+      if (on) await api.startRun(pipeline.id, {})
+      else await Promise.all(active.map((r) => cancel.mutateAsync(r.id)))
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["runs"] }),
+  })
+  const on = turn.isPending ? !!turn.variables : active.length > 0
+  const going = active[0]
+  const topics = pipeline.parameters.topic_prefix
+  return (
+    <li className="flex flex-wrap items-center gap-3 px-4 py-3 text-sm">
+      <Switch
+        checked={on}
+        disabled={turn.isPending}
+        onCheckedChange={(next) => turn.mutate(next)}
+        aria-label={`${on ? "Stop" : "Start"} ${pipeline.name}`}
+        title={on ? "On: sending messages. Turn off to stop." : "Off. Turn on to send messages."}
+      />
+      <div className="grid min-w-0 flex-1 gap-0.5">
+        <span className="flex items-center gap-1.5 font-medium">
+          <span
+            className={cn("size-2 rounded-full", on ? "bg-status-succeeded animate-pulse" : "bg-muted-foreground/40")}
+          />
+          {canOpenRuns ? (
+            <Link to={`/pipelines/${pipeline.id}`} className="hover:underline">
+              {pipeline.name}
+            </Link>
+          ) : (
+            pipeline.name
+          )}
+        </span>
+        {pipeline.description && <span className="text-muted-foreground text-xs">{pipeline.description}</span>}
+        <span className="text-muted-foreground text-xs">
+          to {pipeline.connections?.filter((c) => kafka.includes(c)).join(", ")}
+          {typeof topics === "string" && (
+            <>
+              {" "}
+              · topics <span className="font-mono">{topics}.customers</span>,{" "}
+              <span className="font-mono">{topics}.accounts</span>,{" "}
+              <span className="font-mono">{topics}.transactions</span>
+            </>
+          )}
+        </span>
+        {turn.error && <span className="text-destructive text-xs">Could not switch it: {turn.error.message}</span>}
+      </div>
+      {going ? (
+        <Link
+          to={canOpenRuns ? `/runs/${going.id}` : "#"}
+          onClick={(e) => !canOpenRuns && e.preventDefault()}
+          className={cn("text-xs", canOpenRuns && "hover:underline")}
+        >
+          <Badge variant="outline" className="text-status-running border-status-running/40">
+            <Loader2 className="animate-spin" /> sending · <Elapsed since={going.started_at ?? going.created_at} />
+          </Badge>
+        </Link>
+      ) : (
+        <span className="text-muted-foreground text-xs">off</span>
+      )}
+    </li>
+  )
 }
