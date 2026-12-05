@@ -217,7 +217,7 @@ function HourLine({ s, tone }: { s: MethodStats; tone: Tone }) {
   const points = s.hours.map((h, i) => `${x(i)},${y(value(h))}`).join(" ")
   return (
     <div
-      className="relative h-9"
+      className="relative h-7"
       role="img"
       aria-label={`Last 24 hours: ${s.runs_24h} runs, ${s.failed_24h} failed, ${s.rows_24h} rows`}
       title={`Last 24 hours: ${plural(s.runs_24h, ["run", "runs"])}${s.failed_24h ? `, ${s.failed_24h} failed` : ""}${
@@ -265,7 +265,7 @@ export function MethodPicker({
 }) {
   const byMethod = new Map(stats?.map((s) => [s.method, s]))
   return (
-    <div role="list" aria-label="Ingestion methods" className="grid gap-4 md:grid-cols-2">
+    <div role="list" aria-label="Ingestion methods" className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
       {METHODS.map((m) => {
         const s = byMethod.get(m.id)
         const going = running?.[m.id] ?? 0
