@@ -2200,6 +2200,18 @@ function KafkaJobEditor({
     })
   const update = (topic: string, change: Partial<JobTable>) =>
     setPicked((prev) => new Map(prev).set(topic, { ...prev.get(topic)!, ...change }))
+  // the "All N topics" box: tick every topic (keeping the settings of those already ticked), or untick them all
+  const names = (topics.data ?? []).map((t) => t.name)
+  const allPicked = names.length > 0 && names.every((n) => picked.has(n))
+  const somePicked = names.some((n) => picked.has(n))
+  const toggleAll = () =>
+    setPicked((prev) => {
+      const next = new Map(prev)
+      for (const n of names)
+        if (allPicked) next.delete(n)
+        else if (!next.has(n)) next.set(n, { source: n, target: slug(n), columns: [], watermark: null, format: "json" })
+      return next
+    })
   const submit = () =>
     save.mutate(
       {
@@ -2297,6 +2309,21 @@ function KafkaJobEditor({
           ) : (
             <div className="max-h-[28rem] overflow-y-auto rounded-md border">
               {topics.data?.length === 0 && <p className="text-muted-foreground p-3">The cluster has no topics.</p>}
+              {names.length > 1 && (
+                <label className="bg-muted/40 sticky top-0 z-10 flex items-center gap-2 border-b px-3 py-1.5 text-sm">
+                  <input
+                    type="checkbox"
+                    className="accent-primary size-4"
+                    aria-label="Select all topics"
+                    checked={allPicked}
+                    ref={(el) => {
+                      if (el) el.indeterminate = somePicked && !allPicked
+                    }}
+                    onChange={toggleAll}
+                  />
+                  <span className="font-medium">All {names.length} topics</span>
+                </label>
+              )}
               {topics.data?.map((t) => {
                 const chosen = picked.get(t.name)
                 return (
