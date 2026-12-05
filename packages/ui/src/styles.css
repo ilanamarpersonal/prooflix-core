@@ -29,7 +29,7 @@
   --sidebar: oklch(0.985 0 0);
   --sidebar-foreground: oklch(0.145 0 0);
   --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-border: oklch(0.922 0 0);
+  --sidebar-border: oklch(0.85 0 0); /* darker than --border: the line between the menu and the page */
 
   /* status colors used by badges and the DAG view */
   --status-running: oklch(0.62 0.17 250);
@@ -71,7 +71,7 @@
   --sidebar: oklch(0.205 0 0);
   --sidebar-foreground: oklch(0.985 0 0);
   --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-border: oklch(1 0 0 / 18%);
 
   --status-pending: oklch(0.45 0 0);
 
