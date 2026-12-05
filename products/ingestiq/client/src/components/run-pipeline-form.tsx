@@ -64,16 +64,19 @@ function toValue(spec: ParameterSpec, text: string): unknown {
 export function RunPipelineForm({
   pipelineId,
   parameters,
+  initial = {},
   onDone,
 }: {
   pipelineId: string
   parameters: Record<string, ParameterSpec>
+  /** values to start the form with, over the defaults */
+  initial?: Record<string, unknown>
   onDone?: () => void
 }) {
   const navigate = useNavigate()
   const start = useStartRun()
   const [values, setValues] = useState<Record<string, string>>(() =>
-    Object.fromEntries(Object.entries(parameters).map(([k, p]) => [k, toText(p.default)])),
+    Object.fromEntries(Object.entries(parameters).map(([k, p]) => [k, toText(k in initial ? initial[k] : p.default)])),
   )
   const [touched, setTouched] = useState(false)
   const problems = Object.fromEntries(Object.entries(parameters).map(([k, p]) => [k, problem(p, values[k] ?? "")]))

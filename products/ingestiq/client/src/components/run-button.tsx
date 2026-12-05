@@ -129,11 +129,25 @@ export function RunButton({
       )}
       {panel && anchor && (
         <ParametersPanel anchor={anchor} ignore={group.current} onClose={() => setPanel(false)}>
-          <RunPipelineForm pipelineId={pipeline.id} parameters={specs} onDone={() => setPanel(false)} />
+          <RunPipelineForm
+            pipelineId={pipeline.id}
+            parameters={specs}
+            initial={parameters}
+            onDone={() => setPanel(false)}
+          />
         </ParametersPanel>
       )}
     </>
   )
+}
+
+/** Where a popup opens: below the button, or above it when there isn't room below (the button is low on the page). */
+function placement(anchor: DOMRect, height: number) {
+  const below = window.innerHeight - anchor.bottom - 12
+  const above = anchor.top - 12
+  return below >= height || below >= above
+    ? { top: anchor.bottom + 4, maxHeight: below }
+    : { bottom: window.innerHeight - anchor.top + 4, maxHeight: above }
 }
 
 function RunMenu({
@@ -155,7 +169,7 @@ function RunMenu({
       ref={box}
       role="menu"
       className="bg-popover text-popover-foreground fixed z-50 min-w-52 rounded-md border p-1 shadow-md"
-      style={{ left: Math.max(8, anchor.right - 208), top: anchor.bottom + 4 }}
+      style={{ left: Math.max(8, anchor.right - 208), ...placement(anchor, 48) }}
     >
       <button
         type="button"
@@ -193,7 +207,7 @@ function ParametersPanel({
       role="dialog"
       aria-label="Run with parameters"
       className="bg-popover text-popover-foreground fixed z-50 overflow-y-auto rounded-md border p-3 shadow-lg"
-      style={{ left, top: anchor.bottom + 4, width, maxHeight: `calc(100vh - ${anchor.bottom + 16}px)` }}
+      style={{ left, width, ...placement(anchor, 360) }}
     >
       {children}
     </div>,
