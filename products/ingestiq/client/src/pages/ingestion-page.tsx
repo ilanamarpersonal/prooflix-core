@@ -1998,6 +1998,14 @@ function useCanOpenRuns(): boolean {
 /** Whether a connection's database can be captured: each requirement, and the statement that fixes it. */
 function CdcReadiness({ connection }: { connection: DbConnection }) {
   const check = useCdcCheck(connection.name)
+  // A check takes milliseconds and usually finds the same answer: keep the spinner a moment and show when it ran.
+  const [checking, setChecking] = useState(false)
+  const recheck = async () => {
+    setChecking(true)
+    await Promise.all([check.refetch(), new Promise((done) => setTimeout(done, 700))])
+    setChecking(false)
+  }
+  const busy = checking || check.isFetching
   return (
     <div className="rounded-md border">
       <div className="flex items-center gap-2 border-b px-3 py-2 text-sm">
@@ -2013,15 +2021,14 @@ function CdcReadiness({ connection }: { connection: DbConnection }) {
               <XCircle /> not ready
             </Badge>
           ))}
-        <Button
-          size="sm"
-          variant="ghost"
-          className="ml-auto"
-          onClick={() => check.refetch()}
-          disabled={check.isFetching}
-          title="Check again"
-        >
-          <RefreshCw className={check.isFetching ? "animate-spin" : undefined} /> Check
+        <span className="text-muted-foreground ml-auto text-xs whitespace-nowrap" aria-live="polite">
+          {busy
+            ? "Checking…"
+            : check.dataUpdatedAt > 0 &&
+              `Checked ${new Date(check.dataUpdatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`}
+        </span>
+        <Button size="sm" variant="outline" onClick={recheck} disabled={busy} title="Check again">
+          <RefreshCw className={busy ? "animate-spin" : undefined} /> {busy ? "Checking" : "Check"}
         </Button>
       </div>
       {check.error ? (

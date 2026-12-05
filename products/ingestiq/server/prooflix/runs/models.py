@@ -85,10 +85,11 @@ class Run(BaseModel):
     depth: int = 0
     tasks: dict[str, TaskRun] = Field(default_factory=dict)
     # what started the run: "manual" (UI, the session API or CLI), "api" (the token-signed trigger API,
-    # /api/v1), "schedule", or "pipeline" (a parent run)
+    # /api/v1), "schedule", "continuous", "resumed" (started again after a server stop) or "pipeline" (a parent run)
     trigger: str = "manual"
     triggered_by: str | None = None  # the user who started it (an api run: the token's user), when known
     scheduled_for: datetime | None = None  # the cron time a scheduled run was due
+    resumed_from: str | None = None  # a resumed run: the run the server stop ended
 
     @property
     def is_root(self) -> bool:

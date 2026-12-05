@@ -16,6 +16,11 @@ a schedule takes effect on the next tick without a restart, and six-field
 A pipeline with ``continuous: true`` has no schedule: its run lasts until it is stopped. The scheduler
 starts it again (``trigger = "continuous"``) when its run fails (after a wait that grows while it keeps
 failing) or was ended by a server shutdown or crash, but not after Stop, and not before its first run.
+
+Any other run that a server stop or crash ended is started again once, when the scheduler starts
+(``trigger = "resumed"``, ``resumed_from`` = the ended run), with the same parameters: if it was still the
+pipeline's latest run and ended less than a day ago. A resumed run that is itself ended starts again the
+same way at the next start.
 """
 
 from __future__ import annotations
@@ -29,7 +34,8 @@ from datetime import datetime, timedelta, timezone
 from ..pipelines import Workspace
 from ..pipelines.cron import Cron
 from ..runs import RunStore
-from ..runs.models import RunStatus
+from ..runs.models import Run, RunStatus
+from ..runs.store import INTERRUPTED_ERROR
 from .executor import SHUTDOWN_ERROR, PipelineExecutor
 
 log = logging.getLogger(__name__)
@@ -38,6 +44,7 @@ TICK_SECONDS = 1.0  # schedules can be seconds apart
 CONTINUOUS_FIRST_DELAY = 30  # seconds before a failed continuous pipeline starts again
 CONTINUOUS_MAX_DELAY = 600  # the wait doubles while it keeps failing, up to this
 CONTINUOUS_HEALTHY_SECONDS = 600  # a run that lasted this long resets the wait
+RESUME_WITHIN = timedelta(days=1)  # a run a server stop ended longer ago than this is not started again
 
 
 def utcnow() -> datetime:
@@ -97,7 +104,44 @@ class Scheduler:
             await asyncio.gather(self._task, return_exceptions=True)
             self._task = None
 
+    def stopped_by_server(self, run: Run) -> bool:
+        """Whether a server shutdown (cancelled) or crash (left running, failed at start) ended the run."""
+        return (run.status == RunStatus.CANCELLED and run.error == SHUTDOWN_ERROR) or (
+            run.status == RunStatus.FAILED and run.error == INTERRUPTED_ERROR
+        )
+
+    def resume_interrupted(self) -> list[str]:
+        """Start again, once, each pipeline whose latest run a server stop ended. Returns the new runs' ids.
+
+        Continuous pipelines are left to ``tick`` (they start again on their own); a run that ended more than a
+        day ago, or that a later run of its pipeline came after, is left as it is.
+        """
+        now = self.clock()
+        started: list[str] = []
+        for pid, definition in self.workspace.load_all().items():
+            if not definition.valid or definition.spec is None or definition.spec.continuous:
+                continue
+            runs = self.store.list(pipeline=pid, root_only=True, limit=1)
+            last = runs[0] if runs else None
+            if last is None or not self.stopped_by_server(last):
+                continue
+            if last.ended_at and now - last.ended_at > RESUME_WITHIN:
+                continue
+            try:
+                run = self.executor.start(pid, last.parameters, trigger="resumed", triggered_by=last.triggered_by,
+                                          resumed_from=last.id)
+            except Exception as exc:  # the pipeline changed since (a parameter removed, say): leave it ended
+                log.warning("Could not start %s again after the server stop: %s", pid, exc)
+                continue
+            log.info("Started %s again (run %s) after the server stop ended run %s", pid, run.id, last.id)
+            started.append(run.id)
+        return started
+
     async def _loop(self) -> None:
+        try:
+            self.resume_interrupted()
+        except Exception:
+            log.exception("Starting interrupted runs again failed")
         while True:
             try:
                 self.tick()
@@ -120,7 +164,7 @@ class Scheduler:
         if not runs or any(not r.status.terminal for r in runs):
             return None
         last = runs[0]
-        if last.status == RunStatus.CANCELLED and last.error != SHUTDOWN_ERROR:
+        if last.status == RunStatus.CANCELLED and not self.stopped_by_server(last):
             return None  # stopped by hand
         if last.status not in (RunStatus.FAILED, RunStatus.CANCELLED):
             return None  # a continuous task that returned on its own: it was told to stop

@@ -1,5 +1,5 @@
 import { Link } from "react-router"
-import { AlarmClock, CircleAlert, CornerDownRight, MousePointerClick } from "lucide-react"
+import { AlarmClock, CircleAlert, CornerDownRight, MousePointerClick, RotateCcw } from "lucide-react"
 
 import { Pager } from "@prooflix/ui/components/pager"
 import { StatusBadge } from "@/components/status-badge"
@@ -95,6 +95,15 @@ function TriggerLabel({ run }: { run: Run }) {
     return (
       <span className="inline-flex items-center gap-1" title={`due ${formatDateTime(run.scheduled_for)}`}>
         <AlarmClock className="text-primary size-3.5" /> scheduled
+      </span>
+    )
+  if (run.trigger === "resumed")
+    return (
+      <span
+        className="inline-flex items-center gap-1"
+        title={`Started again after the server stop ended run ${run.resumed_from ?? ""}`}
+      >
+        <RotateCcw className="text-primary size-3.5" /> resumed
       </span>
     )
   if (run.trigger === "pipeline" || run.parent_run_id)

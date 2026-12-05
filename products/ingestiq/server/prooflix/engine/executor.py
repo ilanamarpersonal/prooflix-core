@@ -89,6 +89,7 @@ class PipelineExecutor:
         trigger: str = "manual",
         scheduled_for: datetime | None = None,
         triggered_by: str | None = None,
+        resumed_from: str | None = None,
     ) -> tuple[Run, PipelineSpec]:
         """Validate the pipeline and parameters and create a PENDING run record."""
         defs = self.workspace.load_all()
@@ -115,6 +116,7 @@ class PipelineExecutor:
             trigger="pipeline" if parent else trigger,
             scheduled_for=scheduled_for,
             triggered_by=triggered_by,
+            resumed_from=resumed_from,
         )
         run.root_run_id = parent.root_run_id if parent else run.id
         for task in spec.tasks:
@@ -136,10 +138,11 @@ class PipelineExecutor:
         trigger: str = "manual",
         scheduled_for: datetime | None = None,
         triggered_by: str | None = None,
+        resumed_from: str | None = None,
     ) -> Run:
         """Create a run and execute it in the background. Must be called on the event loop."""
         run, spec = self.prepare(pipeline_id, parameters, trigger=trigger, scheduled_for=scheduled_for,
-                                 triggered_by=triggered_by)
+                                 triggered_by=triggered_by, resumed_from=resumed_from)
         self._launch(run, spec)
         return run
 

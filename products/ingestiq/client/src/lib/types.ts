@@ -139,12 +139,14 @@ export interface Run {
   root_run_id: string | null
   depth: number
   tasks: Record<string, TaskRun>
-  /** what started it: "manual", "api" (the trigger API), "schedule" or "pipeline" (a parent run) */
+  /** what started it: "manual", "api" (the trigger API), "schedule", "continuous", "resumed" or "pipeline" */
   trigger?: string
   /** the user who started it, when known (an api run: the token's user) */
   triggered_by?: string | null
   /** for scheduled runs: the cron time it was due */
   scheduled_for?: string | null
+  /** for resumed runs: the run a server stop ended, which this one started again */
+  resumed_from?: string | null
 }
 
 export interface RunTree extends Run {

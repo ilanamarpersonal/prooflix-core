@@ -13,6 +13,8 @@ from .models import Run, RunStatus, utcnow
 
 log = logging.getLogger(__name__)
 
+INTERRUPTED_ERROR = "Interrupted: the server stopped while this run was active"
+
 
 class RunStore:
     def __init__(self, directory: Path | None = None):
@@ -41,7 +43,7 @@ class RunStore:
                 if run.status.terminal:
                     continue
                 run.status = RunStatus.FAILED
-                run.error = "Interrupted: the server stopped while this run was active"
+                run.error = INTERRUPTED_ERROR
                 run.ended_at = run.ended_at or utcnow()
                 for task in run.tasks.values():
                     if not task.status.terminal:

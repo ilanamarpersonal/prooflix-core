@@ -367,3 +367,43 @@ def test_a_continuous_pipeline_has_no_schedule(ws_factory):
     ws_factory.add("both", "continuous: true\ntasks:\n  - key: a\n    type: shell\n    command: 'true'\n"
                            "schedule:\n  cron: '* * * * *'\n")
     assert not Workspace(ws_factory.root).load("both").valid
+
+
+def test_a_run_the_server_stop_ended_starts_again_once(ws_factory):
+    (ws_factory.root / "src" / "looptask.py").write_text(LOOP_PY)
+    ws_factory.add("job", "parameters:\n  fail: false\ntasks:\n  - key: a\n    type: python\n"
+                   "    entrypoint: looptask:run\n    parameters:\n      fail: ${params.fail}\n")
+    ws = Workspace(ws_factory.root)
+    clock = Clock(utc(2026, 11, 10, 10, 0))
+
+    async def scenario():
+        scheduler, executor, store = _scheduler(ws, clock)
+        stopped = executor.start("job", {"fail": False}, triggered_by="admin")
+        await asyncio.sleep(0.2)
+        executor.cancel(stopped.id)  # Stop by hand: not started again
+        await _drain(executor)
+        assert scheduler.resume_interrupted() == []
+
+        ended = executor.start("job", {"fail": False}, triggered_by="admin")
+        await asyncio.sleep(0.2)
+        await executor.shutdown()  # the server stops
+        clock.now = store.get(ended.id).ended_at
+        after = Scheduler(ws, PipelineExecutor(ws, store), store, clock=clock)
+        resumed_id, = after.resume_interrupted()
+        resumed = store.get(resumed_id)
+        assert (resumed.trigger, resumed.resumed_from, resumed.triggered_by) == ("resumed", ended.id, "admin")
+        assert resumed.parameters == {"fail": False}
+        assert after.resume_interrupted() == []  # once: it is the latest run now
+        await asyncio.sleep(0.2)
+        after.executor.cancel(resumed_id)
+        await _drain(after.executor)
+
+        # a crash leaves a run going; the next start marks it failed and starts it again, unless it is old
+        crashed = after.executor.prepare("job", {"fail": False})[0]
+        assert store.recover_interrupted() == 1
+        clock.now = store.get(crashed.id).ended_at + timedelta(days=2)
+        assert Scheduler(ws, PipelineExecutor(ws, store), store, clock=clock).resume_interrupted() == []
+        clock.now -= timedelta(days=2)
+        assert len(Scheduler(ws, PipelineExecutor(ws, store), store, clock=clock).resume_interrupted()) == 1
+
+    asyncio.run(scenario())

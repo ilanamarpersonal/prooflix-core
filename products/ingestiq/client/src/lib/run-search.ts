@@ -5,6 +5,7 @@ const TRIGGER_WORDS: Record<string, string> = {
   schedule: "scheduled schedule",
   pipeline: "sub-pipeline subpipeline child",
   manual: "manual",
+  resumed: "resumed restarted server stop",
 }
 
 /** Everything a run can be found by, lowercase. */
