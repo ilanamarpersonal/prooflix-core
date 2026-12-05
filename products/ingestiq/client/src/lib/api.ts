@@ -299,11 +299,12 @@ export const useTaskCode = (id: string, task: string | null) =>
     enabled: !!task,
   })
 
-export const useRuns = (params: { pipeline?: string; rootOnly?: boolean; limit?: number } = {}) =>
+/** `often`: check every second even while nothing runs (a scheduled or continuous job: its runs are often short) */
+export const useRuns = (params: { pipeline?: string; rootOnly?: boolean; limit?: number } = {}, often = false) =>
   useQuery({
     queryKey: ["runs", params],
     queryFn: () => api.listRuns(params),
-    refetchInterval: (q) => (q.state.data?.some(isActive) ? POLL_MS : 5000),
+    refetchInterval: (q) => (often || q.state.data?.some(isActive) ? POLL_MS : 5000),
   })
 
 export const useRunTree = (id: string) =>

@@ -13,7 +13,7 @@ import { RunsTable } from "@/components/runs-table"
 import { TaskActionsMenu, type TaskAction } from "@/components/task-actions-menu"
 import { StatusBadge } from "@/components/status-badge"
 import { TaskTypeIcon } from "@/components/task-type-icon"
-import { RunningBadge, isRunActive } from "@/components/running-badge"
+import { RunningBadge, isRunActive, useJustRan } from "@/components/running-badge"
 import { StopButton } from "@/components/stop-button"
 import { TaskCodeView } from "@/components/task-code-view"
 import { TriggerCard } from "@/components/trigger-card"
@@ -24,19 +24,22 @@ import { Skeleton } from "@prooflix/ui/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@prooflix/ui/components/ui/tabs"
 import { ApiError, useDeletePipeline, usePipeline, useRunTree, useRuns } from "@/lib/api"
 import type { RunStatus } from "@/lib/types"
-import { cn, formatDateTime } from "@/lib/utils"
+import { cn, formatDateTime, formatDuration } from "@/lib/utils"
 
 export function PipelineDetailPage() {
   const { pipelineId = "" } = useParams()
   const navigate = useNavigate()
   const { data: pipeline, isLoading, error } = usePipeline(pipelineId)
-  const runs = useRuns({ pipeline: pipelineId, rootOnly: false })
+  // a pipeline that starts on its own: watch every second, so its short runs show as running
+  const startsByItself = !!pipeline?.schedule?.enabled || !!pipeline?.spec?.continuous
+  const runs = useRuns({ pipeline: pipelineId, rootOnly: false }, startsByItself)
   const del = useDeletePipeline()
   const [params] = useSearchParams()
   const [selected, setSelected] = useState<string | null>(null)
   // a run of this pipeline that is (or was, on this visit) running: its printout shows under the graph
   const activeId = runs.data?.find((r) => r.pipeline === pipelineId && isRunActive(r))?.id
   const [watched, setWatched] = useState<string | null>(null)
+  const justRan = useJustRan(runs.data?.find((r) => r.pipeline === pipelineId && r.depth === 0))
   useEffect(() => {
     if (activeId) setWatched(activeId)
   }, [activeId])
@@ -52,6 +55,7 @@ export function PipelineDetailPage() {
   const activeRuns = runs.data?.filter((r) => r.pipeline === pipeline.id && isRunActive(r)) ?? []
   const running = activeRuns[0]
   const shown = running ?? latest // the run the card shows
+  const pulse = !running && justRan ? justRan : null
   // while a run is going, the graph shows each task's live status (the runs list polls every second)
   const liveStatuses = running
     ? (Object.fromEntries(Object.entries(running.tasks).map(([k, t]) => [k, t.status])) as Record<string, RunStatus>)
@@ -131,7 +135,7 @@ export function PipelineDetailPage() {
         <ValidationErrors errors={pipeline.errors} />
         {pipeline.valid && <TriggerCard pipeline={pipeline} />}
         {shown && (
-          <Card className={cn("py-3", running && "border-status-running/50 bg-status-running/5")}>
+          <Card className={cn("py-3", (running || pulse) && "border-status-running/50 bg-status-running/5")}>
             <CardContent className="flex flex-wrap items-center gap-3 px-4 text-sm">
               <span className="font-medium">
                 {running
@@ -141,6 +145,12 @@ export function PipelineDetailPage() {
                   : "Latest run"}
               </span>
               <StatusBadge status={shown.status} />
+              {pulse && (
+                <span className="text-status-running flex items-center gap-1.5 font-medium">
+                  <Loader2 className="size-3.5 animate-spin" />
+                  just ran · {formatDuration(pulse.started_at, pulse.ended_at)}
+                </span>
+              )}
               <span className="text-muted-foreground">
                 <span className="font-mono">{shown.id}</span> · {running ? "started " : ""}
                 {formatDateTime(shown.started_at ?? shown.created_at)}

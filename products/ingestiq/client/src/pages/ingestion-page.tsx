@@ -37,7 +37,7 @@ import {
 import { METHOD_TITLE, useMethodActivity, type MethodActivity } from "@/components/ingestion-activity"
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { Pager } from "@prooflix/ui/components/pager"
-import { activeRunsByPipeline } from "@/components/running-badge"
+import { activeRunsByPipeline, useJustRan } from "@/components/running-badge"
 import { PageHeader } from "@prooflix/ui/app/page-header"
 import { StatusBadge } from "@/components/status-badge"
 import { StopButton } from "@/components/stop-button"
@@ -724,7 +724,7 @@ function JobRow({
   editing: boolean
 }) {
   const navigate = useNavigate()
-  const runs = useRuns({ pipeline: job.id, limit: 5 })
+  const runs = useRuns({ pipeline: job.id, limit: 5 }, !!job.schedule?.enabled || !!job.continuous)
   const qc = useQueryClient()
   const canOpenRuns = useCanOpenRuns()
   const start = useMutation({
@@ -773,9 +773,10 @@ function JobRow({
   // processing: a run of the job is going, or one is being started (shown before the next refresh finds it)
   const going = active?.[0]
   const busy = start.isPending || !!going
+  const justRan = useJustRan(last) // a scheduled run shorter than the refresh: a moment's spinner
   const s = job.schedule
   return (
-    <TableRow className={cn((editing || selected) && "bg-accent/40", busy && "bg-status-running/5")}>
+    <TableRow className={cn((editing || selected) && "bg-accent/40", (busy || justRan) && "bg-status-running/5")}>
       <TableCell>
         <input
           type="checkbox"
@@ -788,7 +789,9 @@ function JobRow({
       </TableCell>
       <TableCell>
         <span className="flex items-center gap-1.5">
-          {busy && <Loader2 className="text-status-running size-3.5 shrink-0 animate-spin" aria-label="processing" />}
+          {(busy || justRan) && (
+            <Loader2 className="text-status-running size-3.5 shrink-0 animate-spin" aria-label="processing" />
+          )}
           {canOpenRuns ? (
             <Link to={`/pipelines/${job.id}`} className="font-medium hover:underline">
               {job.name}

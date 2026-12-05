@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react"
 import { Link } from "react-router"
 import { Loader2 } from "lucide-react"
 
@@ -6,6 +7,27 @@ import { TERMINAL_STATUSES, type Run } from "@/lib/types"
 import { cn, formatDateTime } from "@/lib/utils"
 
 export const isRunActive = (r: Run) => !TERMINAL_STATUSES.includes(r.status)
+
+/**
+ * The run that has just finished, for 1.5 s after the runs list first shows it ended (in the last few seconds).
+ * A scheduled job's runs can be shorter than the list's refresh, so "running" alone would rarely show.
+ */
+export function useJustRan(latest: Run | undefined): Run | null {
+  const [shown, setShown] = useState<Run | null>(null)
+  const seen = useRef<string | null>(null)
+  useEffect(() => {
+    if (!latest || isRunActive(latest) || !latest.ended_at) return
+    const first = seen.current === null
+    if (seen.current === latest.id) return
+    seen.current = latest.id
+    // not on the first load (that run may be old), and only a run that ended moments ago
+    if (first || Date.now() - new Date(latest.ended_at).getTime() > 4000) return
+    setShown(latest)
+    const timer = setTimeout(() => setShown(null), 1500)
+    return () => clearTimeout(timer)
+  }, [latest])
+  return shown
+}
 
 /** Runs still going, grouped by pipeline id (newest first, as the runs list is). */
 export function activeRunsByPipeline(runs: Run[] | undefined): Map<string, Run[]> {
