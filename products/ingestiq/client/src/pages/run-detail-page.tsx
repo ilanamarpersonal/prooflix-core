@@ -1,6 +1,16 @@
 import { useEffect, useMemo, useState } from "react"
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router"
-import { ArrowUpRight, FileCode2, List, PanelRightOpen, RotateCw, ScrollText, Square, Workflow } from "lucide-react"
+import {
+  ArrowLeft,
+  ArrowUpRight,
+  FileCode2,
+  List,
+  PanelRightOpen,
+  RotateCw,
+  ScrollText,
+  Square,
+  Workflow,
+} from "lucide-react"
 
 import { AiAssistSlot, useAiAssistDock } from "@prooflix/ui/ai-assist/dock"
 import { AiAssistRunPanel } from "@/components/ai-assist-run-panel"
@@ -19,6 +29,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@prooflix/ui/component
 import { Skeleton } from "@prooflix/ui/components/ui/skeleton"
 import { useCancelRun, usePipeline, usePipelines, useRunTree, useStartRun } from "@/lib/api"
 import { TERMINAL_STATUSES, type GraphEdge, type GraphNode, type RunStatus } from "@/lib/types"
+import { usePreviousScreen } from "@/lib/previous-screen"
 import { formatDateTime, formatDuration } from "@/lib/utils"
 
 const SIDE_WIDTH_KEY = "prooflix-run-side-width"
@@ -129,6 +140,7 @@ export function RunDetailPage() {
 
   return (
     <>
+      <BackButton run={run} />
       <PageHeader
         eyebrow={
           run.parent_run_id ? (
@@ -295,5 +307,24 @@ export function RunDetailPage() {
         </div>
       </div>
     </>
+  )
+}
+
+/** Back to the screen the run was opened from; opened directly, to its parent run or its pipeline. */
+function BackButton({
+  run,
+}: {
+  run: { pipeline: string; pipeline_name?: string | null; parent_run_id: string | null }
+}) {
+  const navigate = useNavigate()
+  const back = usePreviousScreen(
+    run.parent_run_id
+      ? { to: `/runs/${run.parent_run_id}`, label: `Back to run ${run.parent_run_id}` }
+      : { to: `/pipelines/${run.pipeline}`, label: `Back to ${run.pipeline_name ?? run.pipeline}` },
+  )
+  return (
+    <Button variant="ghost" size="sm" className="text-muted-foreground -ml-2 mb-3" onClick={() => navigate(back.to)}>
+      <ArrowLeft /> {back.label}
+    </Button>
   )
 }

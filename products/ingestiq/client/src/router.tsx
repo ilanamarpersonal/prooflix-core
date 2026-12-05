@@ -4,6 +4,7 @@ import { ProductApp } from "@prooflix/ui/app/product-app"
 import { useIngestiqBusy } from "@/components/ingestion-activity"
 
 import { useIngestiqCommands } from "@/lib/commands"
+import { ScreenTracker } from "@/lib/previous-screen"
 import { AlertsPage } from "@/pages/alerts-page"
 import { CatalogPage } from "@/pages/catalog-page"
 import { ClickHousePage } from "@/pages/clickhouse-page"
@@ -23,12 +24,15 @@ export const router = createBrowserRouter(
     {
       path: "/",
       element: (
-        <ProductApp
-          productId="ingestiq"
-          useCommands={useIngestiqCommands}
-          useBusy={useIngestiqBusy}
-          alwaysHome={["pipelines"]}
-        />
+        <>
+          <ScreenTracker />
+          <ProductApp
+            productId="ingestiq"
+            useCommands={useIngestiqCommands}
+            useBusy={useIngestiqBusy}
+            alwaysHome={["pipelines"]}
+          />
+        </>
       ),
       children: [
         // Pipelines tab (runs open inside it)
