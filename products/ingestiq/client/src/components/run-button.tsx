@@ -41,12 +41,15 @@ export function RunButton({
   size = "default",
   variant = "default",
   openParameters = false,
+  parameters = {},
 }: {
   pipeline: { id: string; valid: boolean; parameter_specs: Record<string, ParameterSpec> }
   size?: "default" | "sm"
   variant?: "default" | "outline"
   /** open the parameters panel at first (a link with ?run=1) */
   openParameters?: boolean
+  /** values Run starts the run with, over the pipeline's defaults */
+  parameters?: Record<string, unknown>
 }) {
   const navigate = useNavigate()
   const start = useStartRun()
@@ -72,7 +75,7 @@ export function RunButton({
 
   const run = () => {
     if (needsValues) return openPanel()
-    start.mutate({ id: pipeline.id, parameters: {} }, { onSuccess: (r) => navigate(`/runs/${r.id}`) })
+    start.mutate({ id: pipeline.id, parameters }, { onSuccess: (r) => navigate(`/runs/${r.id}`) })
   }
 
   const disabledTitle = !pipeline.valid ? "Fix the pipeline's errors to run it" : undefined
@@ -91,7 +94,11 @@ export function RunButton({
               ? `Could not start: ${start.error.message}`
               : needsValues
                 ? "Run: asks for the required parameters first"
-                : "Run with the default parameters")
+                : Object.keys(parameters).length
+                  ? `Run with ${Object.entries(parameters)
+                      .map(([k, v]) => `${k} = ${JSON.stringify(v)}`)
+                      .join(", ")}`
+                  : "Run with the default parameters")
           }
         >
           <span className="contents">{start.isPending ? <Loader2 className="animate-spin" /> : <Play />}</span> Run

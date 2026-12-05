@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react"
 import { Link } from "react-router"
 import { AlarmClock, FileStack, FolderOpen, RefreshCw } from "lucide-react"
 
@@ -59,6 +60,60 @@ function formatSize(bytes: number) {
 /** A pipeline reads the shared folder when it declares a source_dir parameter (Bronze does). */
 export const readsFolder = (p: PipelineSummary) => "source_dir" in p.parameters
 
+/** It can read only some of the sub-folders when it also declares a tables parameter (Bronze does). */
+const picksTables = (p: PipelineSummary) => "tables" in p.parameter_specs
+
+const PICKED_KEY = "prooflix.folder-ingestion.tables"
+
+/** The sub-folders chosen to ingest, kept in the browser: null is all of them (new ones included). */
+function usePickedTables() {
+  const [picked, setPicked] = useState<string[] | null>(() => {
+    try {
+      const v = JSON.parse(localStorage.getItem(PICKED_KEY) ?? "null")
+      return Array.isArray(v) ? v.map(String) : null
+    } catch {
+      return null
+    }
+  })
+  useEffect(() => {
+    try {
+      if (picked === null) localStorage.removeItem(PICKED_KEY)
+      else localStorage.setItem(PICKED_KEY, JSON.stringify(picked))
+    } catch {
+      /* storage unavailable */
+    }
+  }, [picked])
+  return [picked, setPicked] as const
+}
+
+/** A checkbox that can show "some" (indeterminate), which only the DOM property sets. */
+function Check({
+  checked,
+  some,
+  label,
+  onChange,
+}: {
+  checked: boolean
+  some?: boolean
+  label: string
+  onChange: () => void
+}) {
+  const ref = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (ref.current) ref.current.indeterminate = !!some && !checked
+  }, [some, checked])
+  return (
+    <input
+      ref={ref}
+      type="checkbox"
+      className="accent-primary size-4 align-middle"
+      aria-label={label}
+      checked={checked}
+      onChange={onChange}
+    />
+  )
+}
+
 /**
  * Ingestion from a shared folder, in three steps: choose the folder (source/ links to it), check the tables
  * found in it, and run or schedule the pipeline that reads it.
@@ -71,6 +126,14 @@ export function FolderIngestion() {
   const tables = tablesOf(source)
   const readers = (pipelines.data ?? []).filter(readsFolder)
   const chosen = !!folder.data && (folder.data.origin !== "default" || tables.length > 0)
+  const [picked, setPicked] = usePickedTables()
+  const names = tables.map((t) => t.name)
+  const selected = picked === null ? names : names.filter((n) => picked.includes(n))
+  const all = picked === null || (names.length > 0 && selected.length === names.length)
+  const toggle = (name: string) => {
+    const next = selected.includes(name) ? selected.filter((n) => n !== name) : [...selected, name]
+    setPicked(next.length === names.length ? null : next)
+  }
 
   return (
     <div className="grid">
@@ -85,14 +148,15 @@ export function FolderIngestion() {
 
       <Step
         n={2}
-        title="Check the tables in it"
+        title="Choose the tables to ingest"
         description={
           <>
             Each sub-folder is a table: <code className="font-mono text-xs">accounts/*.avro</code> becomes{" "}
-            <code className="font-mono text-xs">&lt;tenant&gt;.bronze.accounts</code>. Add new data as new files.
+            <code className="font-mono text-xs">&lt;tenant&gt;.bronze.accounts</code>. Tick the ones to ingest, or All.
+            Add new data as new files.
           </>
         }
-        done={tables.length > 0}
+        done={selected.length > 0}
       >
         <div className="overflow-hidden rounded-md border">
           <div className="flex items-center gap-2 border-b px-3 py-2">
@@ -123,6 +187,14 @@ export function FolderIngestion() {
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead className="w-10">
+                    <Check
+                      checked={all}
+                      some={selected.length > 0}
+                      label="Ingest all the tables"
+                      onChange={() => setPicked(all ? [] : null)}
+                    />
+                  </TableHead>
                   <TableHead>Table</TableHead>
                   <TableHead>Files</TableHead>
                   <TableHead>Size</TableHead>
@@ -131,7 +203,21 @@ export function FolderIngestion() {
               </TableHeader>
               <TableBody>
                 {tables.map((t) => (
-                  <TableRow key={t.name}>
+                  <TableRow
+                    key={t.name}
+                    data-state={selected.includes(t.name) ? "selected" : undefined}
+                    className="cursor-pointer"
+                    onClick={(e) => {
+                      if ((e.target as HTMLElement).tagName !== "INPUT") toggle(t.name)
+                    }}
+                  >
+                    <TableCell>
+                      <Check
+                        checked={selected.includes(t.name)}
+                        label={`Ingest ${t.name}`}
+                        onChange={() => toggle(t.name)}
+                      />
+                    </TableCell>
                     <TableCell className="font-mono text-sm">{t.name}</TableCell>
                     <TableCell className="tabular-nums">{t.files.toLocaleString()}</TableCell>
                     <TableCell className="tabular-nums">{formatSize(t.bytes)}</TableCell>
@@ -149,13 +235,22 @@ export function FolderIngestion() {
               </TableBody>
             </Table>
           )}
+          {tables.length > 0 && (
+            <p className="text-muted-foreground border-t px-3 py-2 text-xs">
+              {all
+                ? `All ${names.length} tables are ingested, and any sub-folder added later.`
+                : selected.length
+                  ? `${selected.length} of ${names.length} tables are ingested: ${selected.join(", ")}.`
+                  : "No table is chosen: tick at least one to ingest."}
+            </p>
+          )}
         </div>
       </Step>
 
       <Step
         n={3}
         title="Run or schedule the pipeline"
-        description="The pipeline reads only the files it hasn't read yet (its checkpoint remembers them) and appends their rows to bronze."
+        description="Run reads the tables chosen above, only the files it hasn't read yet (its checkpoint remembers them), and appends their rows to bronze. A schedule reads all the tables."
         last
       >
         {pipelines.error ? (
@@ -180,7 +275,8 @@ export function FolderIngestion() {
                     {p.name}
                   </Link>
                   <span className="text-muted-foreground truncate text-xs">
-                    reads <code className="font-mono">{String(p.parameters.source_dir)}/</code>
+                    reads {!picksTables(p) || all ? "every table of " : `${selected.join(", ")} of `}
+                    <code className="font-mono">{String(p.parameters.source_dir)}/</code>
                     {p.parameters.file_format ? (
                       <>
                         {" "}
@@ -196,7 +292,11 @@ export function FolderIngestion() {
                 <Button size="sm" variant="outline" asChild>
                   <Link to={`/pipelines/${p.id}`}>Schedule…</Link>
                 </Button>
-                <RunButton pipeline={p} size="sm" />
+                {picksTables(p) && !selected.length ? (
+                  <span className="text-muted-foreground text-sm">Choose a table to run</span>
+                ) : (
+                  <RunButton pipeline={p} size="sm" parameters={picksTables(p) && !all ? { tables: selected } : {}} />
+                )}
               </div>
             ))}
           </div>

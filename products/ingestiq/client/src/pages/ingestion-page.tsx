@@ -61,6 +61,7 @@ import {
   useCancelRun,
 } from "@/lib/api"
 import { describeCron } from "@/lib/schedule"
+import { Switch } from "@prooflix/ui/components/ui/switch"
 import type { DbConnection, DbKind, IngestionJob, JobMethod, JobTable, SourceTable } from "@/lib/types"
 import { TERMINAL_STATUSES } from "@/lib/types"
 import { usePagination } from "@prooflix/ui/lib/use-pagination"
@@ -690,6 +691,15 @@ function JobRow({
     if (ok) reset.mutate(job.id, { onSuccess: (run) => canOpenRuns && navigate(`/runs/${run.id}`) })
   }
   const remove = useDeleteIngestionJob()
+  // pause or resume the job's schedule: only its enabled flag changes, Run now still works
+  const toggle = useMutation({
+    mutationFn: (enabled: boolean) =>
+      api.setSchedule(job.id, { cron: job.schedule!.cron, timezone: job.schedule!.timezone, enabled }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["ingestion", "jobs"] })
+      qc.invalidateQueries({ queryKey: ["pipelines"] })
+    },
+  })
   const last = runs.data?.[0]
   const active = runs.data?.filter((r) => !TERMINAL_STATUSES.includes(r.status))
   const s = job.schedule
@@ -772,16 +782,33 @@ function JobRow({
         ) : !s ? (
           <span className="text-muted-foreground">Manual only</span>
         ) : (
-          <>
-            <div>{describeCron(s.cron)}</div>
-            {s.enabled ? (
-              <div className="text-muted-foreground flex items-center gap-1 text-xs">
-                <AlarmClock className="size-3" /> next {formatDateTime(s.next_run)}
-              </div>
-            ) : (
-              <Badge variant="outline">paused</Badge>
-            )}
-          </>
+          <div className="flex items-start gap-2.5">
+            <Switch
+              className="mt-0.5"
+              checked={toggle.isPending ? toggle.variables : s.enabled}
+              disabled={toggle.isPending || job.errors.length > 0}
+              onCheckedChange={(on) => toggle.mutate(on)}
+              aria-label={`${s.enabled ? "Disable" : "Enable"} the schedule of ${job.name}`}
+              title={
+                toggle.error
+                  ? `Could not change it: ${toggle.error.message}`
+                  : s.enabled
+                    ? "Enabled: runs on its schedule. Turn off to pause it (Run now still works)."
+                    : "Disabled: the schedule is paused. Turn on to run on it again."
+              }
+            />
+            <div className={cn("grid gap-0.5", !s.enabled && "text-muted-foreground")}>
+              <div>{describeCron(s.cron)}</div>
+              {s.enabled ? (
+                <div className="text-muted-foreground flex items-center gap-1 text-xs">
+                  <AlarmClock className="size-3" /> next {formatDateTime(s.next_run)}
+                </div>
+              ) : (
+                <Badge variant="outline">disabled</Badge>
+              )}
+              {toggle.error && <span className="text-destructive text-xs">{toggle.error.message}</span>}
+            </div>
+          </div>
         )}
       </TableCell>
       <TableCell className="text-sm">
