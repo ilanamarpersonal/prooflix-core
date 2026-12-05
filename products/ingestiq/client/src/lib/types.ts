@@ -79,6 +79,29 @@ export interface PipelineDetail extends PipelineSummary {
   used_by: string[]
 }
 
+/** A personal token of the trigger API (/api/v1); the secret itself is only in the create reply. */
+export interface TriggerToken {
+  id: string
+  username: string
+  name: string
+  hint: string
+  created: string
+  expires: string
+  last_used: string | null
+  scope: "pipelines"
+  /** null: every pipeline */
+  pipelines: string[] | null
+}
+
+export interface TriggerTokens {
+  tokens: TriggerToken[]
+  /** false: users are off and the API needs no token */
+  users: boolean
+  days: number[]
+  admin: boolean
+  base_url: string
+}
+
 export interface ValidationResult {
   valid: boolean
   errors: string[]
@@ -116,8 +139,10 @@ export interface Run {
   root_run_id: string | null
   depth: number
   tasks: Record<string, TaskRun>
-  /** what started it: "manual", "schedule" or "pipeline" (a parent run) */
+  /** what started it: "manual", "api" (the trigger API), "schedule" or "pipeline" (a parent run) */
   trigger?: string
+  /** the user who started it, when known (an api run: the token's user) */
+  triggered_by?: string | null
   /** for scheduled runs: the cron time it was due */
   scheduled_for?: string | null
 }

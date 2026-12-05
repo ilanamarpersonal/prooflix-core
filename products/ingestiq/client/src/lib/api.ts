@@ -31,6 +31,8 @@ import {
   type TaskCode,
   type LinkedFolder,
   type LinkedFolderKind,
+  type TriggerToken,
+  type TriggerTokens,
   type FoundFolder,
   type ImportPathResult,
   type ImportWorkspaceResult,
@@ -78,6 +80,13 @@ export const api = {
   deletePipeline: (id: string) => request<void>(`/pipelines/${id}`, { method: "DELETE" }),
   setSchedule: (id: string, schedule: { cron: string; timezone: string; enabled: boolean }) =>
     request<PipelineDetail>(`/pipelines/${id}/schedule`, { method: "PUT", body: JSON.stringify(schedule) }),
+  triggerTokens: (everyone = false) => request<TriggerTokens>(`/trigger-tokens${everyone ? "?everyone=true" : ""}`),
+  createTriggerToken: (name: string, days: number, pipelines: string[] | null) =>
+    request<TriggerToken & { token: string }>("/trigger-tokens", {
+      method: "POST",
+      body: JSON.stringify({ name, days, pipelines }),
+    }),
+  revokeTriggerToken: (id: string) => request<void>(`/trigger-tokens/${encodeURIComponent(id)}`, { method: "DELETE" }),
   removeSchedule: (id: string) => request<PipelineDetail>(`/pipelines/${id}/schedule`, { method: "DELETE" }),
   previewSchedule: (cron: string, timezone: string) =>
     request<SchedulePreview>("/schedules/preview", { method: "POST", body: JSON.stringify({ cron, timezone }) }),
@@ -325,6 +334,9 @@ export function useSetSchedule() {
 export function useDeletePipeline() {
   const qc = useQueryClient()
   return useMutation({
+export const useTriggerTokens = (everyone: boolean) =>
+  useQuery({ queryKey: ["trigger-tokens", everyone], queryFn: () => api.triggerTokens(everyone) })
+
     mutationFn: (id: string) => api.deletePipeline(id),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["pipelines"] }),
   })

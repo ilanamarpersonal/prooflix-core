@@ -116,7 +116,8 @@ flowchart TB
 | `search_index.py` | Fast search: an OpenSearch index per type with `index: true` (`PROOFLIX_SEARCH_URL`): full builds into a new index swapped in by alias, updates of only the objects in the files a new Delta version added or removed (`delta_log.changes_since`), a watcher that checks the indexed tables every minute (with `PROOFLIX_SCHEDULER`), one job at a time (builds check their document count), state kept in OpenSearch (`prooflix-index-state`); when it starts, the watcher removes indexes of builds cut off by a stop |
 | `object_functions.py` | Functions on objects: reads `@function` settings from `functions/*.py` with `ast`, and runs published code in a separate process (`functions_runner.py`: no environment, a temporary folder, CPU, memory and 20 s limits) that reads objects only by asking the server |
 | `api/functions.py` | The functions API, and the object reads a running function makes (with the caller's access; masked for AI Assist and MCP) |
-| `mcp_tokens.py` | Personal tokens for the MCP server in `PROOFLIX_HOME/mcp_tokens.json` (mode 600, SHA-256 only): create (shown once), list, revoke, check; a token acts as its user as they are now, and a deleted user's tokens are revoked |
+| `mcp_tokens.py` | Personal tokens in `PROOFLIX_HOME/mcp_tokens.json` (mode 600, SHA-256 only): create (shown once), list, revoke, check; a token acts as its user as they are now, and a deleted user's tokens are revoked. Each has a `scope`, the one door it opens: `mcp` (the MCP server; older records without a scope) or `pipelines` (the trigger API, optionally limited to some pipeline ids) |
+| `api/trigger.py` | The trigger API at `/api/v1` (start pipelines with parameters, follow and cancel their runs, signed in with a `pipelines` token), and `/api/trigger-tokens` for the GUI |
 | `api/mcp.py` | The MCP server at `/mcp` over the object tools (`api.ontology.object_tools`), and `/api/mcp` for the GUI |
 | `object_assist.py` | AI Assist on objects: the six tools Claude calls (list types, search, get an object, list links, run a set, propose an action), the system prompt and the bounded tool-use loop; the API supplies the tools, run as the user |
 | `object_sets.py` | Object sets: a type with filters, then links followed with filters of their own (at most 4 steps), compiled into one SELECT per step over the object views, with the viewer's access (no hidden types, no filters on sensitive properties they don't see) |
@@ -510,6 +511,37 @@ The Ingestion tab runs jobs through `POST /api/ingestion/jobs/{id}/runs` (no dat
 Claude helps where something failed, and only after the user agrees. The Claude account (API key, model,
 effort) is in `PROOFLIX_HOME/ai_assist.json` (mode 600); with no key saved, the server's `ANTHROPIC_API_KEY`
 is used. The key never leaves the server: responses carry only its kind and last four characters.
+
+### External trigger API
+
+Systems outside Prooflix (a scheduler such as Airflow, CI, another service) start pipelines through
+`/api/v1`. It is signed in with a personal token of the `pipelines` scope, not the browser session:
+`Authorization: Bearer pfx_...`. A user creates one in IngestIQ (a pipeline's **API** tab). It acts as that
+user, who needs the Pipelines tab, and it may be limited to some pipelines: the others and their runs then
+answer `404`. A pipelines token doesn't open the MCP server, and an MCP token doesn't open `/api/v1`. With
+users off (`PROOFLIX_AUTH` false) no token is needed. Calls are limited to 60 a minute per token (`429` with
+`Retry-After`).
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/api/v1/pipelines/{id}` | | `{id, name, valid, errors, parameters: {name: {type, default, required, description, choices, pattern}}, runs_url}` |
+| POST | `/api/v1/pipelines/{id}/runs` | `{parameters}` (optional) | `202 {run_id, pipeline, status, trigger: "api", triggered_by, parameters, created_at, started_at, ended_at, error, outputs, tasks, status_url}`. `parameters` are the values used: converted to their type, defaults filled in. `422 {detail:{errors}}` for a missing required value, an unknown name, a wrong type or a choice not allowed (every problem listed), `404` for an unknown pipeline or one the token isn't for |
+| GET | `/api/v1/runs/{run_id}` | | The same shape: `status` is `PENDING`, `RUNNING`, then `SUCCEEDED`, `FAILED` or `CANCELLED`; `tasks: {key: {status, attempt, started_at, ended_at, error}}` |
+| POST | `/api/v1/runs/{run_id}/cancel` | | The run; `409` once it has ended or when it runs on another server |
+| GET, POST | `/api/trigger-tokens` | POST `{name, days, pipelines}` (`pipelines`: ids, or null for every pipeline) | GET `{tokens, users, days, admin, base_url}` (`?everyone=true`: everyone's, admins); POST returns the token once (`token`). Browser session, Pipelines tab. `409` while users are off; at most 10 per user |
+| DELETE | `/api/trigger-tokens/{id}` | | Revokes the user's own pipelines token (an admin: anyone's) |
+
+`401` for a missing, wrong, expired or revoked token or a disabled user, and `403` for a user without the
+Pipelines tab. Runs started here show in the GUI with trigger `api` and who started them (`triggered_by`).
+
+```bash
+curl -X POST https://prooflix.example.com/api/v1/pipelines/daily_orders/runs \
+  -H "Authorization: Bearer $PROOFLIX_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"parameters": {"run_date": "2026-12-01"}}'
+# {"run_id": "20261202-...", "status": "PENDING", "status_url": "https://.../api/v1/runs/20261202-...", ...}
+
+curl -H "Authorization: Bearer $PROOFLIX_TOKEN" https://prooflix.example.com/api/v1/runs/20261202-...
+```
 
 | Method | Path | Body | Response |
 |---|---|---|---|

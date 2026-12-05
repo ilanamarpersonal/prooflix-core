@@ -5,6 +5,7 @@ import { ArrowUpRight, FileCode2, List, Loader2, PanelRightOpen, Trash2, Workflo
 import { ErrorAlert, ValidationErrors } from "@prooflix/ui/app/error-alert"
 import { KeyValues } from "@/components/key-values"
 import { PageHeader } from "@prooflix/ui/app/page-header"
+import { PipelineApiPanel } from "@/components/pipeline-api-panel"
 import { PipelineGraph } from "@/components/pipeline-graph"
 import { RunButton } from "@/components/run-button"
 import { RunOutput } from "@/components/run-output"
@@ -166,6 +167,7 @@ export function PipelineDetailPage() {
           <TabsTrigger value="graph">Graph</TabsTrigger>
           <TabsTrigger value="yaml">YAML</TabsTrigger>
           <TabsTrigger value="runs">Runs</TabsTrigger>
+          <TabsTrigger value="api">API</TabsTrigger>
         </TabsList>
 
         <TabsContent value="graph" className="grid grid-cols-[minmax(0,1fr)] gap-4">
@@ -232,6 +234,10 @@ export function PipelineDetailPage() {
               <RunsTable runs={runs.data} loading={runs.isLoading} showPipeline={false} />
             </CardContent>
           </Card>
+        </TabsContent>
+
+        <TabsContent value="api">
+          <PipelineApiPanel pipeline={pipeline} />
         </TabsContent>
       </Tabs>
     </>

@@ -31,13 +31,14 @@ from .api import ontology as ontology_api
 from .api import auth as auth_api
 from .api import workspaces as workspaces_api
 from .api import mcp as mcp_api
+from .api import trigger as trigger_api
 from .api import functions as functions_api
 from .api import monitoring as monitoring_api
 from .monitoring import Monitor, MonitoringFileError, MonitoringStore, alerts_notifier
 from .mcp_tokens import TokenStore
 from .search_index import Indexer
 from .exports import Exports
-from .auth import COOKIE, PUBLIC_PATHS, UserStore, UsersFileError, can_access
+from .auth import COOKIE, PUBLIC_PATHS, TOKEN_PATHS, UserStore, UsersFileError, can_access
 from .connections import ConnectionsFileError
 from .config import Settings
 from .runtime import build_services, install
@@ -95,6 +96,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def ai_assist_file_error(request, exc):  # fail closed (principle 11)
         return JSONResponse({"detail": str(exc)}, status_code=500)
 
+    app.add_exception_handler(trigger_api._Denied, trigger_api.denied_handler)
+
     @app.exception_handler(ConnectionsFileError)
     async def connections_file_error(request, exc):  # fail closed (principle 11)
         log.error("%s", exc.__cause__ or exc)
@@ -108,6 +111,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.settings.auth
             and path.startswith("/api/")
             and not any(path == p or (p.endswith("/") and path.startswith(p)) for p in PUBLIC_PATHS)
+            and not path.startswith(TOKEN_PATHS)  # signed in by their router, with a bearer token
         ):
             try:
                 user = app.state.users.user_for(request.cookies.get(COOKIE))
@@ -147,6 +151,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(ai_assist_api.router)
     app.include_router(mcp_api.router)  # /mcp: the MCP server over the Object API (PROOFLIX_MCP)
     app.include_router(mcp_api.api_router)
+    app.include_router(trigger_api.router)  # /api/v1: start pipelines with a pipelines token
+    app.include_router(trigger_api.tokens_router)
     app.include_router(auth_api.router)
     app.include_router(auth_api.users_router)
 

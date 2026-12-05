@@ -62,6 +62,7 @@ PRODUCTS = tuple(PRODUCT_TABS)
 # API path prefix -> the tabs that use it (any one of them gives access). Longest prefix wins.
 TAB_PATHS: dict[str, tuple[str, ...]] = {
     "/api/pipelines": ("pipelines",),  # Ingestion runs its jobs through /api/ingestion
+    "/api/trigger-tokens": ("pipelines",),  # tokens for the trigger API (/api/v1)
     "/api/runs": ("pipelines", "ingestion"),
     "/api/schedules": ("pipelines", "ingestion"),
     "/api/ingestion": ("ingestion",),
@@ -89,6 +90,7 @@ TAB_PATHS: dict[str, tuple[str, ...]] = {
     "/api/ai-assist/runs": ("pipelines", "ingestion"),  # ask AI Assist about a failed run
 }
 PUBLIC_PATHS = ("/api/health", "/api/auth/")
+TOKEN_PATHS = ("/api/v1/",)  # the trigger API: its router signs calls in with a bearer token, not the session
 ADMIN_PATHS = ("/api/users", "/api/ai-assist/settings")  # AI Assist's Claude account: admins only
 
 MAX_FAILURES = 5

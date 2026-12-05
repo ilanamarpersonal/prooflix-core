@@ -162,7 +162,7 @@ def mcp(request: Request, _body: None = Depends(read_mcp_body), engine=Depends(o
         header = request.headers.get("authorization", "")
         given = header[7:].strip() if header.lower().startswith("bearer ") else None
         try:
-            token = _tokens(request).check(given)
+            token = _tokens(request).check(given, "mcp")
         except TokenError as e:  # fail closed
             log.error("%s", e)
             return JSONResponse({"detail": "Tokens can't be checked; see the server log"}, status_code=500)
@@ -285,7 +285,7 @@ def list_tokens(request: Request, everyone: bool = False) -> list[dict]:
     if everyone and user is not None and user.role != "admin":
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only an admin sees everyone's tokens")
     try:
-        return _tokens(request).list(None if everyone or user is None else user.username)
+        return _tokens(request).list(None if everyone or user is None else user.username, "mcp")
     except TokenError as e:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, str(e)) from None
 
@@ -301,7 +301,7 @@ def create_token(body: TokenIn, request: Request) -> dict:
     if user is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "Users are off on this server: AI apps connect without a token")
     try:
-        token, record = _tokens(request).create(user.username, body.name, body.days)
+        token, record = _tokens(request).create(user.username, body.name, body.days, "mcp")
     except TokenError as e:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from None
     objects_api._audit(request, "mcp_token_created", detail={"token": record["name"], "expires": record["expires"]})
@@ -314,7 +314,7 @@ def revoke_token(token_id: str, request: Request) -> Response:
     user = objects_api._user(request)
     owner = None if user is None or user.role == "admin" else user.username
     try:
-        found = _tokens(request).revoke(token_id, owner)
+        found = _tokens(request).revoke(token_id, owner, "mcp")
     except TokenError as e:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, str(e)) from None
     if not found:
