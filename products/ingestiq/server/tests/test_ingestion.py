@@ -248,7 +248,7 @@ def test_cdc_and_kafka_jobs_are_pipelines_of_their_tasks(client):
     doc = yaml.safe_load((ws / "pipelines" / "cdc_bank.yaml").read_text())
     task = doc["tasks"][0]
     assert task["entrypoint"] == "prooflix.tasks.cdc_ingest:run" and task["entrypoint"] in PLATFORM_TASKS
-    assert doc["parameters"] == {"resnapshot": False} and task["parameters"]["resnapshot"] == "${params.resnapshot}"
+    assert doc["parameters"] == {"resnapshot": False, "from_date": None, "to_date": None} and task["parameters"]["resnapshot"] == "${params.resnapshot}"
     assert "watermark" not in task["parameters"]["tables"][0]  # the log has every change: no watermark
     # updates and deletes are applied by key: a table without keys can't be captured
     no_keys = {**cdc, "tables": [{"source": "b.t", "target": "t"}]}
@@ -300,7 +300,7 @@ def test_reset_and_runs_of_cdc_and_kafka_jobs(client):
     c.put("/api/ingestion/jobs/kafka_events", json={"method": "stream", "connection": "events",
                                                      "tables": [{"source": "p", "target": "p"}]})
     started = [c.post("/api/ingestion/jobs/cdc_bank/reset").json(), c.post("/api/ingestion/jobs/kafka_events/reset").json()]
-    assert started[0]["parameters"] == {"resnapshot": True} and started[1]["parameters"] == {"replay": True}
+    assert started[0]["parameters"] == {"resnapshot": True, "from_date": None, "to_date": None} and started[1]["parameters"] == {"replay": True}
     r = c.post("/api/ingestion/jobs/kafka_events/runs", json={})
     assert r.status_code == 202
     started.append(r.json())
@@ -524,3 +524,63 @@ def test_method_stats_count_jobs_connections_and_runs(client, monkeypatch):
     assert stats["cdc"]["connections"] == 1 and stats["kafka"]["connections"] == 1
     assert stats["folder"]["pipelines"] == 1 and stats["folder"]["last_run"] is None
     assert stats["cloud"] == {**stats["cloud"], "pipelines": 0, "connections": 0, "runs_24h": 0}
+
+
+def test_cdc_jobs_replay_their_log_between_two_dates(client):
+    c, ws = client
+    c.put("/api/ingestion/connections/shop", json={"kind": "mysql", "host": "db", "database": "s", "user": "u"})
+    c.put("/api/ingestion/connections/bankdb", json={"kind": "postgresql", "host": "db", "database": "b", "user": "u"})
+    c.put("/api/ingestion/jobs/cdc_shop", json={"method": "cdc", "connection": "shop",
+                                                 "tables": [{"source": "s.t", "target": "t", "keys": ["id"]}]})
+    c.put("/api/ingestion/jobs/cdc_bank", json={"method": "cdc", "connection": "bankdb",
+                                                 "tables": [{"source": "b.t", "target": "b", "keys": ["id"]}]})
+    doc = yaml.safe_load((ws / "pipelines" / "cdc_shop.yaml").read_text())
+    assert doc["parameters"] == {"resnapshot": False, "from_date": None, "to_date": None}
+    assert doc["tasks"][0]["parameters"]["from_date"] == "${params.from_date}"
+    r = c.post("/api/ingestion/jobs/cdc_shop/runs", json={"from_date": "2024-01-01", "to_date": "2024-01-31"})
+    assert r.status_code == 202 and r.json()["parameters"]["from_date"] == "2024-01-01"
+    r = c.post("/api/ingestion/jobs/cdc_bank/runs", json={"from_date": "2024-01-01"})
+    assert r.status_code == 422 and "PostgreSQL" in r.json()["detail"]
+    _wait(c, [c.get("/api/runs?limit=5").json()[0]])
+
+
+def test_a_replay_fills_in_only_older_changes_in_the_range(monkeypatch):
+    from datetime import date, datetime, timezone
+
+    from prooflix.tasks import cdc_ingest as m
+
+    applied = []
+    monkeypatch.setattr(m, "_check_ours", lambda *a: None)
+    monkeypatch.setattr(m, "_position", lambda rt, spark, ref: {"t": "f:500:0", "u": None}[ref.table])
+    monkeypatch.setattr(m, "_apply", lambda spark, ref, keys, changes, tag, only_newer=False:
+                        applied.append((ref.table, [c[1] for c in changes], only_newer)) or
+                        {"inserted": len(changes), "updated": 0})
+
+    class Ref:
+        def __init__(self, table):
+            self.table = table
+
+    class Cat:
+        def table(self, schema, name):
+            return Ref(name)
+
+    at = lambda d: datetime(2024, 1, d, 12, tzinfo=timezone.utc)  # noqa: E731
+
+    class Reader:
+        def earliest(self, since):
+            self.asked = since
+            return "f:4:0"
+
+        def changes(self, start, tables):
+            yield [("s", "t", "insert", "f:100:0", at(1), {}),   # before the range
+                   ("s", "t", "update", "f:200:0", at(5), {}),   # in it
+                   ("s", "t", "delete", "f:600:0", at(6), {}),   # past the table's position: the next run's
+                   ("s", "t", "update", "f:300:0", at(20), {})], None  # after the range
+
+    reader, logs = Reader(), []
+    tables = [{"source": "s.t", "target": "t", "keys": ["id"]}, {"source": "s.u", "target": "u", "keys": ["id"]}]
+    out = m._replay(reader, None, None, Cat(), "shop", tables, date(2024, 1, 2), date(2024, 1, 10), logs.append)
+    assert reader.asked == datetime(2024, 1, 2, tzinfo=timezone.utc)
+    assert applied == [("t", ["f:200:0"], True)]
+    assert out["tables"] == {"t": {"inserted": 1, "updated": 0, "deleted": 0, "read": 1}}
+    assert any("s.u: skipped" in line for line in logs)

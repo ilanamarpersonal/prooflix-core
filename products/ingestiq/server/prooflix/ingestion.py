@@ -247,8 +247,8 @@ def _render_other(job_id: str, job: JobSpec, schedule) -> str:
         "name": job.name or job_id,
         "description": _describe(job),
         **({"continuous": True} if job.continuous else {}),
-        # set by the Ingestion tab's Reset (POST /api/ingestion/jobs/{id}/reset)
-        "parameters": {reset: False},
+        # set by the Ingestion tab's Reset (POST /api/ingestion/jobs/{id}/reset); a CDC job's dates replay its log
+        "parameters": {reset: False, **({"from_date": None, "to_date": None} if job.method == "cdc" else {})},
         "tasks": [{
             "key": "ingest",
             "type": "python",
@@ -256,7 +256,9 @@ def _render_other(job_id: str, job: JobSpec, schedule) -> str:
             "parameters": {**({"connection": job.connection} if job.method != "upload" else {}), **items,
                            **({"start_date": job.start_date} if job.method in ("stream", "files") else {}),
                            **({"continuous": True} if job.continuous else {}),
-                           reset: f"${{params.{reset}}}"},
+                           reset: f"${{params.{reset}}}",
+                           **({"from_date": "${params.from_date}", "to_date": "${params.to_date}"}
+                              if job.method == "cdc" else {})},
         }],
     }
     text = HEADERS[job.method] + yaml.safe_dump(body, sort_keys=False, default_flow_style=None, width=120)

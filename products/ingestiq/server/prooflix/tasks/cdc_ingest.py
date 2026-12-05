@@ -32,6 +32,13 @@ does SQL Server once its cleanup job has removed changes a table hasn't applied 
 ``continuous`` (a continuous job) keeps going after that: it reads the log again every couple of seconds
 and applies what is new, until the run is stopped, so a change reaches bronze within seconds.
 
+``from_date`` / ``to_date`` (YYYY-MM-DD, both included; the Ingestion tab's dates) replay the log instead:
+the changes committed between those days that the database still has (MySQL: its binary logs; SQL Server:
+its change tables) are read again and fill in what bronze is missing. A change is applied only where it
+is newer than the key's row in bronze and not past the table's position, so nothing newer is overwritten
+and the next normal run goes on from where it was. PostgreSQL can't replay: its slot keeps only the
+changes not read yet.
+
 Columns added to a database table after its snapshot are not copied until the next Reset.
 """
 
@@ -85,11 +92,30 @@ class MySqlLog:
     def __init__(self, conn: dict, job: str):
         self.conn, self.job = conn, job
         self.scanned: str | None = None  # the last commit read (any table): where the next pass can start
+        self.since: datetime | None = None  # a replay: skip the events before it
+        self.until: datetime | None = None  # a replay: stop at the first event at or after it
         self.settings = {"host": conn["host"], "port": int(conn["port"]), "user": conn["user"],
                          "passwd": conn["password"]}
 
     def prepare(self, resnapshot: bool) -> bool:
         return False  # MySQL keeps no state for a reader: nothing to create
+
+    def earliest(self, since: datetime | None) -> str:
+        """A replay's start: the oldest binary log MySQL still has (events before `since` are skipped)."""
+        import pymysql
+
+        self.since = since
+        db = pymysql.connect(host=self.conn["host"], port=int(self.conn["port"]), user=self.conn["user"],
+                             password=self.conn["password"], connect_timeout=10)
+        try:
+            cur = db.cursor()
+            cur.execute("SHOW BINARY LOGS")
+            row = cur.fetchone()
+        finally:
+            db.close()
+        if not row:
+            raise RuntimeError("the binary log is off: change data capture needs log_bin (see Prepare the database)")
+        return _mysql_position(row[0], 4)
 
     def current(self) -> str:
         import pymysql
@@ -122,10 +148,13 @@ class MySqlLog:
             connection_settings=self.settings, server_id=100_000 + zlib.crc32(self.job.encode()) % 2_000_000_000,
             log_file=file, log_pos=int(pos), resume_stream=True, blocking=False, use_column_name_cache=True,
             only_events=[WriteRowsEvent, UpdateRowsEvent, DeleteRowsEvent, XidEvent, QueryEvent, RotateEvent],
+            skip_to_timestamp=self.since.timestamp() if self.since else None,
         )
         pending, batch = [], []
         try:
             for event in stream:
+                if self.until is not None and event.timestamp >= self.until.timestamp() and not pending:
+                    break  # a replay: past its last day (only between transactions)
                 if isinstance(event, (WriteRowsEvent, UpdateRowsEvent, DeleteRowsEvent)):
                     if (event.schema, event.table) not in tables:
                         continue
@@ -259,6 +288,10 @@ class PgLog:
         self._one("SELECT lsn FROM pg_create_logical_replication_slot(%s, 'test_decoding')", self.slot)
         return True
 
+    def earliest(self, since: datetime | None) -> str:
+        raise RuntimeError("PostgreSQL can't replay its log between two dates: the job's replication slot keeps only "
+                           "the changes not read yet. Reset the job to take a new snapshot instead")
+
     def current(self) -> str:
         return _pg_position(_lsn(self._one("SELECT pg_current_wal_lsn()::text")[0]))
 
@@ -341,6 +374,7 @@ class MsSqlLog:
         self.conn = conn
         self.scanned: str | None = None  # the highest LSN read: where the next pass can start
         self.position_of = None  # (schema, table) -> the table's own position (set by run)
+        self.replay = False  # a replay reads what the change tables still have, without the cleanup check
 
     def _db(self):
         import pytds
@@ -351,6 +385,25 @@ class MsSqlLog:
 
     def prepare(self, resnapshot: bool) -> bool:
         return False  # SQL Server keeps the change tables itself: nothing to create
+
+    def earliest(self, since: datetime | None) -> str:
+        """A replay's start: the first change at or after `since` (the oldest change kept when None)."""
+        self.replay = True
+        if since is None:
+            return _mssql_position(bytes.fromhex(ZERO_LSN))
+        db = self._db()
+        try:
+            cur = db.cursor()
+            cur.execute("SELECT DATEDIFF(minute, GETUTCDATE(), GETDATE())")
+            local = since.astimezone(timezone.utc).replace(tzinfo=None) + timedelta(minutes=int(cur.fetchone()[0] or 0))
+            cur.execute("SELECT sys.fn_cdc_map_time_to_lsn('smallest greater than or equal', %s)", (local,))
+            lsn = cur.fetchone()[0]
+            if lsn is None:  # nothing committed since then
+                cur.execute("SELECT sys.fn_cdc_get_max_lsn()")
+                lsn = cur.fetchone()[0]
+            return _mssql_position(bytes(lsn)) if lsn else _mssql_position(bytes.fromhex(ZERO_LSN))
+        finally:
+            db.close()
 
     def current(self) -> str:
         db = self._db()
@@ -399,7 +452,7 @@ class MsSqlLog:
                 if begin > bytes(to_lsn):
                     continue
                 own = self.position_of(schema, table) if self.position_of else start
-                if low and own.split(":")[0] < bytes(low).hex() and own.split(":")[0] != ZERO_LSN:
+                if not self.replay and low and own.split(":")[0] < bytes(low).hex() and own.split(":")[0] != ZERO_LSN:
                     # the cleanup job removed changes this table hasn't applied yet
                     cur.execute(f"SELECT sys.fn_cdc_decrement_lsn({_lsn_sql(low)})")
                     if own.split(":")[0] < bytes(cur.fetchone()[0]).hex():
@@ -473,8 +526,9 @@ def _snapshot(rt, spark, conn, kind, source, columns, ref, tag, position) -> int
     return rt.overwrite(df, ref)
 
 
-def _apply(spark, ref, keys: list[str], changes: list[tuple], tag: str) -> dict:
-    """Merge changes [(op, position, at, values)] into the table by its keys; the newest change of a key wins."""
+def _apply(spark, ref, keys: list[str], changes: list[tuple], tag: str, only_newer: bool = False) -> dict:
+    """Merge changes [(op, position, at, values)] into the table by its keys; the newest change of a key wins.
+    only_newer (a replay): a key's row in bronze is changed only by a change newer than it."""
     from pyspark.sql import Window
     from pyspark.sql import functions as F
     from pyspark.sql import types as T
@@ -499,12 +553,13 @@ def _apply(spark, ref, keys: list[str], changes: list[tuple], tag: str) -> dict:
     on = " AND ".join(f"t.{q(k)} <=> s.{q(k)}" for k in keys)
     meta = ["_source_table", "_change_op", "_change_position", "_changed_at", "_deleted", "_ingested_at"]
     every = names + meta
+    newer = " AND s._change_position > t._change_position" if only_newer else ""
     try:
         res = spark.sql(
             f"MERGE INTO {ref.name} t USING {view} s ON {on} "
-            "WHEN MATCHED AND s._change_op = 'delete' THEN UPDATE SET "
+            f"WHEN MATCHED{newer} AND s._change_op = 'delete' THEN UPDATE SET "
             + ", ".join(f"t.{c} = s.{c}" for c in meta)
-            + " WHEN MATCHED THEN UPDATE SET " + ", ".join(f"t.{q(c)} = s.{q(c)}" for c in every)
+            + f" WHEN MATCHED{newer} THEN UPDATE SET " + ", ".join(f"t.{q(c)} = s.{q(c)}" for c in every)
             + " WHEN NOT MATCHED AND s._change_op <> 'delete' THEN INSERT ("
             + ", ".join(q(c) for c in every) + ") VALUES (" + ", ".join(f"s.{q(c)}" for c in every) + ")"
         ).first()
@@ -514,8 +569,61 @@ def _apply(spark, ref, keys: list[str], changes: list[tuple], tag: str) -> dict:
     return {"updated": int(stats.get("num_updated_rows", 0)), "inserted": int(stats.get("num_inserted_rows", 0))}
 
 
+def _day(value) -> date | None:
+    if value in (None, ""):
+        return None
+    return value if isinstance(value, date) else date.fromisoformat(str(value))
+
+
+def _replay(reader, rt, spark, catalog, connection: str, tables: list[dict], first: date | None,
+            last: date | None, log) -> dict:
+    """Read the log's changes committed from `first` to `last` (both included) again, filling in what bronze
+    is missing: a change is applied only if it is newer than its key's row and not past the table's position."""
+    since = datetime.combine(first, time(), timezone.utc) if first else None
+    until = datetime.combine(last + timedelta(days=1), time(), timezone.utc) if last else None
+    log(f"{connection}: replaying the change log from {first or 'its start'} to {last or 'now'}")
+    by_source, positions, out = {}, {}, {}
+    for t in tables:
+        schema, _, name = t["source"].partition(".")
+        ref = catalog.table(SCHEMA, t["target"])
+        _check_ours(rt, spark, ref, connection, t["target"])
+        pos = _position(rt, spark, ref)
+        if pos is None:
+            log(f"{t['source']}: skipped, no snapshot in bronze yet (run the job first)")
+            continue
+        by_source[(schema, name)] = t
+        positions[t["target"]] = pos
+        out[t["target"]] = {"inserted": 0, "updated": 0, "deleted": 0, "read": 0}
+    if not by_source:
+        return {"tables": out, "rows": 0, "connection": connection, "schema": SCHEMA}
+    start = reader.earliest(since)
+    reader.since, reader.until = since, until
+    for batch, _marker in reader.changes(start, set(by_source)):  # never committed: the normal runs' position stays
+        grouped: dict[str, list] = {}
+        for schema, name, op, pos, at, values in batch:
+            t = by_source[(schema, name)]
+            if at is None or (since and at < since) or (until and at >= until) or pos > positions[t["target"]]:
+                continue
+            grouped.setdefault(t["target"], []).append((op, pos, at, values))
+        for target, changes in grouped.items():
+            t = next(x for x in tables if x["target"] == target)
+            m = _apply(spark, catalog.table(SCHEMA, target), list(t["keys"]), changes, f"{connection}:{t['source']}",
+                       only_newer=True)
+            out[target]["read"] += len(changes)
+            out[target]["deleted"] += sum(1 for c in changes if c[0] == "delete")
+            out[target]["inserted"] += m["inserted"]
+            out[target]["updated"] += m["updated"]
+    for t in tables:
+        if (s := out.get(t["target"])) is not None:
+            log(f"{t['source']} -> bronze.{t['target']}: {s['read']:,} changes in the range, {s['inserted']:,} "
+                f"added and {s['updated']:,} changed in bronze (the rest were there already)")
+    return {"tables": out, "rows": sum(s["inserted"] + s["updated"] for s in out.values()),
+            "connection": connection, "schema": SCHEMA, "from_date": first and first.isoformat(),
+            "to_date": last and last.isoformat()}
+
+
 def run(connection: str, tables: list[dict], resnapshot=False, continuous=False, start_date: str | None = None,
-        ctx=None) -> dict:
+        from_date: str | None = None, to_date: str | None = None, ctx=None) -> dict:
     if ctx is None:
         raise RuntimeError("prooflix.tasks.cdc_ingest runs as a Prooflix task (it needs ctx.connection)")
     log = ctx.log
@@ -529,6 +637,11 @@ def run(connection: str, tables: list[dict], resnapshot=False, continuous=False,
     spark = rt.get_spark(ctx)
     catalog = rt.tenant_catalog(ctx, schemas=(SCHEMA,))
     reader = READERS[kind](conn, ctx.pipeline)
+    first, last = _day(from_date), _day(to_date)
+    if first or last:
+        if first and last and last < first:
+            raise ValueError(f"to_date {last} is before from_date {first}")
+        return _replay(reader, rt, spark, catalog, connection, tables, first, last, log)
     log(f"{connection}: {kind} change log" + (" (Reset: new snapshots)" if resnapshot else ""))
     if reader.prepare(resnapshot) and not resnapshot:
         log(f"created the replication slot {reader.slot}: taking a snapshot of every table")

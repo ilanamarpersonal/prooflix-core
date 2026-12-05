@@ -454,10 +454,12 @@ class RangeRun(BaseModel):
 
 @router.post("/jobs/{job_id}/runs", response_model=Run, status_code=status.HTTP_202_ACCEPTED)
 async def run_job_for_dates(job_id: str, body: RangeRun, ws: Workspace = Depends(get_workspace),
-                      executor: PipelineExecutor = Depends(get_executor)) -> Run:
+                      executor: PipelineExecutor = Depends(get_executor),
+                      store: ConnectionStore = Depends(get_connections)) -> Run:
     """Run a job: normally (no dates), or for the rows between two dates only (each
     table with a date or timestamp watermark copies that range and overwrites it in
-    bronze). The Ingestion tab runs its jobs here, not through /api/pipelines."""
+    bronze; a Database CDC job replays its change log between them, MySQL and SQL Server).
+    The Ingestion tab runs its jobs here, not through /api/pipelines."""
     try:
         low = date.fromisoformat(body.from_date) if body.from_date else None
         high = date.fromisoformat(body.to_date) if body.to_date else None
@@ -467,10 +469,16 @@ async def run_job_for_dates(job_id: str, body: RangeRun, ws: Workspace = Depends
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "The to date is before the from date")
     if not ws.exists(job_id) or (job := job_of(definition := ws.load(job_id))) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"No ingestion job '{job_id}'")
-    if job["method"] != "query":  # Database CDC and Kafka jobs have no date range
+    if job["method"] == "cdc" and (low or high):
+        conn = store.get(job["connection"] or "")
+        if conn is not None and conn.kind == "postgresql":
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                                "PostgreSQL can't replay its change log between two dates (its replication slot "
+                                "keeps only the changes not read yet): Reset the job for a new snapshot instead")
+    elif job["method"] != "query":  # Kafka, Cloud storage and upload jobs have no date range
         if low or high:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
-                                "Only jobs that copy by watermark ingest between two dates")
+                                "Only database and CDC jobs ingest between two dates")
         return _start(executor, job_id, {})
     if not takes_dates(definition):  # saved before date ranges existed: write it again with them
         try:
@@ -507,7 +515,8 @@ async def reset_job(job_id: str, request: Request, ws: Workspace = Depends(get_w
         return _start(executor, job_id, {RESET_PARAMETER[job["method"]]: True})
     system = request.app.state.settings.start_date  # ISO 8601 time, or None
     start = job["start_date"] or (system[:10] if system else None) or EARLIEST
-    return await run_job_for_dates(job_id, RangeRun(from_date=start, to_date=None), ws, executor)
+    return await run_job_for_dates(job_id, RangeRun(from_date=start, to_date=None), ws, executor,
+                                   request.app.state.connections)
 
 
 # ------------------------------------------------------------ file upload

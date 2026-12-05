@@ -72,7 +72,7 @@ import {
 } from "@/lib/api"
 import { describeCron } from "@/lib/schedule"
 import { Switch } from "@prooflix/ui/components/ui/switch"
-import type { DbConnection, DbKind, IngestionJob, JobMethod, JobTable, SourceTable } from "@/lib/types"
+import type { DbConnection, DbKind, IngestionJob, JobMethod, JobTable, Run, SourceTable } from "@/lib/types"
 import { TERMINAL_STATUSES } from "@/lib/types"
 import { usePagination } from "@prooflix/ui/lib/use-pagination"
 import { cn, formatDateTime } from "@/lib/utils"
@@ -418,12 +418,16 @@ function JobsIngestion({ mode }: { mode: ConnectionMethod }) {
                 <RunJobsButton jobs={chosen} active={active} label="Run selected" />
               </>
             )}
-            {allJobs.length > 0 && mode === "query" && (
+            {allJobs.length > 0 && (mode === "query" || mode === "cdc") && (
               <Button
                 size="sm"
                 variant="outline"
                 onClick={() => setRangeFor((chosen.length ? chosen : selectable).map((j) => j.id))}
-                title="Ingest only the rows between two dates, replacing them in bronze"
+                title={
+                  mode === "cdc"
+                    ? "Replay the change log between two dates, filling in what bronze is missing"
+                    : "Ingest only the rows between two dates, replacing them in bronze"
+                }
               >
                 <CalendarRange /> Ingest dates ({chosen.length ? chosen.length : "all"})
               </Button>
@@ -445,6 +449,7 @@ function JobsIngestion({ mode }: { mode: ConnectionMethod }) {
               key={rangeFor.join(",")}
               jobs={allJobs.filter((j) => rangeFor.includes(j.id))}
               active={active}
+              kindOf={kindOf}
               onClose={() => setRangeFor(null)}
             />
           )}
@@ -525,10 +530,13 @@ function JobsIngestion({ mode }: { mode: ConnectionMethod }) {
 function DateRangePanel({
   jobs,
   active,
+  kindOf,
   onClose,
 }: {
   jobs: IngestionJob[]
   active: Map<string, unknown[]>
+  /** a connection's kind: a CDC job on PostgreSQL can't replay its log */
+  kindOf: (connection: string | null) => string
   onClose: () => void
 }) {
   const navigate = useNavigate()
@@ -538,11 +546,15 @@ function DateRangePanel({
   const [to, setTo] = useState("")
   const [pending, setPending] = useState(false)
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null)
-  const runnable = jobs.filter((j) => !active.has(j.id))
-  const busy = jobs.length - runnable.length
+  const cdc = jobs.some((j) => j.method === "cdc")
+  const noReplay = (j: IngestionJob) => j.method === "cdc" && kindOf(j.connection) === "postgresql"
+  const runnable = jobs.filter((j) => !active.has(j.id) && !noReplay(j))
+  const busy = jobs.filter((j) => active.has(j.id)).length
   const backwards = !!from && !!to && to < from
-  // tables a date range can't filter: no watermark, or a numeric one
-  const undated = jobs.flatMap((j) => j.tables.filter((t) => !t.watermark).map((t) => `${j.id}: ${t.source}`))
+  // tables a date range can't filter: no watermark, or a numeric one (CDC: jobs on PostgreSQL)
+  const undated = cdc
+    ? jobs.filter(noReplay).map((j) => `${j.id} (PostgreSQL keeps only the changes not read yet)`)
+    : jobs.flatMap((j) => j.tables.filter((t) => !t.watermark).map((t) => `${j.id}: ${t.source}`))
 
   const run = async () => {
     setPending(true)
@@ -567,7 +579,7 @@ function DateRangePanel({
     <div className="bg-muted/30 grid gap-3 border-b px-4 py-4 text-sm">
       <div className="flex items-center gap-2 font-medium">
         <CalendarRange className="text-primary size-4" />
-        Ingest between two dates
+        {cdc ? "Replay the change log between two dates" : "Ingest between two dates"}
         <span className="text-muted-foreground font-normal">
           · {jobs.length === 1 ? jobs[0].name : `${jobs.length} jobs`}
         </span>
@@ -599,6 +611,14 @@ function DateRangePanel({
         </Button>
       </div>
       <p className="text-muted-foreground text-xs">
+        {cdc
+          ? "Reads again the changes committed between the two days (both included) that the database's log still has " +
+            "(MySQL: its binary logs; SQL Server: its change tables, 3 days by default) and fills in any that bronze " +
+            "is missing. A row is changed only by a change newer than it, so nothing newer is overwritten, and the " +
+            "next normal run goes on from where it was. Leave a date empty to keep that side open."
+          : null}
+      </p>
+      <p className={cn("text-muted-foreground text-xs", cdc && "hidden")}>
         Each table with a date or timestamp watermark copies the rows between the two days (both included). Rows already
         in bronze are overwritten: by their key columns when the table has some, else the whole range is replaced. So a
         range can be ingested again without duplicates. Leave a date empty to keep that side open. Tables with a numeric
@@ -611,7 +631,9 @@ function DateRangePanel({
         </p>
       )}
       {undated.length > 0 && (
-        <p className="text-muted-foreground text-xs">Skipped (no watermark): {undated.join(", ")}</p>
+        <p className="text-muted-foreground text-xs">
+          Skipped ({cdc ? "can't replay" : "no watermark"}): {undated.join(", ")}
+        </p>
       )}
       {result && (
         <p className={cn("text-xs", result.ok ? "text-status-succeeded" : "text-destructive")}>{result.text}</p>
@@ -735,6 +757,12 @@ function JobRow({
     if (ok) reset.mutate(job.id, { onSuccess: (run) => canOpenRuns && navigate(`/runs/${run.id}`) })
   }
   const remove = useDeleteIngestionJob()
+  // a continuous job's switch off: stop its runs (it stays stopped until started again)
+  const cancel = useCancelRun()
+  const stop = useMutation({
+    mutationFn: (runs: Run[]) => Promise.all(runs.map((r) => cancel.mutateAsync(r.id))),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["runs"] }),
+  })
   // pause or resume the job's schedule: only its enabled flag changes, Run now still works
   const toggle = useMutation({
     mutationFn: (enabled: boolean) =>
@@ -805,23 +833,44 @@ function JobRow({
       </TableCell>
       <TableCell className="text-sm">
         {job.continuous ? (
-          <div className="grid gap-0.5">
-            <span className="flex items-center gap-1.5 font-medium">
-              <span
-                className={cn(
-                  "size-2 rounded-full",
-                  active?.length ? "bg-status-succeeded animate-pulse" : "bg-muted-foreground/40",
-                )}
-              />
-              Continuous
-            </span>
-            <span className="text-muted-foreground text-xs">
-              {active?.length
-                ? "running: changes within seconds"
-                : last
-                  ? "stopped: Start to resume"
-                  : "not started yet"}
-            </span>
+          <div className="flex items-start gap-2.5">
+            <Switch
+              className="mt-0.5"
+              checked={start.isPending ? true : stop.isPending ? false : !!active?.length}
+              disabled={start.isPending || stop.isPending || job.errors.length > 0}
+              onCheckedChange={(on) =>
+                on
+                  ? start.mutate(job.id)
+                  : window.confirm(`Stop ${job.name}? It stays stopped until switched on again.`) &&
+                    stop.mutate(active ?? [])
+              }
+              aria-label={`${active?.length ? "Stop" : "Start"} ${job.name}`}
+              title={
+                start.error || stop.error
+                  ? `Could not change it: ${(start.error ?? stop.error)!.message}`
+                  : active?.length
+                    ? "On: runs all the time. Turn off to stop it (it stays stopped)."
+                    : "Off: stopped. Turn on to start it again."
+              }
+            />
+            <div className="grid gap-0.5">
+              <span className="flex items-center gap-1.5 font-medium">
+                <span
+                  className={cn(
+                    "size-2 rounded-full",
+                    active?.length ? "bg-status-succeeded animate-pulse" : "bg-muted-foreground/40",
+                  )}
+                />
+                Continuous
+              </span>
+              <span className="text-muted-foreground text-xs">
+                {active?.length
+                  ? "running: changes within seconds"
+                  : last
+                    ? "stopped: switch on to resume"
+                    : "not started yet"}
+              </span>
+            </div>
           </div>
         ) : !s ? (
           <span className="text-muted-foreground">Manual only</span>
@@ -882,7 +931,7 @@ function JobRow({
               {start.isPending ? <Loader2 className="animate-spin" /> : <Play />} {job.continuous ? "Start" : "Run now"}
             </Button>
           )}
-          {mode === "query" && (
+          {(mode === "query" || (mode === "cdc" && kind !== "postgresql")) && (
             <Button
               size="sm"
               variant="outline"
@@ -994,6 +1043,15 @@ function JobEditor({
     setPicked((prev) => {
       const next = new Map(prev)
       for (const t of clashing) next.set(t.source, { ...t, target: prefixed(t) })
+      return next
+    })
+  // picked tables whose bronze table another ingestion job already writes: the job can't be saved like this
+  const taken = [...picked.values()].filter((t) => takenBy.has(t.target))
+  const freeName = (t: JobTable) => slug(`${cdc ? "cdc" : connection}_${t.target}`)
+  const renameTaken = () =>
+    setPicked((prev) => {
+      const next = new Map(prev)
+      for (const t of taken) next.set(t.source, { ...t, target: freeName(t) })
       return next
     })
 
@@ -1289,6 +1347,24 @@ function JobEditor({
           )}
         </div>
 
+        {taken.length > 0 && (
+          <div role="alert" className="border-destructive/40 bg-destructive/5 grid gap-2 rounded-md border p-3 text-sm">
+            <span className="font-medium">
+              {taken.length === 1 ? "A bronze table is" : `${taken.length} bronze tables are`} already written by
+              another job: {taken.map((t) => `bronze.${t.target} (${takenBy.get(t.target)})`).join(", ")}
+            </span>
+            <span className="text-muted-foreground">
+              Two jobs can't write one bronze table, so this job can't be saved yet. Give{" "}
+              {taken.length === 1 ? "it" : "each"} another bronze name (open the table), or:
+            </span>
+            <div>
+              <Button size="sm" variant="outline" onClick={renameTaken}>
+                Rename to{" "}
+                {taken.length === 1 ? `bronze.${freeName(taken[0])}` : `${freeName(taken[0]).split("_")[0]}_…`}
+              </Button>
+            </div>
+          </div>
+        )}
         {clashing.length > 0 && (
           <div role="status" className="grid gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
             <span className="font-medium">
