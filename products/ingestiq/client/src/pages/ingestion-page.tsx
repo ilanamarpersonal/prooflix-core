@@ -126,13 +126,14 @@ export function IngestionPage() {
       </div>
     )
 
+  // the cards fill the rest of the screen's height
   return (
-    <div>
+    <div className="flex h-full flex-col">
       <PageHeader
         title="Ingestion"
         description="Bring data into the bronze layer: copy tables directly from a database, read the files that arrive in a shared folder, capture a database's changes from its log, or read Kafka topics. Choose a method to open its settings."
       />
-      <div className="grid gap-6">
+      <div className="flex flex-1 flex-col gap-6">
         <MethodPicker onChange={choose} running={running} stats={methods.data} action={toggle} />
         <p className="text-muted-foreground text-center text-sm">
           The methods can be used side by side; each one's settings open on their own screen.

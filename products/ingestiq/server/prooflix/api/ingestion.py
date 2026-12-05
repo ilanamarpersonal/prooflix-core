@@ -291,6 +291,7 @@ class MethodStats(BaseModel):
     failed_24h: int = 0
     rows_24h: int = 0
     last_run: LastRun | None = None
+    next_run: str | None = None  # the soonest scheduled start of its pipelines (none when none is scheduled)
     hours: list[HourStats]  # the last 24 hours, oldest first
 
 
@@ -311,7 +312,8 @@ def card_of(definition) -> str | None:
 
 @router.get("/methods", response_model=list[MethodStats])
 def method_stats(ws: Workspace = Depends(get_workspace), store: RunStore = Depends(get_store),
-                 connections: ConnectionStore = Depends(get_connections)) -> list[MethodStats]:
+                 connections: ConnectionStore = Depends(get_connections),
+                 scheduler: Scheduler = Depends(get_scheduler)) -> list[MethodStats]:
     """Per method card: its pipelines and their schedules, connections, and the runs of the last 24 hours."""
     out = {m: MethodStats(method=m, hours=[HourStats() for _ in range(HOURS)]) for m in CARDS}
     owner: dict[str, str] = {}
@@ -326,6 +328,9 @@ def method_stats(ws: Workspace = Depends(get_workspace), store: RunStore = Depen
         elif spec.schedule:
             if spec.schedule.enabled:
                 stats.scheduled += 1
+                nxt = scheduler.next_run(d.id, spec.schedule.cron, spec.schedule.timezone, True)
+                if nxt and (stats.next_run is None or nxt < datetime.fromisoformat(stats.next_run)):
+                    stats.next_run = nxt.astimezone(timezone.utc).isoformat()
             else:
                 stats.paused += 1
     for c in connections.list():

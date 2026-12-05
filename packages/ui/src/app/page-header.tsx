@@ -36,7 +36,7 @@ export function PageHeader({
   return (
     <>
       {back !== false && previous && (
-        <Button variant="ghost" size="sm" className="text-muted-foreground -ml-2 mb-3 max-w-full" asChild>
+        <Button variant="ghost" size="sm" className="text-muted-foreground -ml-2 mb-3 max-w-full self-start" asChild>
           <Link to={previous.to}>
             <ArrowLeft /> <span className="truncate">{previous.label}</span>
           </Link>

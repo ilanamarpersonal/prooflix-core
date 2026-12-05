@@ -134,6 +134,17 @@ function at(iso: string) {
   return `${d.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`
 }
 
+/** How long until a time: "in 40 s", "in 12 min", "in 3 h", "in 2 days". */
+function until(iso: string) {
+  const s = Math.max(0, Math.round((new Date(iso).getTime() - Date.now()) / 1000))
+  if (s < 1) return "now"
+  if (s < 60) return `in ${s} s`
+  const min = Math.round(s / 60)
+  if (min < 60) return `in ${min} min`
+  const h = Math.round(min / 60)
+  return h < 48 ? `in ${h} h` : `in ${Math.round(h / 24)} days`
+}
+
 function ago(iso: string) {
   const min = Math.round((Date.now() - new Date(iso).getTime()) / 60_000)
   if (min < 1) return "now"
@@ -217,14 +228,18 @@ function HourLine({ s, tone }: { s: MethodStats; tone: Tone }) {
   const points = s.hours.map((h, i) => `${x(i)},${y(value(h))}`).join(" ")
   return (
     <div
-      className="relative h-7"
+      className="relative min-h-7 flex-1"
       role="img"
       aria-label={`Last 24 hours: ${s.runs_24h} runs, ${s.failed_24h} failed, ${s.rows_24h} rows`}
       title={`Last 24 hours: ${plural(s.runs_24h, ["run", "runs"])}${s.failed_24h ? `, ${s.failed_24h} failed` : ""}${
         s.rows_24h ? `, ${s.rows_24h.toLocaleString()} rows` : ""
       }`}
     >
-      <svg viewBox="0 0 100 24" preserveAspectRatio="none" className={cn("size-full overflow-visible", tone.line)}>
+      <svg
+        viewBox="0 0 100 24"
+        preserveAspectRatio="none"
+        className={cn("absolute inset-0 size-full overflow-visible", tone.line)}
+      >
         <polyline
           points={points}
           fill="none"
@@ -265,7 +280,7 @@ export function MethodPicker({
 }) {
   const byMethod = new Map(stats?.map((s) => [s.method, s]))
   return (
-    <div role="list" aria-label="Ingestion methods" className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+    <div role="list" aria-label="Ingestion methods" className="grid flex-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
       {METHODS.map((m) => {
         const s = byMethod.get(m.id)
         const going = running?.[m.id] ?? 0
@@ -355,7 +370,7 @@ function MethodCard({ m, s, state, going, onChange, action }: CardProps) {
         type="button"
         onClick={() => onChange(m.id)}
         aria-label={`${m.title}: open its settings`}
-        className="focus-visible:ring-ring/50 grid flex-1 content-start gap-3 rounded-xl p-5 pb-2 text-left outline-none focus-visible:ring-[3px]"
+        className="focus-visible:ring-ring/50 flex flex-1 flex-col gap-3 rounded-xl p-5 pb-2 text-left outline-none focus-visible:ring-[3px]"
       >
         <span className="flex items-start gap-3">
           <MethodIcon m={m} going={going} size="lg" />
@@ -381,7 +396,7 @@ function MethodCard({ m, s, state, going, onChange, action }: CardProps) {
           </span>
         ) : s ? (
           <>
-            <span className="grid grid-cols-3 gap-4 border-t pt-3">
+            <span className="grid grid-cols-[repeat(4,auto)] justify-between gap-3 border-t pt-3">
               <Figure label={m.noun[1][0].toUpperCase() + m.noun[1].slice(1)} value={String(s.pipelines)} />
               <Figure
                 label="Rows, 24 h"
@@ -397,6 +412,18 @@ function MethodCard({ m, s, state, going, onChange, action }: CardProps) {
                   s.last_run
                     ? `${s.last_run.status.toLowerCase()} ${new Date(s.last_run.at).toLocaleString()}`
                     : "Not run yet"
+                }
+              />
+              <Figure
+                label="Next run"
+                value={s.next_run ? at(s.next_run) : s.continuous ? "Continuous" : "—"}
+                sub={s.next_run ? until(s.next_run) : undefined}
+                title={
+                  s.next_run
+                    ? `The next scheduled start: ${new Date(s.next_run).toLocaleString()}`
+                    : s.continuous
+                      ? "Runs all the time"
+                      : "Nothing is scheduled"
                 }
               />
             </span>

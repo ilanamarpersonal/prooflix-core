@@ -713,6 +713,8 @@ export interface MethodStats {
   failed_24h: number
   rows_24h: number
   last_run: { id: string; status: RunStatus; at: string } | null
+  /** the soonest scheduled start of its pipelines, when any is scheduled */
+  next_run: string | null
   /** the last 24 hours, oldest first */
   hours: MethodHour[]
 }
