@@ -10,14 +10,15 @@ from __future__ import annotations
 import asyncio
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response, status
 from pydantic import BaseModel, Field
 
 from ..connections import (KINDS, Connection, ConnectionStore, DatabaseUnreachable, cdc_check, describe,
                            kinds_for_client, topics)
+from .. import uploads
 from ..storage import folders as storage_folders
 from ..engine import PipelineExecutor, Scheduler
-from ..ingestion import (ENTRYPOINT, FAMILY, RESET_PARAMETER, TASK_MODULE, JobSpec, Method, job_of, render, spec_of,
+from ..ingestion import (ENTRYPOINT, FAMILY, TARGET_PATTERN, JobTable, RESET_PARAMETER, TASK_MODULE, JobSpec, Method, job_of, render, spec_of,
                          takes_dates, task_project, valid_id)
 from ..runs.models import Run
 from ..pipelines import Workspace
@@ -271,6 +272,9 @@ def save_job(job_id: str, body: JobSpec, response: Response, create_only: bool =
     if not valid_id(job_id):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
                             "Job id: lowercase letters, digits, _ and -, starting with a letter or digit")
+    if body.method == "upload":
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            "File upload jobs are made by uploading files (POST /api/ingestion/uploads/{table}/load)")
     conn = store.get(body.connection)
     if conn is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"No connection named '{body.connection}'")
@@ -296,23 +300,32 @@ def save_job(job_id: str, body: JobSpec, response: Response, create_only: bool =
                                 f"'{job_id}' is an ingestion job of another method; choose another id")
     else:
         response.status_code = status.HTTP_201_CREATED
-    # two jobs writing one bronze table mix their rows (and a CDC snapshot or Kafka replay replaces the other's)
-    for other in ws.load_all().values():
-        if other.id != job_id and (j := job_of(other)) is not None:
-            shared = {t.target for t in body.tables} & {t.get("target") for t in j["tables"]}
-            if shared:
-                raise HTTPException(status.HTTP_409_CONFLICT,
-                                    f"The job {other.id} already writes bronze.{', bronze.'.join(sorted(shared))}: "
-                                    "give this job's tables other bronze names")
-    project = task_project(ws)
-    if project is None:
-        raise HTTPException(status.HTTP_409_CONFLICT,
-                            f"The workspace has no {TASK_MODULE.as_posix()}: {ENTRYPOINT} needs its Spark runtime")
+    _refuse_shared_targets(ws, job_id, {t.target for t in body.tables})
+    project = _task_project(ws)
     try:
         definition = ws.save(job_id, render(job_id, body), project=project)
     except PipelineValidationError as e:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "; ".join(e.errors)) from None
     return _job_out(definition, scheduler)
+
+
+def _refuse_shared_targets(ws: Workspace, job_id: str, targets: set[str]) -> None:
+    """Two jobs writing one bronze table mix their rows (and a CDC snapshot or Kafka replay replaces the other's)."""
+    for other in ws.load_all().values():
+        if other.id != job_id and (j := job_of(other)) is not None:
+            shared = targets & {t.get("target") for t in j["tables"]}
+            if shared:
+                raise HTTPException(status.HTTP_409_CONFLICT,
+                                    f"The job {other.id} already writes bronze.{', bronze.'.join(sorted(shared))}: "
+                                    "give this job's tables other bronze names")
+
+
+def _task_project(ws: Workspace):
+    project = task_project(ws)
+    if project is None:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"The workspace has no {TASK_MODULE.as_posix()}: {ENTRYPOINT} needs its Spark runtime")
+    return project
 
 
 @router.delete("/jobs/{job_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -392,3 +405,101 @@ async def reset_job(job_id: str, request: Request, ws: Workspace = Depends(get_w
     system = request.app.state.settings.start_date  # ISO 8601 time, or None
     start = job["start_date"] or (system[:10] if system else None) or EARLIEST
     return await run_job_for_dates(job_id, RangeRun(from_date=start, to_date=None), ws, executor)
+
+
+# ------------------------------------------------------------ file upload
+# Files uploaded in the tab, one folder per bronze table (uploads.py), loaded by the table's job upload_<table>.
+Table = Path(pattern=TARGET_PATTERN, max_length=64, description="the bronze table the files load into")
+
+
+class UploadedFile(BaseModel):
+    name: str
+    bytes: int
+    modified: str
+
+
+class UploadedTable(BaseModel):
+    table: str
+    format: str | None
+    files: list[UploadedFile]
+    job: str | None  # the job that loads it (made by the first load)
+
+
+class UploadResult(BaseModel):
+    name: str
+    bytes: int
+    replaced: bool  # a file of that name was there: its old rows stay in bronze until a Replace load
+
+
+class LoadIn(BaseModel):
+    replace: bool = False  # read every file again and replace the table (else only files not loaded yet)
+
+
+@router.get("/uploads", response_model=list[UploadedTable])
+def list_uploads(ws: Workspace = Depends(get_workspace)) -> list[UploadedTable]:
+    defs = ws.load_all()
+    return [UploadedTable(**t, job=uploads.job_id(t["table"]) if uploads.job_id(t["table"]) in defs else None)
+            for t in uploads.tables(ws.root)]
+
+
+@router.put("/uploads/{table}/files/{name}", response_model=UploadResult, status_code=status.HTTP_201_CREATED)
+async def upload_file(request: Request, name: str, table: str = Table, overwrite: bool = False,
+                      ws: Workspace = Depends(get_workspace)) -> UploadResult:
+    """One file, as the request body (any content type). ``overwrite`` replaces a file of the same name."""
+    length = request.headers.get("content-length")
+    if length and length.isdigit() and int(length) > uploads.MAX_FILE_BYTES:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE,
+                            f"{name} is over {uploads.MAX_FILE_BYTES >> 20} MB: load bigger files from a shared "
+                            "folder or cloud storage")
+    _refuse_shared_targets(ws, uploads.job_id(table), {table})
+    try:
+        return UploadResult(**await uploads.save(ws.root, table, name, request.stream(), overwrite))
+    except uploads.UploadError as e:
+        code = status.HTTP_409_CONFLICT if "already" in str(e) else status.HTTP_422_UNPROCESSABLE_CONTENT
+        raise HTTPException(code, str(e)) from None
+
+
+@router.delete("/uploads/{table}/files/{name}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_uploaded_file(name: str, table: str = Table, ws: Workspace = Depends(get_workspace)) -> Response:
+    """Delete an uploaded file; the rows loaded from it stay in bronze until a Replace load."""
+    try:
+        found = uploads.delete_file(ws.root, table, name)
+    except uploads.UploadError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from None
+    if not found:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No uploaded file {name} in {table}")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/uploads/{table}/load", response_model=Run, status_code=status.HTTP_202_ACCEPTED)
+async def load_uploads(body: LoadIn, table: str = Table, ws: Workspace = Depends(get_workspace),
+                       executor: PipelineExecutor = Depends(get_executor)) -> Run:
+    """Load the table's uploaded files into bronze.<table>, through its job (written here the first time)."""
+    fmt = uploads.table_format(ws.root, table)
+    if fmt is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"Upload files to {table} first")
+    job_id = uploads.job_id(table)
+    if ws.exists(job_id) and (job_of(ws.load(job_id)) or {}).get("method") != "upload":
+        raise HTTPException(status.HTTP_409_CONFLICT, f"Pipeline '{job_id}' exists and isn't this table's upload job")
+    _refuse_shared_targets(ws, job_id, {table})
+    spec = JobSpec(method="upload", name=f"Upload {table}", tables=[JobTable(source=table, target=table, format=fmt)])
+    try:
+        ws.save(job_id, render(job_id, spec), project=None if ws.exists(job_id) else _task_project(ws))
+    except PipelineValidationError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "; ".join(e.errors)) from None
+    return _start(executor, job_id, {"reload": body.replace})
+
+
+@router.delete("/uploads/{table}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_upload(table: str = Table, ws: Workspace = Depends(get_workspace),
+                  executor: PipelineExecutor = Depends(get_executor)) -> Response:
+    """Delete the table's uploaded files and its job. bronze.<table> itself stays (drop it in the Catalog)."""
+    job_id = uploads.job_id(table)
+    if any(executor.is_active(r.id) for r in executor.store.list(pipeline=job_id, limit=5)):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"{table} is loading: wait for it, or stop it")
+    had_job = ws.exists(job_id) and (job_of(ws.load(job_id)) or {}).get("method") == "upload"
+    if had_job:
+        ws.delete(job_id)
+    if not uploads.delete_table(ws.root, table) and not had_job:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No uploaded table {table}")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -2,6 +2,7 @@ import {
   Check,
   Cloud,
   Database,
+  FileUp,
   FolderInput,
   GitCompareArrows,
   Loader2,
@@ -11,8 +12,8 @@ import {
 
 import { cn } from "@/lib/utils"
 
-export type IngestionMethod = "database" | "folder" | "cloud" | "cdc" | "kafka"
-export const INGESTION_METHODS: IngestionMethod[] = ["database", "folder", "cloud", "cdc", "kafka"]
+export type IngestionMethod = "database" | "folder" | "cloud" | "cdc" | "kafka" | "upload"
+export const INGESTION_METHODS: IngestionMethod[] = ["database", "folder", "cloud", "cdc", "kafka", "upload"]
 
 const METHODS: { id: IngestionMethod; title: string; icon: LucideIcon; description: string }[] = [
   {
@@ -48,6 +49,13 @@ const METHODS: { id: IngestionMethod; title: string; icon: LucideIcon; descripti
     icon: RadioTower,
     description: "Append the messages of Kafka topics to bronze; each run reads only the messages not read yet.",
   },
+  {
+    id: "upload",
+    title: "File upload",
+    icon: FileUp,
+    description:
+      "Upload CSV, JSON, Parquet or Avro files from your computer into a bronze table, no connection needed.",
+  },
 ]
 
 /**
@@ -70,7 +78,7 @@ export function MethodPicker({
     <div
       role="radiogroup"
       aria-label="Ingestion method"
-      className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5"
+      className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6"
     >
       {METHODS.map((m) => {
         const Icon = m.icon

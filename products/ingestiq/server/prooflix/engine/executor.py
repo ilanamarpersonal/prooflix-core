@@ -335,6 +335,7 @@ class PipelineExecutor:
                 task_key=task.key,
                 attempt=attempt,
                 workspace=project,
+                workspace_root=self.workspace.root,
                 parameters=params,
                 start_date=datetime.fromisoformat(self.start_date) if self.start_date else None,
                 _log=logger,

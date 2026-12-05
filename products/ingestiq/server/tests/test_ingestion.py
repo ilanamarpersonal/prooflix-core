@@ -415,3 +415,84 @@ def test_storage_helpers():
     assert format_of("events.jsonl") == "json" and format_of("_SUCCESS") is None
     assert _in_folder("sales/2024/a.csv", "sales/2024") and not _in_folder("sales/2024/q1/a.csv", "sales/2024")
     assert _in_folder("a.csv", "") and not _in_folder("x/a.csv", "")
+
+
+def test_file_upload_api(client, monkeypatch):
+    from prooflix.tasks import PLATFORM_TASKS
+
+    c, ws = client
+    seen = {}
+
+    def run_uploads(folders, reload=False, ctx=None):  # the real task needs Spark
+        seen.update(folders=folders, reload=reload, root=ctx.workspace_root)
+        return {"rows": 0}
+
+    monkeypatch.setattr("prooflix.tasks.object_ingest.run_uploads", run_uploads)
+    assert c.get("/api/ingestion/uploads").json() == []
+    r = c.put("/api/ingestion/uploads/sales/files/jan.csv", content=b"id,amount\n1,10\n")
+    assert r.status_code == 201 and r.json() == {"name": "jan.csv", "bytes": 15, "replaced": False}
+    assert (ws / "data" / "_uploads" / "sales" / "jan.csv").read_bytes() == b"id,amount\n1,10\n"
+    # the same name again replaces it only when asked; one format per table; plain names and known formats only
+    assert c.put("/api/ingestion/uploads/sales/files/jan.csv", content=b"id\n2\n").status_code == 409
+    r = c.put("/api/ingestion/uploads/sales/files/jan.csv?overwrite=true", content=b"id,amount\n2,20\n")
+    assert r.status_code == 201 and r.json()["replaced"] is True
+    assert c.put("/api/ingestion/uploads/sales/files/feb.json", content=b"{}").status_code == 422
+    assert c.put("/api/ingestion/uploads/sales/files/notes.txt", content=b"x").status_code == 422
+    assert c.put("/api/ingestion/uploads/sales/files/.hidden.csv", content=b"x").status_code == 422
+    assert c.put("/api/ingestion/uploads/sales/files/empty.csv", content=b"").status_code == 422
+    assert c.put("/api/ingestion/uploads/Bad-Table/files/a.csv", content=b"a\n1\n").status_code == 422
+    assert c.put("/api/ingestion/uploads/sales/files/..%2Fx.csv", content=b"a\n").status_code in (404, 405, 422)
+    assert not list((ws / "data" / "_uploads" / "sales").glob(".*"))  # no partial files left behind
+
+    listed = c.get("/api/ingestion/uploads").json()
+    assert listed[0]["table"] == "sales" and listed[0]["format"] == "csv" and listed[0]["job"] is None
+    assert [f["name"] for f in listed[0]["files"]] == ["jan.csv"]
+
+    assert c.post("/api/ingestion/uploads/empty/load", json={}).status_code == 422
+    r = c.post("/api/ingestion/uploads/sales/load", json={"replace": True})
+    assert r.status_code == 202, r.text
+    assert r.json()["pipeline"] == "upload_sales" and r.json()["parameters"] == {"reload": True}
+    doc = yaml.safe_load((ws / "pipelines" / "upload_sales.yaml").read_text())
+    task = doc["tasks"][0]
+    assert task["entrypoint"] == "prooflix.tasks.object_ingest:run_uploads" and task["entrypoint"] in PLATFORM_TASKS
+    assert task["parameters"]["folders"] == [{"source": "sales", "target": "sales", "format": "csv"}]
+    assert "connection" not in task["parameters"]
+    job = next(j for j in c.get("/api/ingestion/jobs").json()["jobs"] if j["id"] == "upload_sales")
+    assert job["method"] == "upload" and job["connection"] is None
+    assert c.get("/api/ingestion/uploads").json()[0]["job"] == "upload_sales"
+    for _ in range(50):
+        if c.get(f"/api/runs/{r.json()['id']}").json()["status"] == "SUCCEEDED":
+            break
+        import time
+        time.sleep(0.1)
+    assert seen["reload"] is True and seen["root"] == ws.resolve()
+    assert seen["folders"] == [{"source": "sales", "target": "sales", "format": "csv"}]
+    assert c.post("/api/ingestion/jobs/upload_sales/reset").json()["parameters"] == {"reload": True}
+
+    # the job form doesn't make upload jobs; another job can't write the uploaded table, nor uploads another's
+    upload_job = {"method": "upload", "tables": [{"source": "x", "target": "x", "format": "csv"}]}
+    assert c.put("/api/ingestion/jobs/upload_x", json=upload_job).status_code == 422
+    c.put("/api/ingestion/connections/bankdb", json={"kind": "mysql", "host": "db", "database": "b", "user": "u"})
+    other = {**JOB, "tables": [{"source": "core.sales", "target": "sales"}]}
+    assert c.put("/api/ingestion/jobs/bank_sales", json=other).status_code == 409
+    c.put("/api/ingestion/jobs/ingest_bank", json=JOB)
+    assert c.put("/api/ingestion/uploads/bankdb_accounts/files/a.csv", content=b"a\n1\n").status_code == 409
+
+    assert c.delete("/api/ingestion/uploads/sales/files/nope.csv").status_code == 404
+    assert c.delete("/api/ingestion/uploads/sales/files/jan.csv").status_code == 204
+    assert c.delete("/api/ingestion/uploads/sales").status_code == 204
+    assert not (ws / "pipelines" / "upload_sales.yaml").exists() and not (ws / "data" / "_uploads" / "sales").exists()
+    assert c.delete("/api/ingestion/uploads/sales").status_code == 404
+
+
+def test_local_store_skips_partial_files(tmp_path: Path):
+    from prooflix.storage import LocalStore
+
+    (tmp_path / "t").mkdir()
+    (tmp_path / "t" / "a.csv").write_text("a\n1\n")
+    (tmp_path / "t" / ".b.csv.part").write_text("a\n")
+    store = LocalStore(tmp_path)
+    assert [f.key for f in store.files("t/")] == ["t/a.csv"]
+    store.download("t/a.csv", str(tmp_path / "copy.csv"))
+    assert (tmp_path / "copy.csv").read_text() == "a\n1\n"
+    assert list(LocalStore(tmp_path / "none").files()) == []

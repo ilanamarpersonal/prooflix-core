@@ -33,6 +33,8 @@ A job has one of three methods (``method``), each with its platform task:
     cdc      prooflix.tasks.cdc_ingest:run     the database's change log: inserts, updates and deletes
     stream   prooflix.tasks.kafka_ingest:run   messages of Kafka topics (``source`` is the topic)
     files    prooflix.tasks.object_ingest:run  new files in cloud object storage (``source`` is a folder)
+    upload   prooflix.tasks.object_ingest:run_uploads  files uploaded in the tab (no connection;
+             ``source`` is the table's upload folder, see ``uploads.py``); made by uploading, not the job form
 """
 
 from __future__ import annotations
@@ -53,17 +55,19 @@ from .pipelines.workspace import PipelineDefinition
 
 ENTRYPOINT = "prooflix.tasks.jdbc_ingest:run"
 LEGACY_ENTRYPOINT = "bronze.jdbc_ingest:run"  # jobs saved before the task moved into Prooflix
-Method = Literal["query", "cdc", "stream", "files"]
+Method = Literal["query", "cdc", "stream", "files", "upload"]
 ENTRYPOINTS: dict[str, str] = {
     "query": ENTRYPOINT,
     "cdc": "prooflix.tasks.cdc_ingest:run",
     "stream": "prooflix.tasks.kafka_ingest:run",
     "files": "prooflix.tasks.object_ingest:run",
+    "upload": "prooflix.tasks.object_ingest:run_uploads",
 }
-FAMILY = {"query": "database", "cdc": "database", "stream": "stream", "files": "storage"}  # the connections each reads
+# the connections each reads (uploads read none)
+FAMILY = {"query": "database", "cdc": "database", "stream": "stream", "files": "storage", "upload": None}
 METHOD_OF = {**{e: m for m, e in ENTRYPOINTS.items()}, LEGACY_ENTRYPOINT: "query"}
 # the run parameter each method's Reset sets (query jobs reset with a date range instead)
-RESET_PARAMETER = {"cdc": "resnapshot", "stream": "replay", "files": "reload"}
+RESET_PARAMETER = {"cdc": "resnapshot", "stream": "replay", "files": "reload", "upload": "reload"}
 TASK_MODULE = RUNTIME_MODULE  # what the workspace must have: the Spark runtime the platform task uses
 TARGET_PATTERN = r"^[a-z_][a-z0-9_]*$"
 HEADER = (
@@ -78,6 +82,8 @@ HEADERS = {
               "# Configure it there: saving the job rewrites this file.\n",
     "files": "# Managed by the Ingestion tab: appends the new files of cloud storage folders to bronze.\n"
              "# Configure it there: saving the job rewrites this file.\n",
+    "upload": "# Managed by the Ingestion tab: loads the files uploaded there into bronze.\n"
+              "# Upload files there: loading them rewrites this file.\n",
 }
 
 
@@ -103,7 +109,7 @@ class JobSpec(BaseModel):
     continuous: bool = False  # cdc / stream / files: runs all the time, applying changes within seconds
     name: str | None = None
     schedule: JobSchedule | None = None  # None: runs only when started
-    connection: str = Field(min_length=1)
+    connection: str = ""  # every method but upload reads one
     start_date: str | None = None  # YYYY-MM-DD; None = the system start date, else all rows
     tables: list[JobTable] = Field(min_length=1)
 
@@ -132,6 +138,10 @@ class JobSpec(BaseModel):
 
     @model_validator(mode="after")
     def _per_method(self) -> "JobSpec":
+        if self.method == "upload":
+            self.connection, self.start_date, self.schedule, self.continuous = "", None, None, False
+        elif not self.connection:
+            raise ValueError("Choose the connection the job reads")
         if self.continuous:
             if self.method == "query":
                 raise ValueError("Only Database CDC, Kafka and Cloud storage jobs run continuously")
@@ -147,7 +157,7 @@ class JobSpec(BaseModel):
                 t.format = t.format or "json"
                 if t.format not in ("json", "text"):
                     raise ValueError(f"{t.source}: a Kafka topic's messages are read as json or text")
-            elif self.method == "files":
+            elif self.method in ("files", "upload"):
                 t.columns, t.keys, t.watermark = [], [], None
                 if t.format not in ("csv", "json", "parquet", "avro"):
                     raise ValueError(f"{t.source or 'the top folder'}: the files' format: csv, json, parquet or avro")
@@ -178,11 +188,13 @@ def job_of(definition: PipelineDefinition) -> dict | None:
     }
 
 
-ITEMS = {"stream": "topics", "files": "folders"}  # the task parameter listing what a job reads
+ITEMS = {"stream": "topics", "files": "folders", "upload": "folders"}  # the task parameter listing what a job reads
 
 
 def _describe(job: JobSpec) -> str:
     n = len(job.tables)
+    if job.method == "upload":
+        return f"Loads the files uploaded to {', '.join(t.target for t in job.tables)} into bronze (Ingestion tab)."
     if job.method == "files":
         return f"Appends the new files of {n} folder{'s' if n != 1 else ''} of {job.connection} to bronze " \
                "(Ingestion tab)."
@@ -241,8 +253,8 @@ def _render_other(job_id: str, job: JobSpec, schedule) -> str:
             "key": "ingest",
             "type": "python",
             "entrypoint": ENTRYPOINTS[job.method],
-            "parameters": {"connection": job.connection, **items,
-                           **({"start_date": job.start_date} if job.method in ITEMS else {}),
+            "parameters": {**({"connection": job.connection} if job.method != "upload" else {}), **items,
+                           **({"start_date": job.start_date} if job.method in ("stream", "files") else {}),
                            **({"continuous": True} if job.continuous else {}),
                            reset: f"${{params.{reset}}}"},
         }],
@@ -262,7 +274,7 @@ def takes_dates(definition: PipelineDefinition) -> bool:
 
 def spec_of(job: dict) -> JobSpec:
     """A job read back from its pipeline, to render it again."""
-    return JobSpec(method=job.get("method", "query"), continuous=job.get("continuous", False), name=job["name"], connection=job["connection"], start_date=job["start_date"],
+    return JobSpec(method=job.get("method", "query"), continuous=job.get("continuous", False), name=job["name"], connection=job["connection"] or "", start_date=job["start_date"],
                    tables=job["tables"], schedule=job["schedule"])
 
 

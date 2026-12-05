@@ -11,6 +11,7 @@ export const METHOD_OF_JOB: Record<JobMethod, IngestionMethod> = {
   cdc: "cdc",
   stream: "kafka",
   files: "cloud",
+  upload: "upload",
 }
 export const METHOD_TITLE: Record<IngestionMethod, string> = {
   database: "Direct from a database",
@@ -18,6 +19,7 @@ export const METHOD_TITLE: Record<IngestionMethod, string> = {
   cloud: "Cloud storage",
   cdc: "Database CDC",
   kafka: "Kafka stream",
+  upload: "File upload",
 }
 
 /** Per method: the pipelines that ingest with it (that can start now) and their runs that are going. */

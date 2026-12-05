@@ -40,6 +40,7 @@ class TaskContext:
     workspace: Path
     parameters: dict[str, Any] = field(default_factory=dict)
     start_date: datetime | None = None
+    workspace_root: Path | None = None  # the workspace's top folder (``workspace`` is the pipeline's project)
     _log: Callable[[str], None] = field(default=print, repr=False)
     _connections: Callable[[str], dict | None] | None = field(default=None, repr=False)
     _stop: threading.Event = field(default_factory=threading.Event, repr=False)

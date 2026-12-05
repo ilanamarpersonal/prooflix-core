@@ -23,6 +23,7 @@ import {
 } from "lucide-react"
 
 import { DbIcon } from "@/components/db-icon"
+import { FileUploadIngestion } from "@/components/file-upload"
 import { FolderIngestion } from "@/components/folder-ingestion"
 import { INGESTION_METHODS, MethodPicker, Step, type IngestionMethod } from "@/components/ingestion-steps"
 import { METHOD_TITLE, useMethodActivity, type MethodActivity } from "@/components/ingestion-activity"
@@ -120,6 +121,7 @@ export function IngestionPage() {
         {method === "cdc" && <JobsIngestion key="cdc" mode="cdc" />}
         {method === "kafka" && <JobsIngestion key="stream" mode="stream" />}
         {method === "cloud" && <JobsIngestion key="files" mode="files" />}
+        {method === "upload" && <FileUploadIngestion />}
         {!method && (
           <p className="text-muted-foreground text-center text-sm">
             Choose how the data arrives. You can switch at any time; the methods can be used side by side.
@@ -186,9 +188,12 @@ function MethodToggle({ method, activity }: { method: IngestionMethod; activity:
   )
 }
 
+/** The job methods that read a connection (File upload has its own steps, in file-upload.tsx). */
+type ConnectionMethod = Exclude<JobMethod, "upload">
+
 /** What each job method's steps say. */
 const MODE_TEXT: Record<
-  JobMethod,
+  ConnectionMethod,
   { connect: string; connectText: string; choose: string; chooseText: string; runText: string; newJob: string }
 > = {
   query: {
@@ -248,7 +253,7 @@ function fitsMode(kind: DbKind | undefined, mode: JobMethod) {
  * Ingestion jobs of one method (by watermark, Database CDC or Kafka), by hand or on a cron schedule:
  * connect, (for CDC) prepare the database, choose, run.
  */
-function JobsIngestion({ mode }: { mode: JobMethod }) {
+function JobsIngestion({ mode }: { mode: ConnectionMethod }) {
   const text = MODE_TEXT[mode]
   const [editingConnection, setEditingConnection] = useState<string | null>(null)
   const [editingJob, setEditingJob] = useState<string | null>(null)

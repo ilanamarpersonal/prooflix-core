@@ -23,16 +23,18 @@ import {
   type SourceTable,
   type KafkaTopic,
   type StorageFolder,
+  type UploadedTable,
+  type UploadResult,
   type CdcCheck,
   type PipelineSummary,
   type Run,
   type RunTree,
   type SchedulePreview,
   type TaskCode,
-  type LinkedFolder,
-  type LinkedFolderKind,
   type TriggerToken,
   type TriggerTokens,
+  type LinkedFolder,
+  type LinkedFolderKind,
   type FoundFolder,
   type ImportPathResult,
   type ImportWorkspaceResult,
@@ -78,8 +80,6 @@ export const api = {
   taskCode: (id: string, task: string) =>
     request<TaskCode>(`/pipelines/${encodeURIComponent(id)}/tasks/${encodeURIComponent(task)}/code`),
   deletePipeline: (id: string) => request<void>(`/pipelines/${id}`, { method: "DELETE" }),
-  setSchedule: (id: string, schedule: { cron: string; timezone: string; enabled: boolean }) =>
-    request<PipelineDetail>(`/pipelines/${id}/schedule`, { method: "PUT", body: JSON.stringify(schedule) }),
   triggerTokens: (everyone = false) => request<TriggerTokens>(`/trigger-tokens${everyone ? "?everyone=true" : ""}`),
   createTriggerToken: (name: string, days: number, pipelines: string[] | null) =>
     request<TriggerToken & { token: string }>("/trigger-tokens", {
@@ -87,6 +87,8 @@ export const api = {
       body: JSON.stringify({ name, days, pipelines }),
     }),
   revokeTriggerToken: (id: string) => request<void>(`/trigger-tokens/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  setSchedule: (id: string, schedule: { cron: string; timezone: string; enabled: boolean }) =>
+    request<PipelineDetail>(`/pipelines/${id}/schedule`, { method: "PUT", body: JSON.stringify(schedule) }),
   removeSchedule: (id: string) => request<PipelineDetail>(`/pipelines/${id}/schedule`, { method: "DELETE" }),
   previewSchedule: (cron: string, timezone: string) =>
     request<SchedulePreview>("/schedules/preview", { method: "POST", body: JSON.stringify({ cron, timezone }) }),
@@ -198,6 +200,25 @@ export const api = {
   resetIngestionJob: (id: string) =>
     request<Run>(`/ingestion/jobs/${encodeURIComponent(id)}/reset`, { method: "POST" }),
   deleteIngestionJob: (id: string) => request<void>(`/ingestion/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  uploads: () => request<UploadedTable[]>("/ingestion/uploads"),
+  /** one file as the request body; ``overwrite`` replaces a file of the same name */
+  uploadFile: (table: string, file: File, overwrite: boolean) =>
+    request<UploadResult>(
+      `/ingestion/uploads/${encodeURIComponent(table)}/files/${encodeURIComponent(file.name)}?overwrite=${overwrite}`,
+      { method: "PUT", body: file, headers: { "Content-Type": "application/octet-stream" } },
+    ),
+  deleteUploadedFile: (table: string, name: string) =>
+    request<void>(`/ingestion/uploads/${encodeURIComponent(table)}/files/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    }),
+  /** load the table's files into bronze: only the new ones, or every file again replacing the table */
+  loadUploads: (table: string, replace: boolean) =>
+    request<Run>(`/ingestion/uploads/${encodeURIComponent(table)}/load`, {
+      method: "POST",
+      body: JSON.stringify({ replace }),
+    }),
+  deleteUpload: (table: string) =>
+    request<void>(`/ingestion/uploads/${encodeURIComponent(table)}`, { method: "DELETE" }),
   validateSemanticYaml: (text: string) =>
     request<{ ok: boolean; error: string | null; entities?: number; metrics?: number }>("/semantic/yaml/validate", {
       method: "POST",
@@ -313,6 +334,9 @@ export function useSavePipeline() {
   })
 }
 
+export const useTriggerTokens = (everyone: boolean) =>
+  useQuery({ queryKey: ["trigger-tokens", everyone], queryFn: () => api.triggerTokens(everyone) })
+
 /** Set (schedule given) or remove (null) a pipeline's schedule. */
 export function useSetSchedule() {
   const qc = useQueryClient()
@@ -334,9 +358,6 @@ export function useSetSchedule() {
 export function useDeletePipeline() {
   const qc = useQueryClient()
   return useMutation({
-export const useTriggerTokens = (everyone: boolean) =>
-  useQuery({ queryKey: ["trigger-tokens", everyone], queryFn: () => api.triggerTokens(everyone) })
-
     mutationFn: (id: string) => api.deletePipeline(id),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["pipelines"] }),
   })
@@ -460,6 +481,8 @@ export const useKafkaTopics = (name: string | null) =>
 
 export const useCdcCheck = (name: string) =>
   useQuery({ queryKey: ["ingestion", "cdc-check", name], queryFn: () => api.cdcCheck(name), retry: false })
+
+export const useUploads = () => useQuery({ queryKey: ["ingestion", "uploads"], queryFn: api.uploads })
 
 export const useIngestionJobs = () =>
   useQuery({ queryKey: ["ingestion", "jobs"], queryFn: api.ingestionJobs, refetchInterval: 10_000 })

@@ -138,6 +138,30 @@ class GcsStore(Store):
         self.bucket.blob(key).download_to_filename(path)
 
 
+class LocalStore(Store):
+    """A folder of this server (the files uploaded in the Ingestion tab, ``uploads.py``)."""
+
+    def __init__(self, root):
+        from pathlib import Path
+
+        self.root = Path(root)
+
+    def files(self, prefix: str = ""):
+        base = self.root / prefix if prefix else self.root
+        if not base.is_dir():
+            return
+        for p in sorted(base.rglob("*")):
+            if p.is_file() and not p.name.startswith("."):  # .part: a file still being uploaded
+                st = p.stat()
+                yield StoredFile(p.relative_to(self.root).as_posix(), st.st_size,
+                                 datetime.fromtimestamp(st.st_mtime, timezone.utc))
+
+    def download(self, key: str, path: str) -> None:
+        import shutil
+
+        shutil.copyfile(self.root / key, path)
+
+
 STORES = {"s3": S3Store, "azure": AzureStore, "gcs": GcsStore}
 
 

@@ -335,7 +335,7 @@ export interface JobTable {
 }
 
 /** query: new rows by a watermark; cdc: the database's change log; stream: Kafka topics */
-export type JobMethod = "query" | "cdc" | "stream" | "files"
+export type JobMethod = "query" | "cdc" | "stream" | "files" | "upload"
 
 export interface IngestionJobIn {
   method: JobMethod
@@ -665,3 +665,24 @@ export type {
   AiAssistSettingsFix,
   AiAssistStatus,
 } from "@prooflix/ui/ai-assist/api"
+
+/** A file uploaded in the Ingestion tab (File upload) */
+export interface UploadedFile {
+  name: string
+  bytes: number
+  modified: string
+}
+
+/** A bronze table loaded from uploaded files: data/_uploads/<table>/, loaded by the job ``job`` */
+export interface UploadedTable {
+  table: string
+  format: string | null
+  files: UploadedFile[]
+  job: string | null
+}
+
+export interface UploadResult {
+  name: string
+  bytes: number
+  replaced: boolean
+}

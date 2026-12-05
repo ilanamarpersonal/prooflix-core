@@ -21,6 +21,9 @@ break the table; Parquet and Avro keep their own types. New columns in later fil
 The files are copied to a temporary folder of the server and read by Spark from there, so no cloud
 credentials reach Spark. ``reload`` (the Ingestion tab's Reset) reads every file again and replaces
 the bronze tables; ``continuous`` keeps looking for new files every few seconds until stopped.
+
+``run_uploads`` reads the files uploaded in the Ingestion tab the same way (``prooflix/uploads.py``):
+_source_table is then "upload:<table>".
 """
 
 from __future__ import annotations
@@ -185,15 +188,35 @@ def run(connection: str, folders: list[dict], start_date: str | None = None, rel
     conn = ctx.connection(connection)
     if conn.get("kind") not in ("s3", "azure", "gcs"):
         raise ValueError(f"{connection} is not a cloud storage connection")
-    reload, continuous = _truthy(reload), _truthy(continuous)
+    reload = _truthy(reload)
+    ctx.log(f"{connection}: {conn['kind']} {conn['database']}" + (", reading every file again" if reload else ""))
+    return _ingest(open_store(conn), connection, folders, _start(start_date, ctx), reload, _truthy(continuous), ctx)
+
+
+def run_uploads(folders: list[dict], reload=False, ctx=None) -> dict:
+    """The files uploaded in the Ingestion tab (``prooflix/uploads.py``): each folder of
+    <workspace>/data/_uploads is one bronze table. Every uploaded file is read (no start date)."""
+    from ..storage import LocalStore
+    from ..uploads import UPLOADS
+
+    if ctx is None:
+        raise RuntimeError("prooflix.tasks.object_ingest runs as a Prooflix task (it needs ctx.workspace)")
+    root = (getattr(ctx, "workspace_root", None) or ctx.workspace) / UPLOADS
+    reload = _truthy(reload)
+    for f in folders:  # a folder name is a bronze table name: nothing outside data/_uploads
+        if "/" in (f.get("source") or "/") or f["source"].startswith("."):
+            raise ValueError(f"{f.get('source')!r} is not an upload folder")
+    ctx.log("uploaded files" + (", reading every file again" if reload else ""))
+    return _ingest(LocalStore(root), "upload", folders, None, reload, False, ctx)
+
+
+def _ingest(store, connection: str, folders: list[dict], start, reload: bool, continuous: bool, ctx) -> dict:
     stopping = getattr(ctx, "stopping", lambda: False)
     rt = workspace_runtime()
     spark = rt.get_spark(ctx)
     catalog = rt.tenant_catalog(ctx, schemas=(SCHEMA,))
-    store = open_store(conn)
-    ctx.log(f"{connection}: {conn['kind']} {conn['database']}" + (", reading every file again" if reload else ""))
     readers = [FolderReader(rt, spark, store, connection, f.get("source") or "", f["target"], f.get("format") or "",
-                            _start(start_date, ctx), reload, catalog, ctx.log) for f in folders]
+                            start, reload, catalog, ctx.log) for f in folders]
     if continuous:
         ctx.log(f"continuous: looking for new files every {POLL_SECONDS} s until the job is stopped")
     first = True
