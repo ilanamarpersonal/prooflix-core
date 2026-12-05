@@ -127,9 +127,9 @@ export function MethodPicker({
                   </>
                 )}
               </span>
-              <span className="grid min-w-0 flex-1 gap-1">
-                <span className="flex items-center gap-2 font-medium">
-                  <span className="truncate">{m.title}</span>
+              <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] gap-1">
+                <span className="flex min-w-0 items-center gap-2 font-medium">
+                  <span className="min-w-0 truncate">{m.title}</span>
                   {on && <Check className="text-primary size-4 shrink-0" />}
                 </span>
                 <span className={cn("text-muted-foreground text-sm", value && "line-clamp-1")}>
