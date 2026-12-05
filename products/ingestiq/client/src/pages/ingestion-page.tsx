@@ -770,9 +770,12 @@ function JobRow({
   })
   const last = runs.data?.[0]
   const active = runs.data?.filter((r) => !TERMINAL_STATUSES.includes(r.status))
+  // processing: a run of the job is going, or one is being started (shown before the next refresh finds it)
+  const going = active?.[0]
+  const busy = start.isPending || !!going
   const s = job.schedule
   return (
-    <TableRow className={cn((editing || selected) && "bg-accent/40")}>
+    <TableRow className={cn((editing || selected) && "bg-accent/40", busy && "bg-status-running/5")}>
       <TableCell>
         <input
           type="checkbox"
@@ -784,13 +787,16 @@ function JobRow({
         />
       </TableCell>
       <TableCell>
-        {canOpenRuns ? (
-          <Link to={`/pipelines/${job.id}`} className="font-medium hover:underline">
-            {job.name}
-          </Link>
-        ) : (
-          <span className="font-medium">{job.name}</span>
-        )}
+        <span className="flex items-center gap-1.5">
+          {busy && <Loader2 className="text-status-running size-3.5 shrink-0 animate-spin" aria-label="processing" />}
+          {canOpenRuns ? (
+            <Link to={`/pipelines/${job.id}`} className="font-medium hover:underline">
+              {job.name}
+            </Link>
+          ) : (
+            <span className="font-medium">{job.name}</span>
+          )}
+        </span>
         <div className="text-muted-foreground font-mono text-xs">{job.id}</div>
         {job.errors.map((e) => (
           <p key={e} className="text-destructive text-xs">
@@ -901,7 +907,24 @@ function JobRow({
         )}
       </TableCell>
       <TableCell className="text-sm">
-        {last ? (
+        {busy ? (
+          <Link
+            to={going && canOpenRuns ? `/runs/${going.id}` : "#"}
+            onClick={(e) => !(going && canOpenRuns) && e.preventDefault()}
+            className={cn("flex flex-col gap-0.5", going && canOpenRuns && "hover:underline")}
+            title={going ? "Processing now: open the run to follow its output" : "Starting…"}
+          >
+            <Badge variant="outline" className="text-status-running border-status-running/40 w-fit">
+              <Loader2 className="animate-spin" /> {going ? "processing" : "starting"}
+            </Badge>
+            {going && (
+              <span className="text-muted-foreground text-xs">
+                since {formatDateTime(going.started_at ?? going.created_at)} ·{" "}
+                <Elapsed since={going.started_at ?? going.created_at} />
+              </span>
+            )}
+          </Link>
+        ) : last ? (
           <Link
             to={canOpenRuns ? `/runs/${last.id}` : "#"}
             onClick={(e) => !canOpenRuns && e.preventDefault()}
@@ -2640,4 +2663,15 @@ function RunModeChoice({ continuous, onChange }: { continuous: boolean; onChange
       ))}
     </div>
   )
+}
+
+/** Seconds (then minutes) since `since`, counting up while shown. */
+function Elapsed({ since }: { since: string }) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  const seconds = Math.max(0, Math.round((now - new Date(since).getTime()) / 1000))
+  return <>{seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`}</>
 }
