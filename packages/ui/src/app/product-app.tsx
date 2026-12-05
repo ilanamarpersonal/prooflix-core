@@ -12,6 +12,7 @@ import { product } from "../lib/products"
 import { CommandPalette, type Command } from "./command-palette"
 import { ErrorAlert } from "./error-alert"
 import { UNAUTHORIZED_EVENT } from "./request"
+import { ScreenHistory, type ScreenKey } from "./screen-history"
 import { GROUPS, productScreens, type Screen } from "./screens"
 import { SectionsProvider, useTabs, visibleSections } from "./sections"
 
@@ -34,6 +35,7 @@ export function ProductApp({
   useCommands,
   useBusy,
   alwaysHome = [],
+  screenKey,
 }: {
   productId: ProductAppId
   useCommands: UseCommands
@@ -41,6 +43,8 @@ export function ProductApp({
   useBusy?: () => BusyTabs
   /** tabs that always open their start page instead of the page they were last on */
   alwaysHome?: string[]
+  /** what makes a screen for Back (default: its path); IngestIQ counts each ingestion method as one */
+  screenKey?: ScreenKey
 }) {
   const qc = useQueryClient()
   const auth = useAuthStatus()
@@ -65,15 +69,17 @@ export function ProductApp({
   if (productScreens(productId).length === 0)
     return <UnderDevelopment productId={productId} user={enabled ? user : null} products={products} />
   return (
-    <Shell
-      productId={productId}
-      sections={visibleSections(productScreens(productId), enabled && user ? user.visible_tabs : null)}
-      user={enabled ? user : null}
-      products={enabled && user ? user.visible_products : products}
-      useCommands={useCommands}
-      useBusy={useBusy ?? noBusy}
-      alwaysHome={alwaysHome}
-    />
+    <ScreenHistory productId={productId} screenKey={screenKey}>
+      <Shell
+        productId={productId}
+        sections={visibleSections(productScreens(productId), enabled && user ? user.visible_tabs : null)}
+        user={enabled ? user : null}
+        products={enabled && user ? user.visible_products : products}
+        useCommands={useCommands}
+        useBusy={useBusy ?? noBusy}
+        alwaysHome={alwaysHome}
+      />
+    </ScreenHistory>
   )
 }
 

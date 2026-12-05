@@ -4,7 +4,6 @@ import { ProductApp } from "@prooflix/ui/app/product-app"
 import { useIngestiqBusy } from "@/components/ingestion-activity"
 
 import { useIngestiqCommands } from "@/lib/commands"
-import { ScreenTracker } from "@/lib/previous-screen"
 import { AlertsPage } from "@/pages/alerts-page"
 import { CatalogPage } from "@/pages/catalog-page"
 import { ClickHousePage } from "@/pages/clickhouse-page"
@@ -18,21 +17,23 @@ import { SemanticPage } from "@/pages/semantic-page"
 import { SqlEditorPage } from "@/pages/sql-editor-page"
 import { WorkspacePage } from "@/pages/workspace-page"
 
+// For Back, each ingestion method (/ingestion?method=cdc) is a screen of its own, apart from the menu
+const screenKey = (pathname: string, search: string) =>
+  pathname === "/ingestion" ? `${pathname}?${new URLSearchParams(search).get("method") ?? ""}` : pathname
+
 // Each top-level area is a tab; see SCREENS in @prooflix/ui/app/screens. "/" goes to Pipelines.
 export const router = createBrowserRouter(
   [
     {
       path: "/",
       element: (
-        <>
-          <ScreenTracker />
-          <ProductApp
-            productId="ingestiq"
-            useCommands={useIngestiqCommands}
-            useBusy={useIngestiqBusy}
-            alwaysHome={["pipelines"]}
-          />
-        </>
+        <ProductApp
+          productId="ingestiq"
+          useCommands={useIngestiqCommands}
+          useBusy={useIngestiqBusy}
+          alwaysHome={["pipelines"]}
+          screenKey={screenKey}
+        />
       ),
       children: [
         // Pipelines tab (runs open inside it)

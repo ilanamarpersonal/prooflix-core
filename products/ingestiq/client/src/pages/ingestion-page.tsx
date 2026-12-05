@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from "react"
 import { Link, useNavigate, useSearchParams } from "react-router"
 import {
   AlarmClock,
-  ArrowLeft,
   CalendarRange,
   CheckCircle2,
   ChevronDown,
@@ -93,7 +92,6 @@ export function IngestionPage() {
   const fromUrl = params.get("method")
   const method: IngestionMethod | null = isMethod(fromUrl) ? fromUrl : null
   const choose = (m: IngestionMethod) => setParams({ method: m })
-  const back = () => setParams({})
   useEffect(() => {
     window.scrollTo({ top: 0 }) // (it returns a promise in some browsers: not a cleanup)
   }, [method])
@@ -107,10 +105,8 @@ export function IngestionPage() {
   if (method)
     return (
       <div>
-        <Button variant="ghost" size="sm" className="text-muted-foreground -ml-2 mb-3" onClick={back}>
-          <ArrowLeft /> Back to ingestion
-        </Button>
         <PageHeader
+          back={{ to: "/ingestion", label: "Back to ingestion" }}
           title={<MethodTitle method={method} going={running[method]} />}
           description={methodDescription(method)}
           actions={
