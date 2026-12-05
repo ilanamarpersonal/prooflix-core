@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronRight,
   Database,
+  ListChecks,
   Loader2,
   Pencil,
   Play,
@@ -71,16 +72,7 @@ import {
 } from "@/lib/api"
 import { describeCron } from "@/lib/schedule"
 import { Switch } from "@prooflix/ui/components/ui/switch"
-import type {
-  DbConnection,
-  DbKind,
-  IngestionJob,
-  JobMethod,
-  JobTable,
-  PipelineSummary,
-  Run,
-  SourceTable,
-} from "@/lib/types"
+import type { DbConnection, DbKind, IngestionJob, JobMethod, JobTable, Run, SourceTable } from "@/lib/types"
 import { TERMINAL_STATUSES } from "@/lib/types"
 import { usePagination } from "@prooflix/ui/lib/use-pagination"
 import { cn, formatDateTime } from "@/lib/utils"
@@ -307,6 +299,13 @@ function JobsIngestion({ mode }: { mode: ConnectionMethod }) {
   const text = MODE_TEXT[mode]
   const [editingConnection, setEditingConnection] = useState<string | null>(null)
   const [editingJob, setEditingJob] = useState<string | null>(null)
+  // a new Kafka job opened from a connection's "Choose topics": that connection is chosen in it
+  const [jobConnection, setJobConnection] = useState<string | null>(null)
+  const chooseTopics = (connection: string) => {
+    setJobConnection(connection)
+    setEditingJob(`${NEW}:${connection}`)
+    setTimeout(() => document.getElementById("job-editor")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50)
+  }
   const jobs = useIngestionJobs()
   const allConnections = useDbConnections()
   const kinds = useDbKinds()
@@ -347,8 +346,12 @@ function JobsIngestion({ mode }: { mode: ConnectionMethod }) {
   return (
     <div className="grid">
       <Step n={1} title={text.connect} description={text.connectText} done={!!connections.data?.length}>
-        <ConnectionsCard mode={mode} editing={editingConnection} setEditing={setEditingConnection} />
-        {mode === "stream" && <KafkaProducers kafka={usable.map((c) => c.name)} />}
+        <ConnectionsCard
+          mode={mode}
+          editing={editingConnection}
+          setEditing={setEditingConnection}
+          onChooseTopics={mode === "stream" ? chooseTopics : undefined}
+        />
       </Step>
 
       {mode === "cdc" && (
@@ -374,7 +377,13 @@ function JobsIngestion({ mode }: { mode: ConnectionMethod }) {
 
       <Step n={2 + step} title={text.choose} description={text.chooseText} done={jobCount > 0}>
         <div className="flex flex-wrap items-center gap-3">
-          <Button onClick={() => setEditingJob(NEW)} disabled={!connections.data?.length || editingJob !== null}>
+          <Button
+            onClick={() => {
+              setJobConnection(null)
+              setEditingJob(NEW)
+            }}
+            disabled={!connections.data?.length || editingJob !== null}
+          >
             <Plus /> {text.newJob}
           </Button>
           <span className="text-muted-foreground text-sm">
@@ -394,12 +403,18 @@ function JobsIngestion({ mode }: { mode: ConnectionMethod }) {
               onDone={() => setEditingJob(null)}
             />
           ) : mode === "stream" ? (
-            <KafkaJobEditor
-              key={editingJob}
-              job={editingJob === NEW ? null : (modeJobs.find((j) => j.id === editingJob) ?? null)}
-              connections={connections.data ?? []}
-              onDone={() => setEditingJob(null)}
-            />
+            <div id="job-editor" className="scroll-mt-16">
+              <KafkaJobEditor
+                key={editingJob}
+                job={editingJob.startsWith(NEW) ? null : (modeJobs.find((j) => j.id === editingJob) ?? null)}
+                connections={connections.data ?? []}
+                initialConnection={editingJob.startsWith(NEW) ? jobConnection : null}
+                onDone={() => {
+                  setEditingJob(null)
+                  setJobConnection(null)
+                }}
+              />
+            </div>
           ) : (
             <JobEditor
               key={editingJob}
@@ -1683,10 +1698,13 @@ function ConnectionsCard({
   mode,
   editing,
   setEditing,
+  onChooseTopics,
 }: {
   mode: JobMethod
   editing: string | null
   setEditing: (name: string | null) => void
+  /** Kafka: open a new job for this connection, its topics listed to tick */
+  onChooseTopics?: (connection: string) => void
 }) {
   const all = useDbConnections()
   const allKinds = useDbKinds()
@@ -1699,6 +1717,12 @@ function ConnectionsCard({
   const stream = mode === "stream"
   const storage = mode === "files"
   const remove = useDeleteDbConnection()
+  // jobs reading from each connection that are running now: the row shows it is in use
+  const jobs = useIngestionJobs()
+  const runs = useRuns({ rootOnly: true, limit: 200 })
+  const activeRuns = activeRunsByPipeline(runs.data)
+  const workingJobs = (name: string) =>
+    (jobs.data?.jobs ?? []).filter((j) => j.connection === name && activeRuns.has(j.id)).map((j) => j.name)
   const [tests, setTests] = useState<Record<string, { ok: boolean; text: string } | "pending">>({})
   const kindLabel = (k: string) => kinds.data?.find((x) => x.kind === k)?.label ?? k
 
@@ -1794,6 +1818,15 @@ function ConnectionsCard({
                   <TableCell className="max-w-96 font-mono text-xs break-all whitespace-normal">{c.jdbc_url}</TableCell>
                   <TableCell className="font-mono text-sm">{c.user || "—"}</TableCell>
                   <TableCell className="max-w-80 text-xs whitespace-normal">
+                    {workingJobs(c.name).length > 0 && (
+                      <span
+                        className="text-status-running mb-1 flex items-center gap-1 font-medium"
+                        title={`Running now: ${workingJobs(c.name).join(", ")}`}
+                      >
+                        <Loader2 className="size-3.5 shrink-0 animate-spin" />
+                        {stream ? "ingesting" : "in use"} · {workingJobs(c.name).join(", ")}
+                      </span>
+                    )}
                     {t === "pending" ? (
                       <Loader2 className="size-4 animate-spin" />
                     ) : t ? (
@@ -1801,7 +1834,18 @@ function ConnectionsCard({
                         className={cn("flex items-start gap-1", t.ok ? "text-status-succeeded" : "text-destructive")}
                       >
                         {t.ok ? <CheckCircle2 className="size-4 shrink-0" /> : <XCircle className="size-4 shrink-0" />}
-                        {t.text}
+                        {t.ok && onChooseTopics ? (
+                          <button
+                            type="button"
+                            className="underline-offset-2 hover:underline"
+                            onClick={() => onChooseTopics(c.name)}
+                            title="Choose the topics to ingest"
+                          >
+                            {t.text}
+                          </button>
+                        ) : (
+                          t.text
+                        )}
                       </span>
                     ) : (
                       <span className="text-muted-foreground">not tested</span>
@@ -1812,6 +1856,11 @@ function ConnectionsCard({
                       <Button size="sm" variant="outline" onClick={() => test(c.name)} disabled={t === "pending"}>
                         <Plug /> Test
                       </Button>
+                      {onChooseTopics && (
+                        <Button size="sm" variant="outline" onClick={() => onChooseTopics(c.name)}>
+                          <ListChecks /> Choose topics
+                        </Button>
+                      )}
                       <Button
                         size="sm"
                         variant="outline"
@@ -1893,6 +1942,13 @@ function ConnectionForm({
       .map((f) => f.label),
   ]
   const badName = !!name && !/^[a-z][a-z0-9_]*$/.test(name)
+  // the name Tab fills in: the type and the database (or the host), not one already taken ("mysql_bank", "kafka_local")
+  const taken = new Set((useDbConnections().data ?? []).map((c) => c.name))
+  const host = String(values.host ?? "").split(/[.:/]/)[0]
+  const place = String(values.database ?? "") || (/^(localhost|127|0)$/.test(host) || !host ? "local" : host)
+  const base = slug(`${kindId}_${place}`) || kindId
+  let suggestedName = base
+  for (let i = 2; taken.has(suggestedName); i++) suggestedName = `${base}_${i}`
   const submit = () => {
     const options: Record<string, unknown> = {}
     for (const f of kind.fields) if (!BASE_KEYS.has(f.key)) options[f.key] = values[f.key]
@@ -1944,7 +2000,7 @@ function ConnectionForm({
             value={name}
             disabled={!!current}
             onChange={(e) => setName(e.target.value.toLowerCase())}
-            placeholder="e.g. bankdb"
+            suggestion={current ? undefined : suggestedName}
             aria-invalid={badName || undefined}
           />
         </Field>
@@ -1980,6 +2036,7 @@ function ConnectionForm({
                 autoComplete={f.type === "password" ? "new-password" : "off"}
                 onFocus={(e) => f.type === "password" && e.target.value === "********" && e.target.select()}
                 onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))}
+                suggestion={f.key === "host" ? "localhost" : undefined}
               />
             )}
           </Field>
@@ -2099,16 +2156,19 @@ function CdcReadiness({ connection }: { connection: DbConnection }) {
 function KafkaJobEditor({
   job,
   connections,
+  initialConnection = null,
   onDone,
 }: {
   job: IngestionJob | null
   connections: DbConnection[]
+  /** a new job's connection (from that connection's "Choose topics") */
+  initialConnection?: string | null
   onDone: () => void
 }) {
   const [id, setId] = useState(job?.id ?? "")
   const [idTouched, setIdTouched] = useState(!!job)
   const [name, setName] = useState(job?.name ?? "")
-  const [connection, setConnection] = useState(job?.connection ?? connections[0]?.name ?? "")
+  const [connection, setConnection] = useState(job?.connection ?? initialConnection ?? connections[0]?.name ?? "")
   const [startDate, setStartDate] = useState(job?.start_date ?? "")
   const [picked, setPicked] = useState<Map<string, JobTable>>(
     () => new Map((job?.tables ?? []).map((t) => [t.source, t])),
@@ -2120,7 +2180,8 @@ function KafkaJobEditor({
   const allJobs = useIngestionJobs()
   const pipelines = usePipelines()
   useEffect(() => {
-    if (!idTouched && connection) setId(`kafka_${slug(connection)}`)
+    if (!idTouched && connection)
+      setId(slug(connection).startsWith("kafka") ? slug(connection) : `kafka_${slug(connection)}`)
   }, [connection, idTouched])
   const takenBy = useMemo(() => {
     const m = new Map<string, string>()
@@ -2687,110 +2748,4 @@ function Elapsed({ since }: { since: string }) {
   }, [])
   const seconds = Math.max(0, Math.round((now - new Date(since).getTime()) / 1000))
   return <>{seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`}</>
-}
-
-// ------------------------------------------------------------ Kafka test messages
-/**
- * Pipelines that send messages to a Kafka connection (continuous ones that are not ingestion jobs, such as the
- * bundle's kafka_test_producer), each with a switch: on starts it, off stops it.
- */
-function KafkaProducers({ kafka }: { kafka: string[] }) {
-  const pipelines = usePipelines()
-  const jobs = useIngestionJobs()
-  const jobIds = new Set((jobs.data?.jobs ?? []).map((j) => j.id))
-  const producers = (pipelines.data ?? []).filter(
-    (p) => p.valid && p.continuous && !jobIds.has(p.id) && p.connections?.some((c) => kafka.includes(c)),
-  )
-  if (!kafka.length || !pipelines.data) return null
-  return (
-    <Card className="mt-3 gap-0 py-0">
-      <CardHeader className="border-b px-4 py-3">
-        <CardTitle className="text-base">Test messages</CardTitle>
-        <p className="text-muted-foreground text-sm">
-          Producers that send messages to your Kafka topics. Switch one on to have something to ingest.
-        </p>
-      </CardHeader>
-      {producers.length ? (
-        <ul className="divide-y">
-          {producers.map((p) => (
-            <KafkaProducerRow key={p.id} pipeline={p} kafka={kafka} />
-          ))}
-        </ul>
-      ) : (
-        <p className="text-muted-foreground p-4 text-sm">
-          None yet: a continuous pipeline whose task is given a Kafka connection shows here (the assets bundle has
-          kafka_test_producer).
-        </p>
-      )}
-    </Card>
-  )
-}
-
-function KafkaProducerRow({ pipeline, kafka }: { pipeline: PipelineSummary; kafka: string[] }) {
-  const qc = useQueryClient()
-  const canOpenRuns = useCanOpenRuns()
-  const runs = useRuns({ pipeline: pipeline.id, limit: 5 }, true)
-  const active = runs.data?.filter((r) => !TERMINAL_STATUSES.includes(r.status)) ?? []
-  const cancel = useCancelRun()
-  const turn = useMutation({
-    mutationFn: async (on: boolean) => {
-      if (on) await api.startRun(pipeline.id, {})
-      else await Promise.all(active.map((r) => cancel.mutateAsync(r.id)))
-    },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["runs"] }),
-  })
-  const on = turn.isPending ? !!turn.variables : active.length > 0
-  const going = active[0]
-  const topics = pipeline.parameters.topic_prefix
-  return (
-    <li className="flex flex-wrap items-center gap-3 px-4 py-3 text-sm">
-      <Switch
-        checked={on}
-        disabled={turn.isPending}
-        onCheckedChange={(next) => turn.mutate(next)}
-        aria-label={`${on ? "Stop" : "Start"} ${pipeline.name}`}
-        title={on ? "On: sending messages. Turn off to stop." : "Off. Turn on to send messages."}
-      />
-      <div className="grid min-w-0 flex-1 gap-0.5">
-        <span className="flex items-center gap-1.5 font-medium">
-          <span
-            className={cn("size-2 rounded-full", on ? "bg-status-succeeded animate-pulse" : "bg-muted-foreground/40")}
-          />
-          {canOpenRuns ? (
-            <Link to={`/pipelines/${pipeline.id}`} className="hover:underline">
-              {pipeline.name}
-            </Link>
-          ) : (
-            pipeline.name
-          )}
-        </span>
-        {pipeline.description && <span className="text-muted-foreground text-xs">{pipeline.description}</span>}
-        <span className="text-muted-foreground text-xs">
-          to {pipeline.connections?.filter((c) => kafka.includes(c)).join(", ")}
-          {typeof topics === "string" && (
-            <>
-              {" "}
-              · topics <span className="font-mono">{topics}.customers</span>,{" "}
-              <span className="font-mono">{topics}.accounts</span>,{" "}
-              <span className="font-mono">{topics}.transactions</span>
-            </>
-          )}
-        </span>
-        {turn.error && <span className="text-destructive text-xs">Could not switch it: {turn.error.message}</span>}
-      </div>
-      {going ? (
-        <Link
-          to={canOpenRuns ? `/runs/${going.id}` : "#"}
-          onClick={(e) => !canOpenRuns && e.preventDefault()}
-          className={cn("text-xs", canOpenRuns && "hover:underline")}
-        >
-          <Badge variant="outline" className="text-status-running border-status-running/40">
-            <Loader2 className="animate-spin" /> sending · <Elapsed since={going.started_at ?? going.created_at} />
-          </Badge>
-        </Link>
-      ) : (
-        <span className="text-muted-foreground text-xs">off</span>
-      )}
-    </li>
-  )
 }

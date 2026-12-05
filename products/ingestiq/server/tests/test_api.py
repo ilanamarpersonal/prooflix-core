@@ -175,17 +175,3 @@ def test_without_a_portal_build_root_goes_to_ingestiq(sample_workspace, tmp_path
     with TestClient(create_app(settings)) as c:
         r = c.get("/", follow_redirects=False)
         assert r.status_code == 307 and r.headers["location"] == "/ingestiq/"
-
-
-def test_pipelines_list_their_connections_and_whether_continuous(client, sample_workspace):
-    (sample_workspace / "pipelines" / "producer.yaml").write_text(
-        "continuous: true\nparameters:\n  connection: kafka_local\n"
-        "tasks:\n  - key: a\n    type: python\n    entrypoint: jobs.orders:extract\n"
-        "    parameters:\n      connection: ${params.connection}\n"
-        "  - key: b\n    type: python\n    entrypoint: jobs.orders:extract\n"
-        "    parameters:\n      connection: mysql_conn\n"
-    )
-    pipelines = {p["id"]: p for p in client.get("/api/pipelines").json()}
-    assert pipelines["producer"]["continuous"] is True
-    assert pipelines["producer"]["connections"] == ["kafka_local", "mysql_conn"]
-    assert pipelines["daily_orders"]["continuous"] is False and pipelines["daily_orders"]["connections"] == []

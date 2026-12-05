@@ -123,7 +123,7 @@ page loads (`productHref`); the SQL Editor also accepts a query as `/ingestiq/sq
 
 ## Sections, routes and screens
 
-**Kafka test messages.** The Kafka screen's step 1 lists, under the connections, the pipelines that send messages to a Kafka connection: continuous pipelines (not ingestion jobs) whose task gets a Kafka connection (`connections` in the pipeline list), such as the assets bundle's `kafka_test_producer` (a related customer, account and transaction every 5 s). Each has a switch: on starts it, off stops its run. Locally Kafka is the `prooflix-kafka` preview (localhost:9092).
+**Kafka connections.** Each Kafka connection has **Choose topics** (also its "connected · N topics" status), which opens a new Kafka job for it with the cluster's topics to tick; a connection whose jobs are running shows a spinner, "ingesting · <job>". A new connection's name and host have a suggestion Tab fills in ("kafka_local", "localhost"). Locally Kafka is the `prooflix-kafka` preview (localhost:9092); test messages come from the assets bundle's `kafka_test_producer` pipeline (started and stopped on its pipeline page).
 
 **Runs as they happen.** A job's row (Ingestion) and its pipeline page show a spinner while a run is going ("processing · since … · N s", "Running now"). For a job that starts by itself (an enabled schedule or continuous) they check for runs every second, and a run shorter than that check still shows: for 1.5 s after it ends, the spinner says "just ran · 0.4 s" (`useJustRan` in `running-badge.tsx`).
 

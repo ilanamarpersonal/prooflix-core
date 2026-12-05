@@ -48,10 +48,6 @@ export interface PipelineSummary {
   file: string | null
   /** null: the pipeline only runs when started */
   schedule: ScheduleInfo | null
-  /** runs until stopped: switched on and off rather than run */
-  continuous?: boolean
-  /** the connections its tasks are given (their `connection` parameter, by default) */
-  connections?: string[]
 }
 
 export interface ScheduleInfo {

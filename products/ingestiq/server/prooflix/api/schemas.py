@@ -81,9 +81,6 @@ class PipelineSummary(BaseModel):
     project: str = ""  # project folder relative to the workspace; "" for the workspace root
     file: str | None = None  # the pipeline's YAML file, relative to the workspace
     schedule: ScheduleInfo | None = None  # None: runs only when started
-    continuous: bool = False  # runs until stopped (switched on and off rather than run)
-    # the connections (Ingestion tab) its tasks are given as their ``connection`` parameter, by default
-    connections: list[str] = Field(default_factory=list)
 
 
 class PipelineDetail(PipelineSummary):
@@ -143,24 +140,8 @@ def summary_of(d: PipelineDefinition, root: Path | None = None, scheduler: "Sche
         parameters=spec.defaults if spec else {},
         parameter_specs=spec.parameters if spec else {},
         schedule=schedule_of(d, scheduler),
-        continuous=bool(spec and spec.continuous),
-        connections=connections_of(d),
     )
 
-
-def connections_of(d: PipelineDefinition) -> list[str]:
-    """The connection names its tasks get as ``connection``: a name, or ``${params.x}`` with x's default."""
-    if d.spec is None:
-        return []
-    defaults = d.spec.defaults
-    out: list[str] = []
-    for task in d.spec.tasks:
-        value = (getattr(task, "parameters", None) or {}).get("connection")
-        if isinstance(value, str) and value.startswith("${params.") and value.endswith("}"):
-            value = defaults.get(value[len("${params."):-1])
-        if isinstance(value, str) and value and value not in out:
-            out.append(value)
-    return out
 
 
 def _module_file(d: PipelineDefinition, entrypoint: str, root: Path | None) -> str | None:
