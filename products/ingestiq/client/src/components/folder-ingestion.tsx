@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react"
-import { Link } from "react-router"
-import { AlarmClock, FileStack, FolderOpen, RefreshCw } from "lucide-react"
+import { Link, useNavigate } from "react-router"
+import { AlarmClock, CalendarRange, FileStack, FolderOpen, Loader2, Play, RefreshCw, X } from "lucide-react"
 
 import { LinkedFolderSection } from "@/components/linked-folder-section"
 import { RunButton } from "@/components/run-button"
@@ -8,11 +8,14 @@ import { Step } from "@/components/ingestion-steps"
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { Badge } from "@prooflix/ui/components/ui/badge"
 import { Button } from "@prooflix/ui/components/ui/button"
+import { Input } from "@prooflix/ui/components/ui/input"
 import { Skeleton } from "@prooflix/ui/components/ui/skeleton"
+import { Switch } from "@prooflix/ui/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@prooflix/ui/components/ui/table"
-import { useLinkedFolder, usePipelines, useWorkspaceTree } from "@/lib/api"
+import { useLinkedFolder, usePipelines, useSetSchedule, useStartRun, useWorkspaceTree } from "@/lib/api"
 import { describeCron } from "@/lib/schedule"
 import type { PipelineSummary, WorkspaceNode } from "@/lib/types"
+import { cn } from "@/lib/utils"
 
 interface FolderTable {
   name: string
@@ -59,6 +62,9 @@ function formatSize(bytes: number) {
 
 /** A pipeline reads the shared folder when it declares a source_dir parameter (Bronze does). */
 export const readsFolder = (p: PipelineSummary) => "source_dir" in p.parameters
+
+/** It can read the files changed between two days when it declares from_date and to_date (Bronze does). */
+const takesDates = (p: PipelineSummary) => "from_date" in p.parameter_specs && "to_date" in p.parameter_specs
 
 /** It can read only some of the sub-folders when it also declares a tables parameter (Bronze does). */
 const picksTables = (p: PipelineSummary) => "tables" in p.parameter_specs
@@ -250,7 +256,7 @@ export function FolderIngestion() {
       <Step
         n={3}
         title="Run or schedule the pipeline"
-        description="Run reads the tables chosen above, only the files it hasn't read yet (its checkpoint remembers them), and appends their rows to bronze. A schedule reads all the tables."
+        description="Run reads the tables chosen above, only the files it hasn't read yet (its checkpoint remembers them), and adds their rows to bronze. Dates reads the files changed between two days again, read before or not, in place of their old rows. A schedule reads all the tables; switch it off to pause it."
         last
       >
         {pipelines.error ? (
@@ -269,39 +275,174 @@ export function FolderIngestion() {
         ) : (
           <div className="grid gap-2">
             {readers.map((p) => (
-              <div key={p.id} className="flex flex-wrap items-center gap-3 rounded-md border p-3">
-                <div className="grid min-w-0 flex-1 gap-0.5">
-                  <Link to={`/pipelines/${p.id}`} className="font-medium hover:underline">
-                    {p.name}
-                  </Link>
-                  <span className="text-muted-foreground truncate text-xs">
-                    reads {!picksTables(p) || all ? "every table of " : `${selected.join(", ")} of `}
-                    <code className="font-mono">{String(p.parameters.source_dir)}/</code>
-                    {p.parameters.file_format ? (
-                      <>
-                        {" "}
-                        as <code className="font-mono">{String(p.parameters.file_format)}</code>
-                      </>
-                    ) : null}
-                  </span>
-                </div>
-                <span className="text-muted-foreground flex items-center gap-1.5 text-sm">
-                  <AlarmClock className="size-4" />
-                  {p.schedule?.enabled ? describeCron(p.schedule.cron) : "Runs when started"}
-                </span>
-                <Button size="sm" variant="outline" asChild>
-                  <Link to={`/pipelines/${p.id}`}>Schedule…</Link>
-                </Button>
-                {picksTables(p) && !selected.length ? (
-                  <span className="text-muted-foreground text-sm">Choose a table to run</span>
-                ) : (
-                  <RunButton pipeline={p} size="sm" parameters={picksTables(p) && !all ? { tables: selected } : {}} />
-                )}
-              </div>
+              <ReaderRow
+                key={p.id}
+                pipeline={p}
+                tables={!picksTables(p) || all ? null : selected}
+                nothingChosen={picksTables(p) && !selected.length}
+              />
             ))}
           </div>
         )}
       </Step>
+    </div>
+  )
+}
+
+/** A pipeline that reads the shared folder: what it reads, its schedule (with an on/off switch), Run and Dates. */
+function ReaderRow({
+  pipeline: p,
+  tables,
+  nothingChosen,
+}: {
+  pipeline: PipelineSummary
+  /** the chosen sub-folders, or null for all of them */
+  tables: string[] | null
+  nothingChosen: boolean
+}) {
+  const setSchedule = useSetSchedule()
+  const [dates, setDates] = useState(false)
+  const s = p.schedule
+  const enabled = setSchedule.isPending ? !!setSchedule.variables?.schedule?.enabled : !!s?.enabled
+  const parameters = tables ? { tables } : {}
+
+  return (
+    <div className="overflow-hidden rounded-md border">
+      <div className="flex flex-wrap items-center gap-3 p-3">
+        <div className="grid min-w-0 flex-1 gap-0.5">
+          <Link to={`/pipelines/${p.id}`} className="font-medium hover:underline">
+            {p.name}
+          </Link>
+          <span className="text-muted-foreground truncate text-xs">
+            reads {tables ? `${tables.join(", ")} of ` : "every table of "}
+            <code className="font-mono">{String(p.parameters.source_dir)}/</code>
+            {p.parameters.file_format ? (
+              <>
+                {" "}
+                as <code className="font-mono">{String(p.parameters.file_format)}</code>
+              </>
+            ) : null}
+          </span>
+        </div>
+        {s ? (
+          <span className={cn("flex items-center gap-2 text-sm", !enabled && "text-muted-foreground")}>
+            <Switch
+              checked={enabled}
+              disabled={setSchedule.isPending}
+              onCheckedChange={(on) =>
+                setSchedule.mutate({ id: p.id, schedule: { cron: s.cron, timezone: s.timezone, enabled: on } })
+              }
+              aria-label={`${s.enabled ? "Disable" : "Enable"} the schedule of ${p.name}`}
+              title={
+                setSchedule.error
+                  ? `Could not change it: ${setSchedule.error.message}`
+                  : enabled
+                    ? "Enabled: runs on its schedule. Turn off to pause it (Run still works)."
+                    : "Disabled: the schedule is paused. Turn on to run on it again."
+              }
+            />
+            {enabled ? describeCron(s.cron) : "Schedule paused"}
+          </span>
+        ) : (
+          <span className="text-muted-foreground flex items-center gap-1.5 text-sm">
+            <AlarmClock className="size-4" />
+            Runs when started
+          </span>
+        )}
+        <Button size="sm" variant="outline" asChild>
+          <Link to={`/pipelines/${p.id}`}>Schedule…</Link>
+        </Button>
+        {nothingChosen ? (
+          <span className="text-muted-foreground text-sm">Choose a table to run</span>
+        ) : (
+          <>
+            {takesDates(p) && (
+              <Button
+                size="sm"
+                variant={dates ? "secondary" : "outline"}
+                onClick={() => setDates((d) => !d)}
+                aria-expanded={dates}
+              >
+                <CalendarRange /> Dates…
+              </Button>
+            )}
+            <RunButton pipeline={p} size="sm" parameters={parameters} />
+          </>
+        )}
+      </div>
+      {dates && !nothingChosen && (
+        <DatesPanel pipeline={p} parameters={parameters} tables={tables} onClose={() => setDates(false)} />
+      )}
+    </div>
+  )
+}
+
+/** Runs the pipeline once for the files changed between two days (both included). */
+function DatesPanel({
+  pipeline,
+  parameters,
+  tables,
+  onClose,
+}: {
+  pipeline: PipelineSummary
+  parameters: Record<string, unknown>
+  tables: string[] | null
+  onClose: () => void
+}) {
+  const navigate = useNavigate()
+  const start = useStartRun()
+  const [from, setFrom] = useState("")
+  const [to, setTo] = useState("")
+  const backwards = !!from && !!to && to < from
+  const run = () =>
+    start.mutate(
+      { id: pipeline.id, parameters: { ...parameters, from_date: from || null, to_date: to || null } },
+      { onSuccess: (r) => navigate(`/runs/${r.id}`) },
+    )
+
+  return (
+    <div className="bg-muted/30 grid gap-3 border-t px-3 py-3 text-sm">
+      <div className="flex items-center gap-2 font-medium">
+        <CalendarRange className="text-primary size-4" />
+        Ingest the files changed between two days
+        <span className="text-muted-foreground font-normal">· {tables ? tables.join(", ") : "every table"}</span>
+        <Button variant="ghost" size="sm" className="ml-auto" onClick={onClose}>
+          <X /> Close
+        </Button>
+      </div>
+      <div className="flex flex-wrap items-end gap-4">
+        <label className="grid gap-1">
+          <span className="text-muted-foreground text-xs">From (included)</span>
+          <Input
+            type="date"
+            className="w-44"
+            value={from}
+            max={to || undefined}
+            onChange={(e) => setFrom(e.target.value)}
+          />
+        </label>
+        <label className="grid gap-1">
+          <span className="text-muted-foreground text-xs">To (included)</span>
+          <Input
+            type="date"
+            className="w-44"
+            value={to}
+            min={from || undefined}
+            onChange={(e) => setTo(e.target.value)}
+          />
+        </label>
+        <Button onClick={run} disabled={start.isPending || (!from && !to) || backwards}>
+          {start.isPending ? <Loader2 className="animate-spin" /> : <Play />} Ingest {from || "…"} to {to || "now"}
+        </Button>
+      </div>
+      <p className="text-muted-foreground text-xs">
+        Reads every file whose last change falls between the two days (UTC), whether it was read before or not, and
+        writes its rows in place of the rows that came from the same file: running a range again adds no duplicates.
+        Leave a date empty to keep that side open. The checkpoint is not changed, so the next Run still reads only new
+        files.
+      </p>
+      {backwards && <p className="text-destructive text-xs">The to date is before the from date.</p>}
+      {start.error && <p className="text-destructive text-xs">Could not start it: {start.error.message}</p>}
     </div>
   )
 }
