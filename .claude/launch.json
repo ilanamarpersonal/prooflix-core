@@ -76,6 +76,8 @@
         "prooflix-kafka",
         "-p",
         "127.0.0.1:9092:9092",
+        "-v",
+        "prooflix-kafka-data:/tmp",
         "apache/kafka:3.9.0"
       ],
       "port": 9092
