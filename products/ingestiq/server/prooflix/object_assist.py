@@ -204,7 +204,9 @@ TOOLS = [
                          "order", "limit"],
             "additionalProperties": False,
         },
-        "strict": True,
+        # not strict: with it, all the strict tools' grammar is more than the API accepts ("compiled grammar is too
+        # large"); the API checks every field itself (object_sets.aggregate_sql, the filters' model)
+        "strict": False,
     },
     {
         "name": "show_chart",
@@ -323,7 +325,9 @@ def ask(
                 **extra,
             )
         except anthropic.APIError as e:
-            log.warning("AI Assist (objects) request failed: %s", type(e).__name__)
+            # the API's message says what it refused (e.g. a tool schema); it never holds the key
+            log.warning("AI Assist (objects) request failed: %s %s", type(e).__name__,
+                        str(getattr(e, "message", "") or "")[:500])
             raise _api_error(e) from None
         model = response.model
         if response.stop_reason == "refusal":  # never run tools of a refused turn

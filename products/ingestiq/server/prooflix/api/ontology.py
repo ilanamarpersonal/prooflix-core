@@ -1169,16 +1169,21 @@ def object_tools(request: Request, engine: _Engine) -> tuple[dict[str, ObjectTyp
     results: dict[str, dict] = {}  # aggregate_objects' results this request, for show_chart
 
     def aggregate_objects(i: dict) -> dict:
+        if not isinstance(i.get("type"), str) or not i["type"]:  # not a strict tool: check what came
+            raise ToolError("give the type to aggregate")
         try:
-            s = object_sets.ObjectSet.model_validate({"type": i["type"], "filters": i.get("filters", []),
-                                                      "steps": i.get("steps", [])})
+            s = object_sets.ObjectSet.model_validate({"type": i["type"], "filters": i.get("filters") or [],
+                                                      "steps": i.get("steps") or []})
             stages = object_sets.compile(s, types, me, sensitive_ok=False)
             t = types[stages[-1]["type"]]
             sql = object_sets.aggregate_sql(
                 stages[-1], t, group_by=i.get("group_by") or "", bucket=i.get("bucket") or "none",
                 split_by=i.get("split_by") or "", metric=i.get("metric") or "count", prop=i.get("property") or "",
                 order=i.get("order") or "value_desc", limit=i.get("limit") or 20)
-        except (ValidationError, object_sets.SetError) as e:
+        except (TypeError, ValueError) as e:  # a wrong kind of value (a limit that isn't a number)
+            if isinstance(e, (ValidationError, object_sets.SetError)):
+                raise ToolError(ontology.errors(e) if isinstance(e, ValidationError) else str(e)) from None
+            raise ToolError(f"bad arguments: {e}") from None
             raise ToolError(ontology.errors(e) if isinstance(e, ValidationError) else str(e)) from None
         missing = [x for x in object_sets.link_tables(s, types) if x not in engine.tables]
         if missing:

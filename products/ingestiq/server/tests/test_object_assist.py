@@ -164,6 +164,8 @@ def test_aggregates_and_charts(client, monkeypatch):
                  split_by="owner_id"),
             _agg("t4", type="Customer", group_by="email"),  # sensitive
             _agg("t5", metric="sum"),  # no property
+            _use("t6", "aggregate_objects", group_by="status"),  # not a strict tool: fields can be missing
+            _agg("t7", group_by="status", limit="lots"),
         ]),
         ("tool_use", [
             _use("c1", "show_chart", result_id="r1", kind="pie", title="Accounts per owner"),
@@ -187,6 +189,10 @@ def test_aggregates_and_charts(client, monkeypatch):
                              {"group": "active", "split": "2", "value": 1.0}]
     assert first["t4"]["is_error"] and "sensitive" in first["t4"]["content"]
     assert first["t5"]["is_error"] and "needs a property" in first["t5"]["content"]
+    assert first["t6"]["is_error"] and "give the type" in first["t6"]["content"]
+    assert first["t7"]["is_error"] and "bad arguments" in first["t7"]["content"]
+    # every other tool is strict; this one isn't, or the API refuses the tools ("compiled grammar is too large")
+    assert [t["name"] for t in object_assist.TOOLS if not t["strict"]] == ["aggregate_objects"]
 
     second = _tool_results(fake.requests[2])
     assert second["c4"]["is_error"] and "one series" in second["c4"]["content"]
