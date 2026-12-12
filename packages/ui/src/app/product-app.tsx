@@ -3,7 +3,13 @@ import { Navigate, Outlet } from "react-router"
 import { useQueryClient } from "@tanstack/react-query"
 import { Loader2, Search } from "lucide-react"
 
-import { AiAssistDockPanel, AiAssistDockProvider, AiAssistMenuLink, AiAssistToggle } from "../ai-assist/dock"
+import {
+  AiAssistDockPanel,
+  AiAssistDockProvider,
+  AiAssistMenuLink,
+  AiAssistToggle,
+  useAiAssistDock,
+} from "../ai-assist/dock"
 import { goToSignIn, useAuthStatus, type AuthUser } from "../auth/api"
 import { UserMenu } from "../auth/user-menu"
 import { ProductIcon } from "../components/product-icon"
@@ -169,7 +175,7 @@ function Shell({
   return (
     <SectionsProvider productId={productId} sections={sections}>
       <AiAssistDockProvider>
-        <ProductShell
+        <DockedShell
           productId={productId}
           groups={GROUPS[productId]}
           items={sections}
@@ -199,7 +205,7 @@ function Shell({
             // the start page is the first tab the user has
             <Navigate to={sections[0].home} replace />
           )}
-        </ProductShell>
+        </DockedShell>
         {paletteOpen && (
           <Palette sections={sections} user={user} useCommands={useCommands} onClose={() => setPaletteOpen(false)} />
         )}
@@ -246,5 +252,25 @@ function SearchButton({ onClick }: { onClick: () => void }) {
       <span className="hidden sm:inline">Search or run a command</span>
       <kbd className="bg-muted ml-auto hidden rounded px-1.5 font-mono text-xs sm:inline">{mac ? "⌘K" : "Ctrl K"}</kbd>
     </button>
+  )
+}
+
+/**
+ * The product shell inside the AI Assist dock: a menu item always shows its page, so while AI Smart Search fills
+ * the screen it leaves it (and hides the panel), also for the tab already open, whose address doesn't change.
+ */
+function DockedShell(props: React.ComponentProps<typeof ProductShell>) {
+  const { open, expanded, setOpen, setExpanded } = useAiAssistDock()
+  return (
+    <ProductShell
+      {...props}
+      onSelect={(id) => {
+        if (open && expanded) {
+          setExpanded(false)
+          setOpen(false)
+        }
+        props.onSelect(id)
+      }}
+    />
   )
 }
