@@ -253,7 +253,9 @@ export function ObjectAssistPanel({ context, object }: { context?: string; objec
 
   return (
     <AiAssistSlot>
-      <Card aria-label="AI Assist" className="flex flex-[1_0_auto] flex-col gap-0 overflow-hidden py-0">
+      {/* overflow-clip (not -hidden): clips to the corners without becoming the scroller, so the question box
+          below stays pinned to the bottom of the dock's scrolling area */}
+      <Card aria-label="AI Assist" className="flex flex-[1_0_auto] flex-col gap-0 overflow-clip py-0">
         <AiAssistHeader onClose={() => dock.setOpen(false)} />
         <div className="flex flex-1 flex-col gap-4 p-3 text-sm">
           {!ready ? (
@@ -377,7 +379,7 @@ export function ObjectAssistPanel({ context, object }: { context?: string; objec
                 {stopped && !ask.isPending && <p className="text-muted-foreground text-xs">{stopped}</p>}
                 <div ref={end} />
               </div>
-              <div className="sticky bottom-0 grid gap-2 pt-1">
+              <div className="bg-card sticky bottom-0 z-10 -mx-3 -mb-3 grid gap-2 border-t px-3 pt-3 pb-3 shadow-[0_24px_0_0_var(--card)]">
                 <form
                   className="flex items-end gap-2"
                   onSubmit={(e) => {
