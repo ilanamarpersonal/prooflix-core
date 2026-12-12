@@ -139,31 +139,51 @@ export function DropSchemaPanel({
         </div>
 
         {mode === "delete" && (
-          <div className="grid gap-3">
-            <Alert variant="destructive">
-              <Trash2 />
-              <AlertTitle>This permanently deletes data</AlertTitle>
-              <AlertDescription>
-                <p>
-                  The folders of {tables.join(", ")} are deleted from{" "}
-                  {schemas.map((s, i) => (
-                    <span key={s.name}>
-                      {i > 0 && ", "}
-                      <code className="font-mono">{s.data_dir}/</code>
-                    </span>
+          <Alert variant="destructive">
+            <Trash2 />
+            <AlertTitle>This permanently deletes data</AlertTitle>
+            <AlertDescription className="grid gap-2">
+              <p>
+                The folders of {plural(tables.length, "table")} are deleted from{" "}
+                {schemas.map((s, i) => (
+                  <span key={s.name}>
+                    {i > 0 && ", "}
+                    <code className="font-mono">{s.data_dir}/</code>
+                  </span>
+                ))}
+                . Other files in those folders are kept; tables registered in Unity Catalog stay registered there.{" "}
+                <strong>Pipelines that stream from these tables will fail</strong> until their checkpoints are deleted
+                too.
+              </p>
+              <details className="group">
+                <summary className="cursor-pointer font-medium select-none">
+                  The {plural(tables.length, "table")}
+                </summary>
+                <ul className="mt-1 columns-1 font-mono text-xs sm:columns-2">
+                  {tables.map((t) => (
+                    <li key={t}>{t}</li>
                   ))}
-                  . Other files in those folders are kept. Tables registered in Unity Catalog stay registered there.
-                </p>
-                <p className="mt-2">
-                  <strong>Pipelines that stream from these tables will fail</strong> until their streaming checkpoints
-                  are deleted too: their next run re-creates the tables empty, and a stream reading them stops on
+                </ul>
+              </details>
+              <details>
+                <summary className="cursor-pointer font-medium select-none">Why streaming pipelines fail</summary>
+                <p className="mt-1">
+                  Their next run re-creates the tables empty, and a stream reading them stops on{" "}
                   <code className="font-mono break-all">DIFFERENT_DELTA_TABLE_READ_BY_STREAMING_SOURCE</code>.
                   Checkpoints are kept, wherever the workspace's code puts them (often a{" "}
                   <code className="font-mono">checkpoint/</code> folder next to the tables). To only stop seeing{" "}
                   {kind === "schema" ? "this schema" : "these schemas"}, choose Hide from the GUI.
                 </p>
-              </AlertDescription>
-            </Alert>
+              </details>
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {drop.error && <ErrorAlert title={`Could not drop the ${kind}`} error={drop.error} />}
+
+        {/* pinned to the bottom of the scrolling panel: the buttons stay in view however long the warning is */}
+        <div className="bg-card sticky bottom-0 z-10 -mx-4 -mb-4 grid gap-3 rounded-b-xl border-t px-4 pt-3 pb-4">
+          {mode === "delete" && (
             <div className="grid gap-1.5">
               <Label htmlFor="drop-confirm">
                 Type <span className="font-mono">{name}</span> to confirm
@@ -175,25 +195,24 @@ export function DropSchemaPanel({
                 autoComplete="off"
                 spellCheck={false}
                 className="font-mono"
+                autoFocus
+                onKeyDown={(e) => e.key === "Enter" && ready && !drop.isPending && submit()}
               />
             </div>
+          )}
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button variant="outline" onClick={onClose} disabled={drop.isPending}>
+              Cancel
+            </Button>
+            <Button
+              variant={mode === "delete" ? "destructive" : "default"}
+              disabled={!ready || drop.isPending}
+              onClick={submit}
+            >
+              {drop.isPending ? <Loader2 className="animate-spin" /> : mode === "delete" ? <Trash2 /> : <EyeOff />}
+              {mode === "delete" ? "Delete permanently" : kind === "schema" ? "Hide schema" : "Hide catalog"}
+            </Button>
           </div>
-        )}
-
-        {drop.error && <ErrorAlert title={`Could not drop the ${kind}`} error={drop.error} />}
-
-        <div className="flex flex-wrap justify-end gap-2">
-          <Button variant="outline" onClick={onClose} disabled={drop.isPending}>
-            Cancel
-          </Button>
-          <Button
-            variant={mode === "delete" ? "destructive" : "default"}
-            disabled={!ready || drop.isPending}
-            onClick={submit}
-          >
-            {drop.isPending ? <Loader2 className="animate-spin" /> : mode === "delete" ? <Trash2 /> : <EyeOff />}
-            {mode === "delete" ? "Delete permanently" : kind === "schema" ? "Hide schema" : "Hide catalog"}
-          </Button>
         </div>
       </CardContent>
     </Card>

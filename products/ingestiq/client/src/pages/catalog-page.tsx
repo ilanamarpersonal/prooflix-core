@@ -587,15 +587,18 @@ function CatalogDetail({
         </Button>
       </div>
       {dropping && (
-        <DropSchemaPanel
-          kind="catalog"
-          name={name}
-          schemas={schemas}
-          onClose={() => setDropping(false)}
-          onDropped={onDropped}
-        />
+        // its own scrolling area (the card clips): the panel's buttons stay pinned at its bottom
+        <div className="min-h-0 overflow-y-auto">
+          <DropSchemaPanel
+            kind="catalog"
+            name={name}
+            schemas={schemas}
+            onClose={() => setDropping(false)}
+            onDropped={onDropped}
+          />
+        </div>
       )}
-      <div className="min-h-0 overflow-y-auto">
+      <div className={cn("min-h-0 overflow-y-auto", dropping && "hidden")}>
         <Table>
           <TableHeader className="bg-card sticky top-0 z-[1]">
             <TableRow>
@@ -669,15 +672,17 @@ function SchemaDetail({
         </Button>
       </div>
       {dropping && (
-        <DropSchemaPanel
-          kind="schema"
-          name={schema.name}
-          schemas={[schema]}
-          onClose={() => setDropping(false)}
-          onDropped={onDropped}
-        />
+        <div className="min-h-0 overflow-y-auto">
+          <DropSchemaPanel
+            kind="schema"
+            name={schema.name}
+            schemas={[schema]}
+            onClose={() => setDropping(false)}
+            onDropped={onDropped}
+          />
+        </div>
       )}
-      {schema.tables.length === 0 ? (
+      {dropping ? null : schema.tables.length === 0 ? (
         <div className="text-muted-foreground p-4 text-sm">
           No tables yet. Add Parquet files to{" "}
           <code className="font-mono">{schema.data_dir ?? `${schema.project}/data`}/</code> and they show up here.
