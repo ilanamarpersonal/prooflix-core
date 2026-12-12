@@ -25,12 +25,21 @@ export function ObjectsPage() {
   const [params, setParams] = useSearchParams()
   const type = params.get("type") ?? undefined
   const [text, setText] = useState(params.get("q") ?? "")
-  const q = useDebounced(text, 300)
+  const typed = useDebounced(text, 300)
+  // Enter or the Search button searches at once instead of waiting for the typing pause
+  const [submitted, setSubmitted] = useState<string | null>(null)
+  const q = submitted !== null && submitted === text ? submitted : typed
   const quick = useDebounced(text, 120)
   const suggest = useSuggest(quick)
   const [suggestOpen, setSuggestOpen] = useState(false)
   const types = useObjectTypes()
   const search = useSearch(q, type)
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault()
+    setSuggestOpen(false)
+    if (q === text) search.refetch()
+    else setSubmitted(text)
+  }
   const byName = useMemo(() => new Map((types.data ?? []).map((t) => [t.api_name, t])), [types.data])
   // the search text goes in the address too, so Back from an object (or a shared link) returns to the same results
   useEffect(() => {
@@ -94,49 +103,53 @@ export function ObjectsPage() {
             ))}
           </div>
           <div className="grid content-start gap-4">
-            <div className="relative">
-              <Search className="text-muted-foreground absolute top-3 left-3 size-4" />
-              <Input
-                autoFocus
-                className="h-10 pl-9 text-base"
-                placeholder={type ? `Search ${byName.get(type)?.plural || type}…` : "Search every object…"}
-                value={text}
-                onChange={(e) => {
-                  setText(e.target.value)
-                  setSuggestOpen(true)
-                }}
-                onFocus={() => setSuggestOpen(true)}
-                onBlur={() => setTimeout(() => setSuggestOpen(false), 150)}
-                onKeyDown={(e) => e.key === "Escape" && setSuggestOpen(false)}
-                role="combobox"
-                aria-expanded={suggestOpen && (suggest.data?.length ?? 0) > 0}
-              />
-              {search.isFetching && (
-                <Loader2 className="text-muted-foreground absolute top-3 right-3 size-4 animate-spin" />
-              )}
-              {suggestOpen && (suggest.data?.length ?? 0) > 0 && (
-                <ul
-                  role="listbox"
-                  className="bg-popover absolute inset-x-0 top-11 z-20 overflow-hidden rounded-lg border shadow-lg"
-                >
-                  {suggest.data!.map((x) => (
-                    <li key={x.type + x.pk}>
-                      <Link
-                        to={`/objects/${x.type}/${encodeURIComponent(x.pk)}`}
-                        className="hover:bg-accent flex items-center gap-3 px-3 py-2 text-sm"
-                      >
-                        <TypeAvatar name={x.title || x.pk} size="sm" />
-                        <span className="min-w-0 flex-1 truncate font-medium">{x.title || x.pk}</span>
-                        <span className="text-muted-foreground text-xs">
-                          {byName.get(x.type)?.plural || x.type} · <span className="font-mono">{x.pk}</span>
-                        </span>
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
+            <form role="search" onSubmit={submit} className="flex items-start gap-2">
+              <div className="relative min-w-0 flex-1">
+                <Search className="text-muted-foreground absolute top-3 left-3 size-4" />
+                <Input
+                  autoFocus
+                  className="h-10 pl-9 text-base"
+                  placeholder={type ? `Search ${byName.get(type)?.plural || type}…` : "Search every object…"}
+                  value={text}
+                  onChange={(e) => {
+                    setText(e.target.value)
+                    setSuggestOpen(true)
+                  }}
+                  onFocus={() => setSuggestOpen(true)}
+                  onBlur={() => setTimeout(() => setSuggestOpen(false), 150)}
+                  onKeyDown={(e) => e.key === "Escape" && setSuggestOpen(false)}
+                  role="combobox"
+                  aria-expanded={suggestOpen && (suggest.data?.length ?? 0) > 0}
+                />
+                {suggestOpen && (suggest.data?.length ?? 0) > 0 && (
+                  <ul
+                    role="listbox"
+                    className="bg-popover absolute inset-x-0 top-11 z-20 overflow-hidden rounded-lg border shadow-lg"
+                  >
+                    {suggest.data!.map((x) => (
+                      <li key={x.type + x.pk}>
+                        <Link
+                          to={`/objects/${x.type}/${encodeURIComponent(x.pk)}`}
+                          className="hover:bg-accent flex items-center gap-3 px-3 py-2 text-sm"
+                        >
+                          <TypeAvatar name={x.title || x.pk} size="sm" />
+                          <span className="min-w-0 flex-1 truncate font-medium">{x.title || x.pk}</span>
+                          <span className="text-muted-foreground text-xs">
+                            {byName.get(x.type)?.plural || x.type} · <span className="font-mono">{x.pk}</span>
+                          </span>
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              <Button type="submit" className="h-10 px-4" disabled={!text.trim()} title="Search (Enter)">
+                {search.isFetching ? <Loader2 className="animate-spin" /> : <Search />}
+                Search
+              </Button>
+            </form>
             {search.error && <ErrorAlert title="The search failed" error={search.error} />}
+            {search.data && <MatchSummary groups={search.data.groups} q={q} byName={byName} />}
             {search.isLoading && <Skeleton className="h-64" />}
             {search.data?.groups.map((g) => {
               const t = byName.get(g.type)
@@ -146,6 +159,11 @@ export function ObjectsPage() {
                   <CardHeader className="flex flex-row items-center gap-3">
                     <TypeAvatar name={t.api_name} size="sm" />
                     <CardTitle className="text-sm">{t.plural || t.api_name}</CardTitle>
+                    {typeof g.total === "number" && (
+                      <Badge variant="secondary" className="tabular-nums" title="Objects that match the search">
+                        {matches(g.total)}
+                      </Badge>
+                    )}
                     <LayerBadge layer={t.source.layer} />
                     {g.engine === "index" ? (
                       <span
@@ -177,7 +195,8 @@ export function ObjectsPage() {
                     </ul>
                     {type && g.more && (
                       <p className="text-muted-foreground mt-2 text-xs">
-                        Showing the first 50: search to narrow it down.
+                        Showing the first {g.objects.length.toLocaleString()}
+                        {typeof g.total === "number" && ` of ${g.total.toLocaleString()}`}: search to narrow it down.
                       </p>
                     )}
                   </CardContent>
@@ -189,6 +208,53 @@ export function ObjectsPage() {
             )}
           </div>
         </div>
+      )}
+    </div>
+  )
+}
+
+const matches = (n: number) => `${n.toLocaleString()} ${n === 1 ? "match" : "matches"}`
+
+/** Above the results: how many objects match in all, and how many of each type. */
+function MatchSummary({
+  groups,
+  q,
+  byName,
+}: {
+  groups: { type: string; total?: number | null; error: string | null }[]
+  q: string
+  byName: Map<string, PublishedType>
+}) {
+  const counted = groups.filter((g) => typeof g.total === "number")
+  if (counted.length === 0) return null
+  const sum = counted.reduce((n, g) => n + (g.total ?? 0), 0)
+  const partial = counted.length < groups.length
+  return (
+    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm" aria-live="polite">
+      <span>
+        <span className="text-lg font-semibold tabular-nums">
+          {partial && "at least "}
+          {sum.toLocaleString()}
+        </span>{" "}
+        <span className="text-muted-foreground">
+          {sum === 1 ? "object matches" : "objects match"}
+          {q.trim() ? (
+            <>
+              {" "}
+              “<span className="text-foreground">{q.trim()}</span>”
+            </>
+          ) : (
+            " (no search text: every object)"
+          )}
+        </span>
+      </span>
+      {groups.length > 1 && (
+        <span className="text-muted-foreground text-xs">
+          {counted
+            .filter((g) => (g.total ?? 0) > 0)
+            .map((g) => `${byName.get(g.type)?.plural || g.type} ${(g.total ?? 0).toLocaleString()}`)
+            .join(" · ")}
+        </span>
       )}
     </div>
   )

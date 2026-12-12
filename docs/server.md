@@ -350,7 +350,7 @@ Interactive docs are at `http://127.0.0.1:8000/docs` while the server runs.
 | POST | `/api/ontology/preview` | `{type, limit}` | `{sql, objects}`: sample objects through the draft's object view, masked for the user |
 | POST | `/api/ontology/publish` | `{type, modified}` | Runs every check on the whole table; `422` with the blocking ones, `409` when the published type changed since `modified` (or exists and `modified` is null); else writes the file, drops the draft and answers `{type, modified, path, checks}` |
 | GET | `/api/ontology/objects/types` | | The published types, each with `all_links` (its own and the reverse ones) |
-| GET | `/api/ontology/objects/search?q=&type=&limit=&offset=` | | `{groups: [{type, objects, more, error}]}`: objects whose key or searchable (not sensitive) properties contain `q` |
+| GET | `/api/ontology/objects/search?q=&type=&limit=&offset=` | | `{groups: [{type, objects, more, error, engine, note, total}]}`: objects whose key or searchable (not sensitive) properties contain `q`; `total` is how many match over every page (the index's `_count` or a lake `count(*)`, only when one page doesn't hold them all; null if it can't be counted) |
 | GET | `/api/ontology/objects/{type}/{pk}` | | `{object, layer, table, links: [{name, target, count, ...}]}` |
 | GET | `/api/ontology/objects/{type}/{pk}/links/{link}?limit=` | | `{link, layer, objects, more}` |
 | POST | `/api/ontology/objects/{type}/{pk}/actions/{action}` | `{values, reason}` | Applies an action: checks the user may run it, the reason, required values, choices and types; records the edits and an audit entry; answers `{object}` with the edit laid over. `403` not allowed, `409` without the database |

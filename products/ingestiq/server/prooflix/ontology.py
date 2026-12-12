@@ -711,16 +711,24 @@ def _check_link_table(t: ObjectType, k: Link, target: ObjectType, view: str, run
     return out
 
 
+def _search_where(t: ObjectType, text: str) -> str:
+    if not text.strip():
+        return ""
+    pattern = lit("%" + text.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
+    fields = [t.primary_key] + [p.api_name for p in t.properties  # never sensitive ones: search would reveal them
+                                if p.searchable and not p.sensitive and p.api_name != t.primary_key]
+    return " WHERE " + " OR ".join(f"CAST({q(f)} AS VARCHAR) ILIKE {pattern} ESCAPE '\\'" for f in fields)
+
+
 def search_sql(t: ObjectType, text: str, limit: int, offset: int) -> str:
     """Objects whose key or searchable properties contain the text (all objects when it's empty)."""
-    where = ""
-    if text.strip():
-        pattern = lit("%" + text.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
-        fields = [t.primary_key] + [p.api_name for p in t.properties  # never sensitive ones: search would reveal them
-                                    if p.searchable and not p.sensitive and p.api_name != t.primary_key]
-        where = " WHERE " + " OR ".join(f"CAST({q(f)} AS VARCHAR) ILIKE {pattern} ESCAPE '\\'" for f in fields)
-    return (f"SELECT * FROM ({object_view(t)}) AS v{where} ORDER BY {q(t.title)} NULLS LAST, {q(t.primary_key)} "
-            f"LIMIT {int(limit)} OFFSET {int(offset)}")
+    return (f"SELECT * FROM ({object_view(t)}) AS v{_search_where(t, text)} "
+            f"ORDER BY {q(t.title)} NULLS LAST, {q(t.primary_key)} LIMIT {int(limit)} OFFSET {int(offset)}")
+
+
+def search_count_sql(t: ObjectType, text: str) -> str:
+    """How many objects search_sql finds, over every page."""
+    return f"SELECT count(*) FROM ({object_view(t)}) AS v{_search_where(t, text)}"
 
 
 def by_value_sql(t: ObjectType, prop: str, value: str, limit: int) -> str:

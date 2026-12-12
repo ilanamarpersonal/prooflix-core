@@ -506,6 +506,18 @@ def object_types(request: Request) -> list[dict]:
     ]
 
 
+def _search_total(engine: _Engine, backend, alias: str, t, q: str, offset: int, found: int, limit: int) -> int | None:
+    """How many objects match: the page tells when it holds them all, else the index or the lake counts them."""
+    if offset == 0 and found <= limit:
+        return found
+    try:
+        if backend is not None:
+            return backend.matches(alias, q, search_fields(t))
+        return int(engine.query(ontology.search_count_sql(t, q))[1][0][0])
+    except (SearchError, CheckFailed):
+        return None
+
+
 @router.get("/objects/search")
 def search(
     request: Request,
@@ -516,7 +528,8 @@ def search(
     engine: _Engine = Depends(_engine),
 ) -> dict:
     """Objects whose key or searchable properties contain ``q``, grouped by type (one type with ``type``).
-    Matching uses the table's values; actions' edits are shown, not searched."""
+    Matching uses the table's values; actions' edits are shown, not searched. Each group's ``total`` is how
+    many objects match over every page (None when it can't be counted)."""
     visible = _visible(request)
     chosen = [visible[type]] if type in visible else ([] if type else list(visible.values()))
     if type and not chosen:
@@ -527,9 +540,10 @@ def search(
         rows: list[list] | None = None
         cols = [p.api_name for p in t.properties]
         backend = request.app.state.indexer.ready(request.app, t)
+        alias = alias_name(_root(request), t.api_name)
         if backend is not None:  # fast search: the type's index (sensitive properties aren't in it)
             try:
-                hits = backend.search(alias_name(_root(request), t.api_name), q, search_fields(t), limit + 1, offset)
+                hits = backend.search(alias, q, search_fields(t), limit + 1, offset)
                 rows = [[(doc_id if c == t.primary_key and src.get(c) is None else src.get(c)) for c in cols]
                         for doc_id, src in hits]
                 engine_used = "index"
@@ -539,13 +553,16 @@ def search(
             try:
                 cols, rows = engine.query(ontology.search_sql(t, q, limit + 1, offset))
             except CheckFailed as e:
-                groups.append({"type": t.api_name, "objects": [], "more": False, "error": str(e), "engine": "lake"})
+                groups.append({"type": t.api_name, "objects": [], "more": False, "error": str(e), "engine": "lake",
+                               "total": None})
                 continue
         objects, _ = _objects(request, t, cols, rows[:limit])
         if _shows_sensitive(request, t, objects):
             _audit(request, "read_sensitive", t.api_name, detail={"search": q, "objects": len(objects)})
         groups.append({"type": t.api_name, "objects": objects, "more": len(rows) > limit, "error": None,
-                       "engine": engine_used, "note": note})
+                       "engine": engine_used, "note": note,
+                       "total": _search_total(engine, backend if engine_used == "index" else None, alias, t, q,
+                                              offset, len(rows), limit)})
     return {"groups": groups}
 
 

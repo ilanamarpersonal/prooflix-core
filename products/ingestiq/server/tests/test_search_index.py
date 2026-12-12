@@ -94,6 +94,9 @@ class FakeSearch:
                 or any(text.lower() in str(d.get(f, "")).lower() for f in fields)]
         return hits[offset : offset + limit]
 
+    def matches(self, alias, text, fields):
+        return len(self.search(alias, text, fields, 10**9, 0))
+
 
 def _commit(log: Path, version: int, *actions: dict) -> None:
     (log / f"{version:020d}.json").write_text("\n".join(json.dumps(a) for a in actions) + "\n")
@@ -177,7 +180,9 @@ def test_publish_builds_the_index_and_search_uses_it(setup):
     assert status["ready"] and status["state"]["docs"] == 2 and status["state"]["fingerprint"] == "delta:0"
     found = c.get("/api/ontology/objects/search", params={"q": "coh"}).json()["groups"][0]
     assert found["engine"] == "index" and [o["pk"] for o in found["objects"]] == ["1"]
-    assert found["objects"][0]["properties"]["city"] == "Haifa"
+    assert found["objects"][0]["properties"]["city"] == "Haifa" and found["total"] == 1
+    paged = c.get("/api/ontology/objects/search", params={"type": "Customer", "limit": 1}).json()["groups"][0]
+    assert paged["engine"] == "index" and paged["more"] and paged["total"] == 2  # the index counts every match
     assert c.get("/api/ontology/objects/suggest", params={"q": "avi"}).json() == [
         {"type": "Customer", "pk": "2", "title": "Avi Levi"}]
     assert c.get("/api/ontology/objects/types").json()[0]["indexed"] is True

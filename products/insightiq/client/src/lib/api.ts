@@ -173,6 +173,8 @@ export const api = {
         error: string | null
         engine?: "index" | "lake"
         note?: string | null
+        /** how many objects match over every page; null when it can't be counted */
+        total?: number | null
       }[]
     }>(`/ontology/objects/search?${new URLSearchParams({ q, limit: String(limit), ...(type ? { type } : {}) })}`),
   object: (type: string, pk: string) =>

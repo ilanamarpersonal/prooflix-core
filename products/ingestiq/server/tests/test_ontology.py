@@ -174,6 +174,10 @@ def test_draft_publish_and_explore(client):
 
     found = c.get("/api/ontology/objects/search", params={"q": "coh"}).json()["groups"]
     assert {g["type"]: [o["pk"] for o in g["objects"]] for g in found} == {"Account": [], "Customer": ["1"]}
+    assert {g["type"]: g["total"] for g in found} == {"Account": 0, "Customer": 1}
+    # past one page the lake counts every match
+    paged = c.get("/api/ontology/objects/search", params={"type": "Customer", "limit": 1}).json()["groups"][0]
+    assert len(paged["objects"]) == 1 and paged["more"] and paged["total"] == 2
     assert c.get("/api/ontology/objects/search", params={"q": "011"}).json()["groups"][1]["objects"] == []  # sensitive
 
     page = c.get("/api/ontology/objects/Customer/1").json()

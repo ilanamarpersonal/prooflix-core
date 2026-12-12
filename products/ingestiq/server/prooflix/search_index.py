@@ -170,19 +170,26 @@ class OpenSearch:
         return int(res["count"]) if res else 0
 
     def search(self, alias: str, text: str, fields: list[str], limit: int, offset: int) -> list[tuple[str, dict]]:
-        text = text.strip()
-        if not text:
-            query: dict = {"match_all": {}}
-        else:
-            expanded = [f for name in fields for f in (name, f"{name}._2gram", f"{name}._3gram")]
-            query = {"bool": {"minimum_should_match": 1, "should": [
-                {"multi_match": {"query": text, "type": "bool_prefix", "fields": expanded}},
-                {"multi_match": {"query": text, "fields": fields, "fuzziness": "AUTO", "boost": 0.5}},
-                {"term": {PK: {"value": text, "boost": 10}}},
-            ]}}
-        res = self._req("POST", f"/{alias}/_search", {"from": offset, "size": limit, "query": query,
+        res = self._req("POST", f"/{alias}/_search", {"from": offset, "size": limit, "query": _query(text, fields),
                                                       "track_total_hits": False})
         return [(h["_id"], h["_source"]) for h in res["hits"]["hits"]]
+
+    def matches(self, alias: str, text: str, fields: list[str]) -> int:
+        """How many objects the same search finds (all of them, not one page)."""
+        res = self._req("POST", f"/{alias}/_count", {"query": _query(text, fields)})
+        return int(res["count"])
+
+
+def _query(text: str, fields: list[str]) -> dict:
+    text = text.strip()
+    if not text:
+        return {"match_all": {}}
+    expanded = [f for name in fields for f in (name, f"{name}._2gram", f"{name}._3gram")]
+    return {"bool": {"minimum_should_match": 1, "should": [
+        {"multi_match": {"query": text, "type": "bool_prefix", "fields": expanded}},
+        {"multi_match": {"query": text, "fields": fields, "fuzziness": "AUTO", "boost": 0.5}},
+        {"term": {PK: {"value": text, "boost": 10}}},
+    ]}}
 
 
 def _quote(key: str) -> str:
