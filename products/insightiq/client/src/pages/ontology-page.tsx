@@ -499,6 +499,7 @@ function Details({ node, hasDraft, version }: { node: Node; hasDraft: boolean; v
             <p className="text-muted-foreground text-sm">{t.description || "No description yet"}</p>
           </div>
         </div>
+        {!node.draft && t.index && <IndexPanel name={t.api_name} source={t.source.table} />}
         <dl className="grid grid-cols-[6rem_1fr] gap-x-3 gap-y-2 text-sm">
           {rows.map(([k, v]) => (
             <div key={k} className="contents">
@@ -512,7 +513,6 @@ function Details({ node, hasDraft, version }: { node: Node; hasDraft: boolean; v
           {node.draft ? <Badge variant="outline">draft</Badge> : <Badge variant="secondary">published</Badge>}
           {!node.draft && hasDraft && <Badge variant="outline">draft open</Badge>}
         </div>
-        {!node.draft && t.index && <IndexPanel name={t.api_name} source={t.source.table} />}
         {t.source.layer === "bronze" && (
           <p className="text-muted-foreground text-xs">
             Raw data: rows may repeat per key and hold unmasked personal fields. Mark them sensitive in the wizard.
@@ -683,9 +683,9 @@ function IndexProgress({ job, name, source }: { job: IndexJob; name: string; sou
       <div className="grid grid-cols-3 gap-2 text-xs">
         {[
           [
-            "Objects",
-            `${compact.format(job.done)}${job.total ? ` / ${compact.format(job.total)}` : ""}`,
-            `${job.done.toLocaleString()}${job.total ? ` of ${job.total.toLocaleString()}` : ""}`,
+            "Left",
+            job.total ? compact.format(Math.max(0, job.total - job.done)) : "—",
+            job.total ? `${Math.max(0, job.total - job.done).toLocaleString()} objects still to index` : undefined,
           ],
           [
             "Speed",
