@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { Link, useNavigate } from "react-router"
 import {
   Boxes,
@@ -25,7 +25,7 @@ import { Card, CardContent } from "@prooflix/ui/components/ui/card"
 import { Skeleton } from "@prooflix/ui/components/ui/skeleton"
 import { LayerBadge, suggestLinks, TypeAvatar, type LinkSuggestion } from "@/components/ontology-ui"
 import { api, ApiError, useIndexStatus, useObjectsStatus, useOntologyTypes } from "@/lib/api"
-import type { ObjectType } from "@/lib/types"
+import type { IndexJob, ObjectType } from "@/lib/types"
 import { cn, formatDateTime } from "@/lib/utils"
 
 interface Node {
@@ -154,6 +154,7 @@ export function OntologyPage() {
           <ErrorAlert title="Fast search wasn't rebuilt" error={rebuildError} />
         </div>
       )}
+      <IndexActivity types={nodes.filter((n) => !n.draft && n.type.index).map((n) => n.type)} />
       {rebuilt && (
         <div className="mb-4 flex items-center gap-2 rounded-lg border border-violet-500/40 bg-violet-500/5 px-3 py-2 text-sm">
           <Zap className="size-4 text-violet-500" /> {rebuilt}
@@ -511,7 +512,7 @@ function Details({ node, hasDraft, version }: { node: Node; hasDraft: boolean; v
           {node.draft ? <Badge variant="outline">draft</Badge> : <Badge variant="secondary">published</Badge>}
           {!node.draft && hasDraft && <Badge variant="outline">draft open</Badge>}
         </div>
-        {!node.draft && t.index && <IndexPanel name={t.api_name} />}
+        {!node.draft && t.index && <IndexPanel name={t.api_name} source={t.source.table} />}
         {t.source.layer === "bronze" && (
           <p className="text-muted-foreground text-xs">
             Raw data: rows may repeat per key and hold unmasked personal fields. Mark them sensitive in the wizard.
@@ -538,7 +539,7 @@ function Details({ node, hasDraft, version }: { node: Node; hasDraft: boolean; v
 }
 
 /** A type's fast-search index: building (with progress), ready, stale or failed; rebuild or cancel. */
-function IndexPanel({ name }: { name: string }) {
+function IndexPanel({ name, source }: { name: string; source: string }) {
   const status = useIndexStatus()
   const qc = useQueryClient()
   const [busy, setBusy] = useState(false)
@@ -558,7 +559,6 @@ function IndexPanel({ name }: { name: string }) {
       setBusy(false)
     }
   }
-  const pct = job?.total ? Math.min(100, Math.round((job.done / job.total) * 100)) : null
   return (
     <div className="grid gap-2 rounded-lg border p-3 text-sm">
       <div className="flex items-center gap-2 font-medium">
@@ -589,24 +589,7 @@ function IndexPanel({ name }: { name: string }) {
           Set PROOFLIX_SEARCH_URL in Settings &amp; Management → System; until then search reads the lake.
         </p>
       )}
-      {running && (
-        <div className="grid gap-1">
-          <div className="bg-muted h-2 overflow-hidden rounded-full">
-            <div
-              className={cn(
-                "h-full bg-gradient-to-r from-violet-500 to-pink-600",
-                pct === null && "w-1/3 animate-pulse",
-              )}
-              style={pct !== null ? { width: `${pct}%` } : undefined}
-            />
-          </div>
-          <span className="text-muted-foreground text-xs">
-            {job!.done.toLocaleString()}
-            {job!.total ? ` of ${job!.total.toLocaleString()}` : ""} objects
-            {job!.note ? ` · ${job!.note}` : ""}
-          </span>
-        </div>
-      )}
+      {running && <IndexProgress job={job!} name={name} source={source} />}
       {idx?.state && !running && (
         <span className="text-muted-foreground text-xs">
           {idx.state.docs.toLocaleString()} objects · updated {formatDateTime(idx.state.updated)}
@@ -628,6 +611,199 @@ function IndexPanel({ name }: { name: string }) {
           )}
         </div>
       )}
+    </div>
+  )
+}
+
+const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 })
+
+/** "1 h 4 min", "13 min", "42 s" */
+function span(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds))
+  if (s < 60) return `${s} s`
+  const m = Math.round(s / 60)
+  if (m < 60) return `${m} min`
+  return `${Math.floor(m / 60)} h ${m % 60} min`
+}
+
+/** A fast-search build as it runs: how far (a percentage and a bar), how fast, and how long is left. */
+function IndexProgress({ job, name, source }: { job: IndexJob; name: string; source: string }) {
+  // tick every second: the elapsed time, the speed and the time left move between polls
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(t)
+  }, [])
+  const exact = job.total ? (job.done / job.total) * 100 : null
+  const pct = exact === null ? null : Math.min(100, exact)
+  const elapsed = job.started ? Math.max(0, (now - new Date(job.started).getTime()) / 1000) : null
+  const rate = elapsed && elapsed > 2 && job.done > 0 ? job.done / elapsed : null
+  const left = rate && job.total ? (job.total - job.done) / rate : null
+  const queued = job.state === "queued"
+  return (
+    <div className="grid gap-3">
+      <div className="bg-muted/40 grid gap-0.5 rounded-md px-2.5 py-2 text-xs">
+        <span>
+          {job.kind === "full" ? "Building" : "Updating"} the index of <span className="font-semibold">{name}</span>
+        </span>
+        <span className="text-muted-foreground truncate" title={source}>
+          from <code className="font-mono">{source}</code>
+        </span>
+        <span className="font-medium tabular-nums">
+          {job.done.toLocaleString()}
+          {job.total ? ` of ${job.total.toLocaleString()}` : ""} {name} objects indexed
+        </span>
+      </div>
+      <div className="flex items-end justify-between gap-3">
+        <div className="flex items-baseline gap-1">
+          <span className="text-3xl font-semibold tracking-tight tabular-nums">
+            {queued ? "—" : pct === null ? compact.format(job.done) : pct < 10 ? pct.toFixed(1) : Math.floor(pct)}
+          </span>
+          {!queued && pct !== null && <span className="text-muted-foreground text-lg font-medium">%</span>}
+        </div>
+        <span className="text-muted-foreground pb-1 text-right text-xs">
+          {queued ? "waiting to start" : left !== null ? `about ${span(left)} left` : "measuring the speed…"}
+        </span>
+      </div>
+
+      <div className="bg-muted relative h-2.5 overflow-hidden rounded-full">
+        <div
+          className={cn(
+            "relative h-full overflow-hidden rounded-full bg-gradient-to-r from-violet-500 via-fuchsia-500 to-pink-600 transition-[width] duration-700 ease-out",
+            (pct === null || queued) && "w-1/3 animate-pulse",
+          )}
+          style={pct !== null && !queued ? { width: `${Math.max(pct, 1.5)}%` } : undefined}
+        >
+          {/* a light sweeping across the filled part while it works */}
+          <span className="absolute inset-y-0 -left-1/2 w-1/2 animate-[index-sweep_1.8s_ease-in-out_infinite] bg-gradient-to-r from-transparent via-white/45 to-transparent" />
+        </div>
+      </div>
+      <style>{"@keyframes index-sweep{from{transform:translateX(0)}to{transform:translateX(400%)}}"}</style>
+
+      <div className="grid grid-cols-3 gap-2 text-xs">
+        {[
+          [
+            "Objects",
+            `${compact.format(job.done)}${job.total ? ` / ${compact.format(job.total)}` : ""}`,
+            `${job.done.toLocaleString()}${job.total ? ` of ${job.total.toLocaleString()}` : ""}`,
+          ],
+          [
+            "Speed",
+            rate ? `${compact.format(rate)}/s` : "—",
+            rate ? `${Math.round(rate).toLocaleString()} objects a second` : undefined,
+          ],
+          [
+            "Elapsed",
+            elapsed !== null ? span(elapsed) : "—",
+            job.started ? `started ${formatDateTime(job.started)}` : undefined,
+          ],
+        ].map(([label, value, title]) => (
+          <div key={label} className="bg-muted/50 grid gap-0.5 rounded-md px-2 py-1.5" title={title}>
+            <span className="text-muted-foreground text-[11px]">{label}</span>
+            <span className="truncate font-medium tabular-nums">{value}</span>
+          </div>
+        ))}
+      </div>
+      {job.note && <span className="text-muted-foreground text-xs">{job.note}</span>}
+    </div>
+  )
+}
+
+/**
+ * Every type with Fast search, while any of them is being built (Rebuild all builds them one after another): which
+ * one is building now, which wait, and how many of each type's objects are indexed out of its total.
+ */
+function IndexActivity({ types }: { types: ObjectType[] }) {
+  const status = useIndexStatus()
+  const all = status.data?.types ?? {}
+  const active = (name: string) => {
+    const j = all[name]?.job
+    return !!j && (j.state === "queued" || j.state === "running")
+  }
+  if (!types.some((t) => active(t.api_name))) return null
+  const building = types.filter((t) => all[t.api_name]?.job?.state === "running")
+  const waiting = types.filter((t) => all[t.api_name]?.job?.state === "queued")
+  return (
+    <div className="mb-4 grid gap-3 rounded-xl border border-violet-500/30 bg-violet-500/[0.04] p-4">
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <Zap className="size-4 text-violet-500" />
+        <span className="font-semibold">Fast search</span>
+        <span className="text-muted-foreground">
+          {building.length ? `building ${building.map((t) => t.api_name).join(", ")}` : "starting"}
+          {waiting.length ? ` · ${waiting.length} waiting` : ""}
+        </span>
+      </div>
+      <div className="grid gap-2">
+        {types.map((t) => {
+          const idx = all[t.api_name]
+          const job = idx?.job
+          const running = job?.state === "running"
+          const queued = job?.state === "queued"
+          const total = running || queued ? job!.total : (idx?.state?.docs ?? null)
+          const done = running || queued ? job!.done : (idx?.state?.docs ?? 0)
+          const pct = total ? Math.min(100, (done / total) * 100) : null
+          const state = running
+            ? {
+                text: job!.kind === "full" ? "building now" : "updating now",
+                tone: "text-violet-700 dark:text-violet-300",
+              }
+            : queued
+              ? { text: "waiting", tone: "text-muted-foreground" }
+              : job?.state === "failed"
+                ? { text: "failed", tone: "text-status-failed" }
+                : idx?.ready
+                  ? { text: "ready", tone: "text-status-succeeded" }
+                  : { text: idx?.stale ? "out of date" : "not built", tone: "text-muted-foreground" }
+          return (
+            <div
+              key={t.api_name}
+              className={cn(
+                "bg-card grid gap-1.5 rounded-lg border px-3 py-2",
+                running && "border-violet-500/50 shadow-sm",
+              )}
+            >
+              <div className="flex min-w-0 items-center gap-2 text-sm">
+                {running ? (
+                  <span className="relative flex size-2">
+                    <span className="absolute inline-flex size-full animate-ping rounded-full bg-violet-500 opacity-60" />
+                    <span className="relative inline-flex size-2 rounded-full bg-violet-500" />
+                  </span>
+                ) : (
+                  <span
+                    className={cn(
+                      "size-2 rounded-full",
+                      idx?.ready && !queued ? "bg-status-succeeded" : "bg-muted-foreground/40",
+                    )}
+                  />
+                )}
+                <span className="font-medium">{t.api_name}</span>
+                <code className="text-muted-foreground min-w-0 truncate font-mono text-xs">{t.source.table}</code>
+                <span className={cn("ml-auto shrink-0 text-xs font-medium", state.tone)}>{state.text}</span>
+              </div>
+              <div className="flex items-center gap-3">
+                <div className="bg-muted h-1.5 flex-1 overflow-hidden rounded-full">
+                  <div
+                    className={cn(
+                      "h-full rounded-full transition-[width] duration-700",
+                      running
+                        ? "bg-gradient-to-r from-violet-500 to-pink-600"
+                        : idx?.ready && !queued
+                          ? "bg-status-succeeded/60"
+                          : "bg-muted-foreground/30",
+                    )}
+                    style={{ width: `${queued ? 0 : (pct ?? 0)}%` }}
+                  />
+                </div>
+                <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
+                  {queued
+                    ? "not started"
+                    : `${done.toLocaleString()}${total ? ` of ${total.toLocaleString()}` : ""} objects${pct !== null && running ? ` · ${pct < 10 ? pct.toFixed(1) : Math.floor(pct)}%` : ""}`}
+                </span>
+              </div>
+            </div>
+          )
+        })}
+      </div>
     </div>
   )
 }
