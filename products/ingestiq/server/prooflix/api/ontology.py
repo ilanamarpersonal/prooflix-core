@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal
 
+import anyio
 import duckdb
 import pyarrow as pa
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -1260,9 +1261,18 @@ def assist(body: AssistIn, request: Request, engine: _Engine = Depends(_engine))
     def on_tool(name: str, given: dict, error: str | None) -> None:
         _audit(request, "ai_tool", given.get("type"), given.get("key"), {"tool": name, "input": given, "error": error})
 
+    def stopped() -> bool:
+        """Has the browser gone (the user pressed Stop)? This route runs in a worker thread: ask the loop."""
+        try:
+            return anyio.from_thread.run(request.is_disconnected)
+        except RuntimeError:  # not in a worker thread (a direct call): never stopped
+            return False
+
     _audit(request, "ai_question", detail={"question": body.question[:2000]})
     try:
         return object_assist.ask(request.app.state.ai_assist.get(), body.question,
-                                 [t.model_dump() for t in body.turns], tools, on_tool)
+                                 [t.model_dump() for t in body.turns], tools, on_tool, stopped)
     except AiAssistError as e:
+        if e.status == 499:
+            _audit(request, "ai_stopped", detail={"question": body.question[:2000]})
         raise HTTPException(e.status, str(e)) from None

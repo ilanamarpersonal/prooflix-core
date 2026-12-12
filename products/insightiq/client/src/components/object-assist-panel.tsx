@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react"
-import { Check, Loader2, RotateCcw, SendHorizontal, ShieldCheck, Sparkles, Wrench, X } from "lucide-react"
+import { Check, Loader2, RotateCcw, SendHorizontal, ShieldCheck, Sparkles, Square, Wrench, X } from "lucide-react"
 import { Link } from "react-router"
 import { useQueryClient } from "@tanstack/react-query"
 
@@ -163,6 +163,18 @@ export function ObjectAssistPanel({ context, object }: { context?: string; objec
   const history = useSyncExternalStore(store.subscribe, store.get)
   const [question, setQuestion] = useState("")
   const end = useRef<HTMLDivElement>(null)
+  const asking = useRef<AbortController | null>(null)
+  const [stopped, setStopped] = useState<string | null>(null)
+  // Stop: the request is aborted (the server notices and stops asking Claude); the question stays to edit
+  const stop = () => {
+    if (!asking.current) return
+    const q = asking.current
+    asking.current = null
+    q.abort()
+    ask.reset()
+    setStopped("Stopped. Edit the question or ask again.")
+  }
+  useEffect(() => () => asking.current?.abort(), []) // leaving the screen stops the question too
 
   useEffect(() => {
     if (history.length || ask.isPending) end.current?.scrollIntoView({ block: "nearest", behavior: "smooth" })
@@ -173,10 +185,21 @@ export function ObjectAssistPanel({ context, object }: { context?: string; objec
     if (!q || ask.isPending) return
     // what the user is looking at, so "this customer" means something
     const full = context ? `(On screen: ${context})\n${q}` : q
+    const controller = new AbortController()
+    asking.current = controller
+    setStopped(null)
     ask.mutate(
-      { question: full, turns: history.map((t) => ({ question: t.question, answer: t.answer })) },
       {
+        question: full,
+        turns: history.map((t) => ({ question: t.question, answer: t.answer })),
+        signal: controller.signal,
+      },
+      {
+        onSettled: () => {
+          if (asking.current === controller) asking.current = null
+        },
         onSuccess: (r) => {
+          if (controller.signal.aborted) return
           store.set([
             ...store.get(),
             {
@@ -345,9 +368,13 @@ export function ObjectAssistPanel({ context, object }: { context?: string; objec
                 {ask.isPending && (
                   <p className="text-muted-foreground flex items-center gap-2">
                     <Loader2 className="size-4 animate-spin" /> AI Assist is looking at your objects…
+                    <Button variant="ghost" size="sm" className="ml-auto h-6 px-2 text-xs" onClick={stop}>
+                      <Square className="size-3 fill-current" /> Stop
+                    </Button>
                   </p>
                 )}
                 {ask.error && <ErrorAlert title="AI Assist couldn't answer" error={ask.error} assist={false} />}
+                {stopped && !ask.isPending && <p className="text-muted-foreground text-xs">{stopped}</p>}
                 <div ref={end} />
               </div>
               <div className="sticky bottom-0 grid gap-2 pt-1">
@@ -366,22 +393,33 @@ export function ObjectAssistPanel({ context, object }: { context?: string; objec
                     value={question}
                     onChange={(e) => setQuestion(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.shiftKey) {
+                      if (e.key === "Escape" && ask.isPending) {
+                        e.preventDefault()
+                        stop()
+                      } else if (e.key === "Enter" && !e.shiftKey) {
                         e.preventDefault()
                         send(question)
                       }
                     }}
                   />
-                  <Button
-                    type="submit"
-                    size="icon"
-                    loading={ask.isPending}
-                    disabled={!question.trim()}
-                    aria-label="Ask"
-                    title="Ask"
-                  >
-                    <SendHorizontal />
-                  </Button>
+                  {ask.isPending ? (
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="outline"
+                      onClick={stop}
+                      aria-label="Stop"
+                      title="Stop (Esc)"
+                      className="group relative"
+                    >
+                      <Loader2 className="absolute size-8! animate-spin opacity-40 group-hover:opacity-0" />
+                      <Square className="fill-current" />
+                    </Button>
+                  ) : (
+                    <Button type="submit" size="icon" disabled={!question.trim()} aria-label="Ask" title="Ask">
+                      <SendHorizontal />
+                    </Button>
+                  )}
                 </form>
                 <div className="text-muted-foreground flex items-center gap-2 text-xs">
                   <ShieldCheck className="size-3.5 shrink-0" />

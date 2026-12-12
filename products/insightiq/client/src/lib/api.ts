@@ -106,8 +106,8 @@ export const api = {
       ...json({ type, modified }),
     }),
 
-  assist: (question: string, turns: { question: string; answer: string }[]) =>
-    request<AssistReply>("/ontology/objects/assist", { method: "POST", ...json({ question, turns }) }),
+  assist: (question: string, turns: { question: string; answer: string }[], signal?: AbortSignal) =>
+    request<AssistReply>("/ontology/objects/assist", { method: "POST", ...json({ question, turns }), signal }),
   proposals: () =>
     request<{ available: boolean; error: string | null; proposals: Proposal[] }>("/ontology/objects/proposals"),
   applyProposal: (id: string) =>
@@ -289,8 +289,16 @@ export const exportFileUrl = (id: string) => `/api/ontology/exports/${id}/file`
 
 export const useAssist = () =>
   useMutation({
-    mutationFn: ({ question, turns }: { question: string; turns: { question: string; answer: string }[] }) =>
-      api.assist(question, turns),
+    mutationFn: ({
+      question,
+      turns,
+      signal,
+    }: {
+      question: string
+      turns: { question: string; answer: string }[]
+      /** aborts the question (Stop): the server stops asking Claude too */
+      signal?: AbortSignal
+    }) => api.assist(question, turns, signal),
   })
 
 export const useProposals = () => useQuery({ queryKey: ["ontology", "proposals"], queryFn: api.proposals })

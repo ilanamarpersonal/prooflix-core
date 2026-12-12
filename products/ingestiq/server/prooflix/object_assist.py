@@ -43,6 +43,7 @@ MAX_ROWS = 25  # objects a tool returns
 MAX_RESULT_CHARS = 40_000  # a tool result's JSON, cut beyond this
 MAX_TURNS = 10  # earlier questions and answers sent back
 MAX_CHARTS = 4  # charts in one answer
+STOPPED = "Stopped: you stopped this question"
 CHART_KINDS = ("bar", "horizontal_bar", "stacked_bar", "line", "area", "pie", "donut")
 UI_ONLY = {"show_chart"}  # drawn in InsightIQ's panel: not offered over MCP
 
@@ -290,9 +291,12 @@ def ask(
     turns: list[dict],
     tools: dict[str, Callable[[dict], dict]],
     on_tool: Callable[[str, dict, str | None], None] = lambda name, inp, err: None,
+    stopped: Callable[[], bool] = lambda: False,
 ) -> dict:
     """Answer one question with the tools. ``tools`` maps each tool name to a function taking the
     tool's input (raising ToolError for a refused call); ``on_tool`` is told every call (to audit it).
+    ``stopped`` is asked before each request to Claude and each tool call: True (the user pressed Stop and
+    the browser went away) ends the question with AiAssistError 499, so nothing more is spent on it.
     Returns {answer, proposals, charts, tool_calls, model}."""
     question = question.strip()
     if not question:
@@ -311,6 +315,8 @@ def ask(
     calls = 0
     model = s.model
     for turn in range(MAX_MODEL_TURNS):
+        if stopped():
+            raise AiAssistError(STOPPED, 499)
         last = turn == MAX_MODEL_TURNS - 1 or calls >= MAX_TOOL_CALLS
         try:
             response = client.beta.messages.create(
@@ -342,6 +348,8 @@ def ask(
         messages.append({"role": "assistant", "content": response.content})  # full content, thinking included
         results = []
         for use in uses:  # every call of this turn answered in one message
+            if stopped():
+                raise AiAssistError(STOPPED, 499)
             calls += 1
             fn = tools.get(use.name)
             try:

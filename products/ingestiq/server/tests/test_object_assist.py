@@ -273,3 +273,30 @@ def test_the_loop_is_bounded(client, monkeypatch):
     out = c.post("/api/ontology/objects/assist", json={"question": "loop"}).json()
     assert out["answer"] == "Done with what I had."
     assert fake.requests[-1]["tool_choice"] == {"type": "none"}  # the last turn must answer
+
+
+def test_stop_ends_the_question_before_more_is_spent():
+    fake = FakeClaude([
+        ("tool_use", [_use("t1", "list_object_types"), _use("t2", "list_object_types")]),
+        ("end_turn", [{"text": "never reached"}]),
+    ])
+    seen = []
+    checks = iter([False, False, True])  # before the 1st request, before the 1st tool call, then Stop
+
+    def tool(i):
+        seen.append(i)
+        return {"types": []}
+
+    import prooflix.object_assist as oa
+    from prooflix.ai_assist import AiAssistError
+    from prooflix.ai_assist import Settings as AiSettings
+
+    original = oa._client
+    oa._client = lambda s: fake
+    try:
+        with pytest.raises(AiAssistError) as stop:
+            oa.ask(AiSettings(), "accounts per type", [], {"list_object_types": tool}, stopped=lambda: next(checks))
+    finally:
+        oa._client = original
+    assert stop.value.status == 499 and "stopped" in str(stop.value)
+    assert len(fake.requests) == 1 and len(seen) == 1  # the second tool call and the next request never ran
