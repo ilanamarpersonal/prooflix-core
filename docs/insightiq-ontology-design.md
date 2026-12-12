@@ -456,7 +456,9 @@ Not built: filters on actions' edited values, graph analytics beyond what the co
   page the question says which object is on screen.
 - **Charts**: `aggregate_objects` counts, sums, averages, min or max of a set's objects per group (a
   property, a date by day/week/month/quarter/year, optionally split by a second property; the top 50
-  groups and 8 splits) and returns a `result_id`. `show_chart` draws one of those results as a bar,
+  groups and 8 splits). A group or split can be a property of a type an earlier step came from,
+  `Type.property`: each object is joined to the one it was reached from (through the link's table too),
+  so "the highest balance per city" groups accounts by their customer's city and returns a `result_id`. `show_chart` draws one of those results as a bar,
   horizontal bar, stacked bar, line, area, pie or donut chart under the answer (at most 4 per answer).
   The numbers come from the aggregate on the server, never from the model, and sensitive properties can't
   be grouped or summed. The chart (`DataChart` in `@prooflix/ui`, drawn with Apache ECharts, Apache-2.0) shows exact values

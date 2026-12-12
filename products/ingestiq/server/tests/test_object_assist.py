@@ -166,6 +166,13 @@ def test_aggregates_and_charts(client, monkeypatch):
             _agg("t5", metric="sum"),  # no property
             _use("t6", "aggregate_objects", group_by="status"),  # not a strict tool: fields can be missing
             _agg("t7", group_by="status", limit="lots"),
+            # an earlier step's property groups the last step's objects: the highest balance per customer city
+            _agg("t8", type="Customer", steps=[{"link": "accounts", "filters": []}], group_by="Customer.city",
+                 metric="max", property="balance"),
+            _agg("t9", type="Customer", steps=[{"link": "accounts", "filters": []}], group_by="Customer.email"),
+            _agg("t10", group_by="Customer.city"),  # Customer isn't a step of this set
+            _agg("t11", type="Customer", steps=[{"link": "accounts", "filters": []}], group_by="Customer.city",
+                 metric="sum", property="Customer.customer_id"),  # only the measured objects' numbers
         ]),
         ("tool_use", [
             _use("c1", "show_chart", result_id="r1", kind="pie", title="Accounts per owner"),
@@ -191,6 +198,11 @@ def test_aggregates_and_charts(client, monkeypatch):
     assert first["t5"]["is_error"] and "needs a property" in first["t5"]["content"]
     assert first["t6"]["is_error"] and "give the type" in first["t6"]["content"]
     assert first["t7"]["is_error"] and "bad arguments" in first["t7"]["content"]
+    by_city = json.loads(first["t8"]["content"])
+    assert by_city["rows"] == [{"group": "Haifa", "value": 25000.0}, {"group": "Eilat", "value": 50.0}]
+    assert first["t9"]["is_error"] and "sensitive" in first["t9"]["content"]
+    assert first["t10"]["is_error"] and "isn't a step" in first["t10"]["content"]
+    assert first["t11"]["is_error"] and "the objects measured" in first["t11"]["content"]
     # every other tool is strict; this one isn't, or the API refuses the tools ("compiled grammar is too large")
     assert [t["name"] for t in object_assist.TOOLS if not t["strict"]] == ["aggregate_objects"]
 
@@ -217,12 +229,12 @@ def test_aggregate_time_buckets():
     stage = {"sql": "SELECT * FROM (VALUES (1, DATE '2024-01-05'), (2, DATE '2024-01-20'), (3, DATE '2024-05-01'), "
                     "(4, NULL)) AS v(id, day)"}
     rows = lambda bucket: duckdb.sql(object_sets.aggregate_sql(  # noqa: E731
-        stage, t, group_by="day", bucket=bucket, split_by="", metric="count", prop="", order="value_desc",
+        [stage], [t], group_by="day", bucket=bucket, split_by="", metric="count", prop="", order="value_desc",
         limit=10)).fetchall()
     assert [(g, v) for g, _, v, _ in rows("month")] == [("(empty)", 1), ("2024-01", 2), ("2024-05", 1)]
     assert [g for g, *_ in rows("quarter")] == ["(empty)", "2024 Q1", "2024 Q2"]
     with pytest.raises(object_sets.SetError, match="needs group_by"):
-        object_sets.aggregate_sql(stage, t, group_by="", bucket="month", split_by="", metric="count", prop="",
+        object_sets.aggregate_sql([stage], [t], group_by="", bucket="month", split_by="", metric="count", prop="",
                                   order="label", limit=5)
 
 
@@ -300,3 +312,38 @@ def test_stop_ends_the_question_before_more_is_spent():
         oa._client = original
     assert stop.value.status == 499 and "stopped" in str(stop.value)
     assert len(fake.requests) == 1 and len(seen) == 1  # the second tool call and the next request never ran
+
+
+def test_aggregate_by_an_earlier_step_through_a_link_table():
+    import duckdb
+
+    from prooflix import object_sets
+
+    def typ(name, props):
+        return ontology.ObjectType.model_validate({
+            "api_name": name, "source": {"table": "a.b.c"}, "primary_key": props[0], "title": props[0],
+            "properties": [{"api_name": p, "column": p} for p in props]})
+
+    con = duckdb.connect()
+    con.sql("CREATE TABLE owners AS SELECT * FROM (VALUES ('c1', 'A1'), ('c1', 'A2'), ('c2', 'A2'), ('c2', 'A3')) "
+            "AS v(cust, acct)")
+    customers = {"sql": "SELECT * FROM (VALUES ('c1', 'Haifa'), ('c2', 'Eilat')) AS v(id, city)"}
+    accounts = {"sql": "SELECT * FROM (VALUES ('A1', 10.0, 'ILS'), ('A2', 20.0, 'USD'), ('A3', 5.0, 'ILS')) "
+                       "AS v(id, balance, currency)",
+                "k": {"here": "id", "there": "id", "via": {"table": "owners", "here": "cust", "there": "acct"}}}
+    stages = [customers, accounts]
+    types = [typ("Customer", ["id", "city"]), typ("Account", ["id", "balance", "currency"])]
+    import prooflix.ontology as onto
+
+    original = onto.table_sql
+    onto.table_sql = lambda table: table  # the link table is a plain table here
+    try:
+        sql = lambda **kw: object_sets.aggregate_sql(stages, types, **({  # noqa: E731
+            "group_by": "Customer.city", "bucket": "none", "split_by": "", "metric": "sum", "prop": "balance",
+            "order": "label", "limit": 10} | kw))
+        assert [(g, v) for g, _, v, _ in con.sql(sql()).fetchall()] == [("Eilat", 25.0), ("Haifa", 30.0)]
+        split = con.sql(sql(split_by="currency", metric="count", prop="")).fetchall()
+        assert [(g, sp, v) for g, sp, v, _ in split] == [("Eilat", "ILS", 1), ("Eilat", "USD", 1),
+                                                         ("Haifa", "ILS", 1), ("Haifa", "USD", 1)]
+    finally:
+        onto.table_sql = original

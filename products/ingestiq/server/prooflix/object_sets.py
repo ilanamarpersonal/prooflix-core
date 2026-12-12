@@ -122,7 +122,7 @@ def compile(s: ObjectSet, visible: dict[str, ObjectType], user, sensitive_ok: bo
         conds = [f"CAST({alias}.{q(k['there'])} AS VARCHAR) IN ({here})"] + _where(target, step.filters, alias, user,
                                                                                     sensitive_ok)
         sql = f"SELECT * FROM ({object_view(target)}) AS {alias} WHERE {' AND '.join(conds)}"
-        out.append({"type": target.api_name, "link": step.link, "sql": sql})
+        out.append({"type": target.api_name, "link": step.link, "sql": sql, "k": k})
         t = target
     return out
 
@@ -170,20 +170,54 @@ def _label(alias: str, prop: str, bucket: str) -> str:
     return f"coalesce({text}, {lit(EMPTY)})"
 
 
-def aggregate_sql(stage: dict, t: ObjectType, *, group_by: str, bucket: str, split_by: str, metric: str,
-                  prop: str, order: str, limit: int, sensitive_ok: bool = False) -> str:
-    """One row per group (and split): ``g``, ``s``, ``v`` and ``groups_total`` (the groups before the limit).
-    The top ``limit`` groups by value (time buckets: in time order), the top MAX_SPLITS splits. SetError when
-    a property doesn't exist or is sensitive."""
-    names = {p.api_name: p for p in t.properties}
-    for role, name in (("group_by", group_by), ("split_by", split_by), ("property", prop)):
+def _joined(stages: list[dict], back_to: int) -> str:
+    """The last step's objects (``r{last}``), each joined to the objects it was reached from, back to step
+    ``back_to`` (``r{i}`` for step i), so an earlier type's properties can group them."""
+    last = len(stages) - 1
+    sql = f"({stages[last]['sql']}) AS r{last}"
+    for i in range(last, back_to, -1):
+        k, child, parent = stages[i]["k"], f"r{i}", f"r{i - 1}"
+        if k["via"]:
+            v = f"v{i}"
+            sql += (f" JOIN {ontology.table_sql(k['via']['table'])} AS {v} "
+                    f"ON CAST({v}.{q(k['via']['there'])} AS VARCHAR) = CAST({child}.{q(k['there'])} AS VARCHAR)"
+                    f" JOIN ({stages[i - 1]['sql']}) AS {parent} "
+                    f"ON CAST({parent}.{q(k['here'])} AS VARCHAR) = CAST({v}.{q(k['via']['here'])} AS VARCHAR)")
+        else:
+            sql += (f" JOIN ({stages[i - 1]['sql']}) AS {parent} "
+                    f"ON CAST({parent}.{q(k['here'])} AS VARCHAR) = CAST({child}.{q(k['there'])} AS VARCHAR)")
+    return sql
+
+
+def aggregate_sql(stages: list[dict], stage_types: list[ObjectType], *, group_by: str, bucket: str, split_by: str,
+                  metric: str, prop: str, order: str, limit: int, sensitive_ok: bool = False) -> str:
+    """One row per group (and split): ``g``, ``s``, ``v`` and ``groups_total`` (the groups before the limit),
+    over the last step's objects. ``group_by`` and ``split_by`` name a property of the last step's type, or
+    ``Type.property`` of a type an earlier step reached them from (each object then joins its own: an account
+    grouped by its customer's city). The top ``limit`` groups by value (time buckets: in time order), the top
+    MAX_SPLITS splits. SetError when a property doesn't exist or is sensitive."""
+    last = len(stages) - 1
+
+    def ref(name: str, role: str, own_only: bool = False) -> tuple[int, str] | None:
         if not name:
-            continue
-        p = names.get(name)
+            return None
+        at, prop_name = last, name
+        if "." in name:
+            tname, prop_name = name.split(".", 1)
+            steps = [i for i, t in enumerate(stage_types) if t.api_name == tname]
+            if not steps:
+                raise SetError(f"{tname} isn't a step of this set ({role} {name}): start from it or follow a link to it")
+            at = steps[-1]
+            if own_only and at != last:
+                raise SetError(f"{role} must be a property of {stage_types[last].api_name}, the objects measured")
+        t = stage_types[at]
+        p = next((x for x in t.properties if x.api_name == prop_name), None)
         if p is None:
-            raise SetError(f"{t.api_name} has no property {name} ({role})")
+            raise SetError(f"{t.api_name} has no property {prop_name} ({role})")
         if p.sensitive and not sensitive_ok:
-            raise SetError(f"{t.api_name}.{name} is sensitive: it can't be grouped or summed")
+            raise SetError(f"{t.api_name}.{prop_name} is sensitive: it can't be grouped or summed")
+        return at, prop_name
+
     if metric not in METRICS:
         raise SetError(f"metric must be one of {', '.join(METRICS)}")
     if bucket not in BUCKETS:
@@ -192,9 +226,11 @@ def aggregate_sql(stage: dict, t: ObjectType, *, group_by: str, bucket: str, spl
         raise SetError(f"{metric} needs a property to {metric}")
     if bucket != "none" and not group_by:
         raise SetError("a bucket needs group_by (a date or timestamp property)")
-    g = _label("r", group_by, bucket) if group_by else lit("All")
-    s = _label("r", split_by, "none") if split_by else "NULL"
-    v = "count(*)" if metric == "count" else f"{metric}(TRY_CAST(r.{q(prop)} AS DOUBLE))"
+    gr, sr, pr = ref(group_by, "group_by"), ref(split_by, "split_by"), ref(prop, "property", own_only=True)
+    back_to = min([last] + [x[0] for x in (gr, sr) if x])
+    g = _label(f"r{gr[0]}", gr[1], bucket) if gr else lit("All")
+    s = _label(f"r{sr[0]}", sr[1], "none") if sr else "NULL"
+    v = "count(*)" if metric == "count" else f"{metric}(TRY_CAST(r{last}.{q(pr[1])} AS DOUBLE))"
     limit = max(1, min(int(limit or 20), MAX_GROUPS))
     if bucket != "none" or order == "label":
         by = "g"
@@ -202,7 +238,7 @@ def aggregate_sql(stage: dict, t: ObjectType, *, group_by: str, bucket: str, spl
         by = "v ASC NULLS LAST, g"
     else:
         by = "v DESC NULLS LAST, g"
-    head = (f"WITH r AS ({stage['sql']}), a AS (SELECT {g} AS g, {s} AS s, {v} AS v FROM r GROUP BY 1, 2) ")
+    head = f"WITH a AS (SELECT {g} AS g, {s} AS s, {v} AS v FROM {_joined(stages, back_to)} GROUP BY 1, 2) "
     total = "(SELECT count(DISTINCT g) FROM a) AS groups_total"
     if not split_by:
         return f"{head}SELECT g, s, v, {total} FROM a ORDER BY {by} LIMIT {limit}"

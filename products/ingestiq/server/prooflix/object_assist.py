@@ -173,7 +173,10 @@ TOOLS = [
         "description": "Count, sum, average, min or max objects per group, over a set like run_object_set's (a "
                        "type with filters, then links to follow): e.g. accounts per account_type, total balance per "
                        "currency, transactions per month (group_by a date with a bucket), or split by a second "
-                       "property. Returns a result_id for show_chart and the groups (the top ones by value; time "
+                       "property. The groups are of the last step's objects; group_by and split_by can also name a "
+                       "property of a type an earlier step came from as 'Type.property', e.g. the highest balance per "
+                       "city: type Customer, steps [accounts], group_by 'Customer.city', metric max, property "
+                       "balance. Returns a result_id for show_chart and the groups (the top ones by value; time "
                        "buckets in time order).",
         "input_schema": {
             "type": "object",
@@ -190,13 +193,16 @@ TOOLS = [
                         "additionalProperties": False,
                     },
                 },
-                "group_by": {"type": "string", "description": "The property to group by; '' for one total."},
+                "group_by": {"type": "string", "description": "The property to group by (of the last step's type, "
+                                                              "or 'Type.property' of an earlier step's); '' for one "
+                                                              "total."},
                 "bucket": {"type": "string", "enum": ["none", "day", "week", "month", "quarter", "year"],
                            "description": "For a date or timestamp group_by: the time bucket; 'none' otherwise."},
                 "split_by": {"type": "string", "description": "A second property to split each group by "
-                                                              "(a stacked bar's series); '' for none."},
+                                                              "(a stacked bar's series), like group_by; '' for none."},
                 "metric": {"type": "string", "enum": ["count", "sum", "avg", "min", "max"]},
-                "property": {"type": "string", "description": "The number to sum, average, min or max; '' for count."},
+                "property": {"type": "string", "description": "The number to sum, average, min or max (of the last "
+                                                              "step's type); '' for count."},
                 "order": {"type": "string", "enum": ["value_desc", "value_asc", "label"],
                           "description": "Which groups come first (and are kept when there are more than limit)."},
                 "limit": {"type": "integer", "description": "How many groups, at most 50."},

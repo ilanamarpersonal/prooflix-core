@@ -1178,7 +1178,7 @@ def object_tools(request: Request, engine: _Engine) -> tuple[dict[str, ObjectTyp
             stages = object_sets.compile(s, types, me, sensitive_ok=False)
             t = types[stages[-1]["type"]]
             sql = object_sets.aggregate_sql(
-                stages[-1], t, group_by=i.get("group_by") or "", bucket=i.get("bucket") or "none",
+                stages, [types[st["type"]] for st in stages], group_by=i.get("group_by") or "", bucket=i.get("bucket") or "none",
                 split_by=i.get("split_by") or "", metric=i.get("metric") or "count", prop=i.get("property") or "",
                 order=i.get("order") or "value_desc", limit=i.get("limit") or 20)
         except (TypeError, ValueError) as e:  # a wrong kind of value (a limit that isn't a number)
