@@ -1,3 +1,5 @@
+import type { ChartData } from "@prooflix/ui/app/data-chart"
+
 /** The ontology's definitions (prooflix/ontology.py on the server). */
 export type Layer = "bronze" | "silver" | "gold" | "unclassified"
 export type PropType = "auto" | "string" | "integer" | "number" | "decimal" | "boolean" | "date" | "timestamp"
@@ -272,9 +274,20 @@ export interface AssistProposal {
   reason: string
 }
 
+/** A chart AI Assist drew from an aggregate of the objects (the numbers come from the server, not the model) */
+export interface AssistChart extends ChartData {
+  id: string
+  metric: "count" | "sum" | "avg" | "min" | "max"
+  property: string
+  type: string
+  group_by: string
+  split_by: string
+}
+
 export interface AssistReply {
   answer: string
   proposals: AssistProposal[]
+  charts?: AssistChart[]
   tool_calls: number
   model: string
 }

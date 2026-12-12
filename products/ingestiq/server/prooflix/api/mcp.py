@@ -60,6 +60,8 @@ _PROPOSE = ("Propose running one of a type's actions on an object (e.g. change a
 def _tool_list() -> list[dict]:
     out = []
     for t in object_assist.TOOLS:
+        if t["name"] in object_assist.UI_ONLY:
+            continue
         writes = t["name"] == "propose_action"
         out.append({
             "name": t["name"],
@@ -232,7 +234,7 @@ def _call(request: Request, engine, token: dict | None, name: str, args: dict) -
     error = None
     try:
         types, tools = objects_api.object_tools(request, engine)
-        if name not in tools:
+        if name not in tools or name in object_assist.UI_ONLY:
             raise ToolError(f"there is no tool {name}")
         if not types:
             raise ToolError(objects_api.NO_AI_TYPES)

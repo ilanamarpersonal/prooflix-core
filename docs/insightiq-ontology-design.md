@@ -450,10 +450,18 @@ Not built: filters on actions' edited values, graph analytics beyond what the co
 
 - **AI Assist on the Objects screens** (search, an object's page, object sets): the AI Assist panel
   becomes a chat about objects ("which customers in Haifa have accounts over 20,000?"), and the top
-  bar's *Ask AI Assist…* box asks it. Claude answers with six tools over the Object API:
+  bar's *Ask AI Assist…* box asks it. Claude answers with eight tools over the Object API:
   `list_object_types`, `search_objects`, `get_object`, `list_links`, `run_object_set` (counts per
-  step and the first objects) and `propose_action`. On an object's page the question says which object
-  is on screen.
+  step and the first objects), `aggregate_objects`, `show_chart` and `propose_action`. On an object's
+  page the question says which object is on screen.
+- **Charts**: `aggregate_objects` counts, sums, averages, min or max of a set's objects per group (a
+  property, a date by day/week/month/quarter/year, optionally split by a second property; the top 50
+  groups and 8 splits) and returns a `result_id`. `show_chart` draws one of those results as a bar,
+  horizontal bar, stacked bar, line, area, pie or donut chart under the answer (at most 4 per answer).
+  The numbers come from the aggregate on the server, never from the model, and sensitive properties can't
+  be grouped or summed. The chart (`DataChart` in `@prooflix/ui`, drawn with Apache ECharts, Apache-2.0) shows exact values
+  on hover, switches kind without asking again (the chart morphs), shows the numbers as a table and
+  downloads as PNG. `show_chart` is not offered over MCP.
 - **Only types an admin opens**: the wizard's Access step has *Open to AI Assist* (`ai: true` in the
   definition); only an admin can turn it on (publishing it otherwise answers `403`). Other types don't
   exist for the tools.
@@ -472,7 +480,7 @@ Not built: aggregates beyond counts.
 
 ## 17. Phase E: the MCP server
 
-- **The same tools outside Prooflix**: `/mcp` serves the six object tools over MCP (Streamable HTTP,
+- **The same tools outside Prooflix**: `/mcp` serves the object tools (all but `show_chart`) over MCP (Streamable HTTP,
   stateless, JSON replies) for Claude Code, Claude Desktop or your own agents. Objects come with the
   `url` of their page in InsightIQ.
 - **Off until an admin turns it on**: `PROOFLIX_MCP` in Settings & Management → System (restart);

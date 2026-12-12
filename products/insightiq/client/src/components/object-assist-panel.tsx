@@ -5,18 +5,20 @@ import { useQueryClient } from "@tanstack/react-query"
 
 import { AiAssistHeader, AiAssistSlot, useAiAssistDock } from "@prooflix/ui/ai-assist/dock"
 import { AiAssistIcon } from "@prooflix/ui/ai-assist/icon"
+import { DataChart } from "@prooflix/ui/app/data-chart"
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { productHref } from "@prooflix/ui/lib/products"
 import { Button } from "@prooflix/ui/components/ui/button"
 import { Card } from "@prooflix/ui/components/ui/card"
 import { Textarea } from "@prooflix/ui/components/ui/textarea"
 import { api, useAssist, useObjectTypes } from "@/lib/api"
-import type { AssistProposal, PublishedType } from "@/lib/types"
+import type { AssistChart, AssistProposal, PublishedType } from "@/lib/types"
 
 interface Turn {
   question: string
   answer: string
   proposals: (AssistProposal & { state?: "applied" | "dismissed" | "failed"; error?: string })[]
+  charts: AssistChart[]
   model: string
   calls: number
 }
@@ -141,7 +143,7 @@ export function dataSuggestions(open: PublishedType[], object?: { type: string; 
       (x) => !x.sensitive && x.api_name !== t.primary_key && x.api_name !== t.title && GROUP_BY.test(x.api_name),
     )
     if (p) {
-      out.push(`How many ${t.api_name} objects are there per ${(p.label || p.api_name).replace(/_/g, " ")}?`)
+      out.push(`Show ${t.api_name} objects per ${(p.label || p.api_name).replace(/_/g, " ")} as a pie chart.`)
       break
     }
   }
@@ -177,7 +179,14 @@ export function ObjectAssistPanel({ context, object }: { context?: string; objec
         onSuccess: (r) => {
           store.set([
             ...store.get(),
-            { question: q, answer: r.answer, proposals: r.proposals, model: r.model, calls: r.tool_calls },
+            {
+              question: q,
+              answer: r.answer,
+              proposals: r.proposals,
+              charts: r.charts ?? [],
+              model: r.model,
+              calls: r.tool_calls,
+            },
           ])
           setQuestion("")
         },
@@ -256,8 +265,9 @@ export function ObjectAssistPanel({ context, object }: { context?: string; objec
                 {!history.length && !ask.isPending && (
                   <div className="text-muted-foreground grid gap-2">
                     <p>
-                      Ask about your objects, for example "which customers in Haifa have accounts over 20,000?". AI
-                      Assist can propose an action; nothing changes until you apply it.
+                      Ask about your objects, for example "which customers in Haifa have accounts over 20,000?", or ask
+                      for a chart ("accounts per type as a pie chart"). AI Assist can propose an action; nothing changes
+                      until you apply it.
                     </p>
                     <p className="text-xs">Types it uses: {open.map((t) => t.api_name).join(", ")}.</p>
                     {suggestions.length > 0 && (
@@ -282,6 +292,9 @@ export function ObjectAssistPanel({ context, object }: { context?: string; objec
                   <div key={i} className="grid gap-2">
                     <p className="bg-muted justify-self-end rounded-lg px-3 py-2 whitespace-pre-wrap">{t.question}</p>
                     <AnswerText text={t.answer} />
+                    {t.charts.map((c) => (
+                      <DataChart key={c.id} data={c} />
+                    ))}
                     {t.proposals.map((p) => (
                       <Card key={p.id} className="gap-2 px-3 py-2.5" aria-label={`Proposed action ${p.label}`}>
                         <div className="flex items-center gap-2">

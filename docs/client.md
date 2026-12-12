@@ -28,6 +28,7 @@ shared package `packages/ui` (`@prooflix/ui`), which every product uses (princip
 | `app/sections` | the current product's tabs for shared screens (`useCurrentSection`, `useScreens` for links to any product, `useTabs`) |
 | `app/command-palette` | Ctrl/Cmd+K: pages and common actions; each product adds its own commands (`lib/commands.ts`) |
 | `app/error-alert`, `app/page-header`, `app/request` | errors offered to AI Assist, the page title with its tab tile, the API helper (`request`, `UNAUTHORIZED_EVENT`) |
+| `app/data-chart` | `DataChart`: grouped values as a bar, horizontal bar, stacked bar, line, area, pie or donut chart, drawn with Apache ECharts (Apache-2.0, free for commercial use; only the parts used, in `app/echarts.ts`, loaded the first time a chart shows). Animated, tooltips, a clickable legend, zoom for long series, a kind switcher (the chart morphs), a table of the numbers and a PNG download; colors `--chart-1`…`--chart-8`, light and dark. AI Assist's charts in InsightIQ |
 | `ai-assist/*` | the AI Assist panel on every screen (`dock`), its icon and API (status, ask, settings fix) |
 | `assets/*` | the Prooflix logos |
 

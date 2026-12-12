@@ -148,6 +148,78 @@ def test_tools_answer_with_masked_values_and_a_proposal(client, monkeypatch):
     assert [e["event"] for e in events].count("ai_tool") == 5 and events[-1]["event"] == "ai_question"
 
 
+def _agg(id_, **over):
+    inp = {"type": "Account", "filters": [], "steps": [], "group_by": "", "bucket": "none", "split_by": "",
+           "metric": "count", "property": "", "order": "value_desc", "limit": 10} | over
+    return _use(id_, "aggregate_objects", **inp)
+
+
+def test_aggregates_and_charts(client, monkeypatch):
+    c = client
+    fake = _fake(monkeypatch, [
+        ("tool_use", [
+            _agg("t1", group_by="owner_id"),  # accounts per owner: 1 has 2, 2 has 1
+            _agg("t2", group_by="owner_id", metric="sum", property="balance", order="value_asc"),
+            _agg("t3", type="Customer", steps=[{"link": "accounts", "filters": []}], group_by="status",
+                 split_by="owner_id"),
+            _agg("t4", type="Customer", group_by="email"),  # sensitive
+            _agg("t5", metric="sum"),  # no property
+        ]),
+        ("tool_use", [
+            _use("c1", "show_chart", result_id="r1", kind="pie", title="Accounts per owner"),
+            _use("c2", "show_chart", result_id="r2", kind="horizontal_bar", title="Balance per owner"),
+            _use("c3", "show_chart", result_id="r3", kind="stacked_bar", title="Status by owner"),
+            _use("c4", "show_chart", result_id="r3", kind="donut", title="Two series"),
+            _use("c5", "show_chart", result_id="r9", kind="bar", title="Made up"),
+        ]),
+        ("end_turn", [{"text": "Here are the charts."}]),
+    ])
+    r = c.post("/api/ontology/objects/assist", json={"question": "Accounts per owner as a pie chart"})
+    assert r.status_code == 200, r.text
+    first = _tool_results(fake.requests[1])
+    counts = json.loads(first["t1"]["content"])
+    assert counts["result_id"] == "r1" and counts["groups_total"] == 2
+    assert counts["rows"] == [{"group": "1", "value": 2.0}, {"group": "2", "value": 1.0}]
+    sums = json.loads(first["t2"]["content"])
+    assert [(x["group"], x["value"]) for x in sums["rows"]] == [("2", 50.0), ("1", 25100.0)]
+    split = json.loads(first["t3"]["content"])
+    assert split["rows"] == [{"group": "active", "split": "1", "value": 2.0},
+                             {"group": "active", "split": "2", "value": 1.0}]
+    assert first["t4"]["is_error"] and "sensitive" in first["t4"]["content"]
+    assert first["t5"]["is_error"] and "needs a property" in first["t5"]["content"]
+
+    second = _tool_results(fake.requests[2])
+    assert second["c4"]["is_error"] and "one series" in second["c4"]["content"]
+    assert second["c5"]["is_error"] and "aggregate_objects first" in second["c5"]["content"]
+    charts = r.json()["charts"]
+    assert [(x["kind"], x["title"]) for x in charts] == [
+        ("pie", "Accounts per owner"), ("horizontal_bar", "Balance per owner"), ("stacked_bar", "Status by owner")]
+    assert charts[0]["labels"] == ["1", "2"] and charts[0]["series"] == [{"name": "count of Account",
+                                                                           "values": [2.0, 1.0]}]
+    assert charts[1]["series"][0]["name"] == "sum of balance" and charts[1]["more"] == 0
+    assert charts[2]["labels"] == ["active"] and [s["name"] for s in charts[2]["series"]] == ["1", "2"]
+
+
+def test_aggregate_time_buckets():
+    t = ontology.ObjectType.model_validate({
+        "api_name": "Tx", "source": {"table": "a.b.c"}, "primary_key": "id", "title": "id",
+        "properties": [{"api_name": "id", "column": "id"}, {"api_name": "day", "column": "day"}]})
+    import duckdb
+
+    from prooflix import object_sets
+
+    stage = {"sql": "SELECT * FROM (VALUES (1, DATE '2024-01-05'), (2, DATE '2024-01-20'), (3, DATE '2024-05-01'), "
+                    "(4, NULL)) AS v(id, day)"}
+    rows = lambda bucket: duckdb.sql(object_sets.aggregate_sql(  # noqa: E731
+        stage, t, group_by="day", bucket=bucket, split_by="", metric="count", prop="", order="value_desc",
+        limit=10)).fetchall()
+    assert [(g, v) for g, _, v, _ in rows("month")] == [("(empty)", 1), ("2024-01", 2), ("2024-05", 1)]
+    assert [g for g, *_ in rows("quarter")] == ["(empty)", "2024 Q1", "2024 Q2"]
+    with pytest.raises(object_sets.SetError, match="needs group_by"):
+        object_sets.aggregate_sql(stage, t, group_by="", bucket="month", split_by="", metric="count", prop="",
+                                  order="label", limit=5)
+
+
 def test_no_sensitive_filters_and_only_open_types(client, monkeypatch):
     c = client
     fake = _fake(monkeypatch, [

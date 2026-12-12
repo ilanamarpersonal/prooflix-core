@@ -1166,6 +1166,64 @@ def object_tools(request: Request, engine: _Engine) -> tuple[dict[str, ObjectTyp
         cols, rows = query(object_sets.page_sql(stages[-1], t, limit(i.get("limit")), 0))
         return {"steps": steps, "objects": rows_to_objects(t, cols, rows)}
 
+    results: dict[str, dict] = {}  # aggregate_objects' results this request, for show_chart
+
+    def aggregate_objects(i: dict) -> dict:
+        try:
+            s = object_sets.ObjectSet.model_validate({"type": i["type"], "filters": i.get("filters", []),
+                                                      "steps": i.get("steps", [])})
+            stages = object_sets.compile(s, types, me, sensitive_ok=False)
+            t = types[stages[-1]["type"]]
+            sql = object_sets.aggregate_sql(
+                stages[-1], t, group_by=i.get("group_by") or "", bucket=i.get("bucket") or "none",
+                split_by=i.get("split_by") or "", metric=i.get("metric") or "count", prop=i.get("property") or "",
+                order=i.get("order") or "value_desc", limit=i.get("limit") or 20)
+        except (ValidationError, object_sets.SetError) as e:
+            raise ToolError(ontology.errors(e) if isinstance(e, ValidationError) else str(e)) from None
+        missing = [x for x in object_sets.link_tables(s, types) if x not in engine.tables]
+        if missing:
+            raise ToolError(f"{', '.join(missing)} isn't built yet")
+        _, rows = query(sql)
+        metric, prop = i.get("metric") or "count", i.get("property") or ""
+        unit = next((p.unit for p in t.properties if p.api_name == prop), "") if prop else ""
+        result = {
+            "result_id": f"r{len(results) + 1}", "type": t.api_name, "group_by": i.get("group_by") or "",
+            "bucket": i.get("bucket") or "none", "split_by": i.get("split_by") or "", "metric": metric,
+            "property": prop, "unit": unit, "groups_total": int(rows[0][3]) if rows else 0,
+            "rows": [{"group": str(g), **({"split": str(sp)} if i.get("split_by") else {}),
+                      "value": None if v is None else round(float(v), 2)} for g, sp, v, _ in rows],
+        }
+        results[result["result_id"]] = result
+        return result
+
+    def show_chart(i: dict) -> dict:
+        r = results.get(str(i.get("result_id", "")))
+        if r is None:
+            raise ToolError("no such result_id: call aggregate_objects first (in this answer)")
+        kind = i.get("kind")
+        if kind not in object_assist.CHART_KINDS:
+            raise ToolError(f"kind must be one of {', '.join(object_assist.CHART_KINDS)}")
+        if not r["rows"]:
+            raise ToolError("the result has no groups: nothing to chart")
+        labels = list(dict.fromkeys(x["group"] for x in r["rows"]))
+        names = list(dict.fromkeys(x.get("split", "") for x in r["rows"]))
+        cell = {(x["group"], x.get("split", "")): x["value"] for x in r["rows"]}
+        fill = 0 if r["metric"] in ("count", "sum") else None
+        what = r["type"] if r["metric"] == "count" else r["property"]
+        series = [{"name": n or f"{r['metric']} of {what}", "values": [cell.get((g, n), fill) for g in labels]}
+                  for n in names]
+        if kind in ("pie", "donut"):
+            if len(series) > 1:
+                raise ToolError("a pie shows one series: aggregate without split_by, or use stacked_bar")
+            if any((v or 0) < 0 for v in series[0]["values"]):
+                raise ToolError("a pie can't show negative values: use bar")
+        if kind == "stacked_bar" and len(series) == 1:
+            kind = "bar"
+        return {"kind": kind, "title": str(i.get("title") or "").strip()[:120], "labels": labels, "series": series,
+                "metric": r["metric"], "property": r["property"], "unit": r["unit"], "type": r["type"],
+                "group_by": r["group_by"], "split_by": r["split_by"],
+                "more": max(0, r["groups_total"] - len(labels))}
+
     def propose_action(i: dict) -> dict:
         t = typ(i["type"])
         given = {v["property"]: v["value"] for v in i.get("values", [])}
@@ -1181,7 +1239,7 @@ def object_tools(request: Request, engine: _Engine) -> tuple[dict[str, ObjectTyp
 
     tools = {"list_object_types": list_object_types, "search_objects": search_objects, "get_object": get_object,
              "list_links": list_links, "run_object_set": run_object_set, "call_function": call_function,
-             "propose_action": propose_action}
+             "aggregate_objects": aggregate_objects, "show_chart": show_chart, "propose_action": propose_action}
     return types, tools
 
 

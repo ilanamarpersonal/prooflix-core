@@ -149,3 +149,66 @@ def link_tables(s: ObjectSet, visible: dict[str, ObjectType]) -> list[str]:
             out.append(k["via"]["table"])
         t = visible.get(k["target"])
     return out
+
+
+# ------------------------------------------------------------ aggregates (AI Assist's charts)
+METRICS = ("count", "sum", "avg", "min", "max")
+BUCKETS = ("none", "day", "week", "month", "quarter", "year")
+MAX_GROUPS = 50
+MAX_SPLITS = 8
+EMPTY = "(empty)"
+
+
+def _label(alias: str, prop: str, bucket: str) -> str:
+    col = f"{alias}.{q(prop)}"
+    if bucket == "none":
+        return f"coalesce(CAST({col} AS VARCHAR), {lit(EMPTY)})"
+    at = f"date_trunc({lit(bucket)}, TRY_CAST({col} AS TIMESTAMP))"
+    fmt = {"day": "%Y-%m-%d", "week": "%Y-%m-%d", "month": "%Y-%m", "year": "%Y"}.get(bucket)
+    text = (f"strftime({at}, '%Y') || ' Q' || CAST(quarter({at}) AS VARCHAR)" if bucket == "quarter"
+            else f"strftime({at}, {lit(fmt)})")
+    return f"coalesce({text}, {lit(EMPTY)})"
+
+
+def aggregate_sql(stage: dict, t: ObjectType, *, group_by: str, bucket: str, split_by: str, metric: str,
+                  prop: str, order: str, limit: int, sensitive_ok: bool = False) -> str:
+    """One row per group (and split): ``g``, ``s``, ``v`` and ``groups_total`` (the groups before the limit).
+    The top ``limit`` groups by value (time buckets: in time order), the top MAX_SPLITS splits. SetError when
+    a property doesn't exist or is sensitive."""
+    names = {p.api_name: p for p in t.properties}
+    for role, name in (("group_by", group_by), ("split_by", split_by), ("property", prop)):
+        if not name:
+            continue
+        p = names.get(name)
+        if p is None:
+            raise SetError(f"{t.api_name} has no property {name} ({role})")
+        if p.sensitive and not sensitive_ok:
+            raise SetError(f"{t.api_name}.{name} is sensitive: it can't be grouped or summed")
+    if metric not in METRICS:
+        raise SetError(f"metric must be one of {', '.join(METRICS)}")
+    if bucket not in BUCKETS:
+        raise SetError(f"bucket must be one of {', '.join(BUCKETS)}")
+    if metric != "count" and not prop:
+        raise SetError(f"{metric} needs a property to {metric}")
+    if bucket != "none" and not group_by:
+        raise SetError("a bucket needs group_by (a date or timestamp property)")
+    g = _label("r", group_by, bucket) if group_by else lit("All")
+    s = _label("r", split_by, "none") if split_by else "NULL"
+    v = "count(*)" if metric == "count" else f"{metric}(TRY_CAST(r.{q(prop)} AS DOUBLE))"
+    limit = max(1, min(int(limit or 20), MAX_GROUPS))
+    if bucket != "none" or order == "label":
+        by = "g"
+    elif order == "value_asc":
+        by = "v ASC NULLS LAST, g"
+    else:
+        by = "v DESC NULLS LAST, g"
+    head = (f"WITH r AS ({stage['sql']}), a AS (SELECT {g} AS g, {s} AS s, {v} AS v FROM r GROUP BY 1, 2) ")
+    total = "(SELECT count(DISTINCT g) FROM a) AS groups_total"
+    if not split_by:
+        return f"{head}SELECT g, s, v, {total} FROM a ORDER BY {by} LIMIT {limit}"
+    rank = "g" if by == "g" else ("sv ASC NULLS LAST, g" if order == "value_asc" else "sv DESC NULLS LAST, g")
+    return (f"{head}, tg AS (SELECT g, row_number() OVER (ORDER BY {rank}) AS n "
+            f"FROM (SELECT g, sum(v) AS sv FROM a GROUP BY g) ORDER BY n LIMIT {limit}), "
+            f"ts AS (SELECT s FROM a GROUP BY s ORDER BY sum(v) DESC NULLS LAST, s LIMIT {MAX_SPLITS}) "
+            f"SELECT a.g, a.s, a.v, {total} FROM a JOIN tg ON a.g = tg.g WHERE a.s IN (SELECT s FROM ts) "
+            f"ORDER BY tg.n, a.s")

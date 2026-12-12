@@ -18,7 +18,7 @@ prooflix-core/
 │           ├── components/      icon-tile, theme-toggle, product-icon, resize-divider, error-message
 │           ├── layout/          product-shell (the frame of every product), product-switcher
 │           ├── app/             product-app (root route), screens (SCREENS, GROUPS), sections, command-palette,
-│           │                    error-alert, page-header, request (the API helper)
+│           │                    error-alert, page-header, data-chart, request (the API helper)
 │           ├── ai-assist/       the AI Assist panel on every screen, its icon and API
 │           ├── auth/            sign-in page, user menu, password rules, auth API
 │           ├── lib/             products (PRODUCTS, productHref), utils (cn), format, api-error, dom-guard
