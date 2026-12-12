@@ -310,29 +310,35 @@ export function AiAssistToggle() {
 }
 
 /**
- * The side menu's AI Assist link: opens AI Assist in the page's place, filling the screen right of the menu;
- * clicked again (or Esc) it goes back to the page.
+ * The side menu's AI Smart Search link: a plain link that opens AI Assist in the page's place, filling the screen
+ * right of the menu, and is highlighted while it is open (like the tab you are on). Esc, the panel's shrink
+ * button or another menu item goes back to a page.
  */
 export function AiAssistMenuLink({ compact, nav = false }: { compact: boolean; nav?: boolean }) {
   const { available, open, setOpen, expanded, setExpanded, error } = useAiAssistDock()
   if (!available) return null
   const full = open && expanded
-  const label = full ? "Exit AI Smart Search" : "AI Smart Search"
-  const toggle = () => {
-    if (full) return setExpanded(false)
+  const label = "AI Smart Search"
+  const go = () => {
     setExpanded(true)
     setOpen(true)
   }
-  const hint = full ? "Exit AI Smart Search and go back to the page (Esc)" : "Open AI Smart Search: ask about your data"
+  const hint = "AI Smart Search: ask about your data"
+  const dot = error && !open && (
+    <span
+      aria-label="this screen shows an error"
+      className={cn("bg-destructive ring-sidebar absolute top-1 size-2 rounded-full ring-2", nav ? "left-7" : "left-5")}
+    />
+  )
   if (nav)
     // among the menu's tabs: drawn like one (the same tile, row and type), the tile in AI Assist's colors
     return (
       <button
         type="button"
-        onClick={toggle}
-        aria-pressed={full}
+        onClick={go}
+        aria-current={full ? "page" : undefined}
         aria-label={compact ? hint : undefined}
-        title={hint}
+        title={compact ? hint : undefined}
         className={cn(
           "hover:bg-sidebar-accent relative flex items-center gap-2.5 rounded-md py-1.5 text-left text-sm",
           compact ? "justify-center px-0" : "px-3",
@@ -349,38 +355,22 @@ export function AiAssistMenuLink({ compact, nav = false }: { compact: boolean; n
           <Sparkles className="size-3.5" />
         </span>
         {!compact && label}
-        {error && !open && (
-          <span
-            aria-label="this screen shows an error"
-            className="bg-destructive ring-sidebar absolute top-1 left-7 size-2 rounded-full ring-2"
-          />
-        )}
+        {dot}
       </button>
     )
   return (
     <Button
       variant={full ? "secondary" : "ghost"}
       size={compact ? "icon" : "sm"}
-      onClick={() => {
-        if (full) return setExpanded(false)
-        setExpanded(true)
-        setOpen(true)
-      }}
-      aria-pressed={full}
-      aria-label={
-        full ? "Exit AI Smart Search and go back to the page (Esc)" : "Open AI Smart Search: ask about your data"
-      }
-      title={full ? "Exit AI Smart Search and go back to the page (Esc)" : "Open AI Smart Search: ask about your data"}
+      onClick={go}
+      aria-current={full ? "page" : undefined}
+      aria-label={compact ? hint : undefined}
+      title={compact ? hint : undefined}
       className={cn("relative", !compact && "w-full justify-start")}
     >
       <AiAssistIcon className="size-4" />
       {!compact && label}
-      {error && !open && (
-        <span
-          aria-label="this screen shows an error"
-          className="bg-destructive ring-sidebar absolute top-1 left-5 size-2 rounded-full ring-2"
-        />
-      )}
+      {dot}
     </Button>
   )
 }
