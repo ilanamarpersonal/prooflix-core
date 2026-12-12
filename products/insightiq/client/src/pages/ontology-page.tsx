@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react"
 import { Link, useNavigate } from "react-router"
 import {
   Boxes,
+  ChevronDown,
   Database,
   LayoutGrid,
   Network,
@@ -65,15 +66,18 @@ export function OntologyPage() {
   const [rebuilt, setRebuilt] = useState<string | null>(null)
   const [rebuildError, setRebuildError] = useState<unknown>(null)
   const qc = useQueryClient()
-  const rebuildAll = async () => {
+  const rebuildAll = async (full = false) => {
     setRebuilding(true)
     setRebuildError(null)
     try {
-      const r = await api.rebuildAllIndexes()
+      const r = await api.rebuildAllIndexes(full)
       setRebuilt(
-        r.queued.length
-          ? `Rebuilding ${r.queued.join(", ")}: one after another, progress in each type's details.`
-          : "No type has Fast search on.",
+        !r.queued.length
+          ? "No type has Fast search on."
+          : r.full
+            ? `Rebuilding ${r.queued.join(", ")} from scratch: one after another, progress in each type's details.`
+            : `Updating ${r.queued.join(", ")} with their tables' new changes: one after another. A type is built ` +
+              "from scratch only where it must be (no index yet, a new definition, or changes that can't be followed).",
       )
       await qc.invalidateQueries({ queryKey: ["ontology", "index"] })
     } catch (e) {
@@ -125,14 +129,11 @@ export function OntologyPage() {
               ))}
             </div>
             {status.data?.search.ok && nodes.some((n) => !n.draft && n.type.index) && (
-              <Button
-                variant="outline"
-                loading={rebuilding}
-                onClick={rebuildAll}
-                title="Rebuild the fast-search index of every type with Fast search on (one after another)"
-              >
-                <RefreshCw /> Rebuild all fast search
-              </Button>
+              <RebuildAllButton
+                busy={rebuilding}
+                types={nodes.filter((n) => !n.draft && n.type.index).map((n) => n.type.api_name)}
+                onRebuild={rebuildAll}
+              />
             )}
             <Button variant="outline" onClick={() => navigate("/ontology/functions")}>
               <Sigma /> Functions
@@ -804,6 +805,98 @@ function IndexActivity({ types }: { types: ObjectType[] }) {
           )
         })}
       </div>
+    </div>
+  )
+}
+
+/**
+ * Rebuild all fast search: by default it applies the tables' new Delta versions; the menu beside it rebuilds every
+ * index from scratch, after saying what that means.
+ */
+function RebuildAllButton({
+  busy,
+  types,
+  onRebuild,
+}: {
+  busy: boolean
+  types: string[]
+  onRebuild: (full: boolean) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [confirming, setConfirming] = useState(false)
+  const close = () => {
+    setOpen(false)
+    setConfirming(false)
+  }
+  return (
+    <div className="relative flex">
+      <Button
+        variant="outline"
+        className="rounded-r-none"
+        loading={busy}
+        onClick={() => onRebuild(false)}
+        title="Apply each table's new changes to its fast-search index (one type after another)"
+      >
+        <RefreshCw /> Update all fast search
+      </Button>
+      <Button
+        variant="outline"
+        size="icon"
+        className="-ml-px rounded-l-none"
+        disabled={busy}
+        onClick={() => (open ? close() : setOpen(true))}
+        aria-expanded={open}
+        aria-label="More ways to rebuild fast search"
+      >
+        <ChevronDown />
+      </Button>
+      {open && (
+        <>
+          <div className="fixed inset-0 z-20" onClick={close} aria-hidden />
+          <div
+            role="menu"
+            className="bg-popover absolute top-full right-0 z-30 mt-1 w-80 rounded-lg border p-1 shadow-lg"
+          >
+            {!confirming ? (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => setConfirming(true)}
+                className="hover:bg-accent grid w-full gap-0.5 rounded-md px-2.5 py-2 text-left"
+              >
+                <span className="text-sm font-medium">Rebuild all from scratch…</span>
+                <span className="text-muted-foreground text-xs">
+                  Reads every table in full into new indexes. Use it when an index looks wrong.
+                </span>
+              </button>
+            ) : (
+              <div className="grid gap-3 p-2">
+                <div className="grid gap-1">
+                  <span className="text-sm font-semibold">Rebuild {types.length} indexes from scratch?</span>
+                  <span className="text-muted-foreground text-xs">
+                    {types.join(", ")}: each table is read in full, one type after another, which can take long on large
+                    tables. Search keeps using the current indexes until each new one is complete.
+                  </span>
+                </div>
+                <div className="flex justify-end gap-2">
+                  <Button size="sm" variant="ghost" onClick={close}>
+                    Cancel
+                  </Button>
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      close()
+                      onRebuild(true)
+                    }}
+                  >
+                    <RefreshCw /> Rebuild from scratch
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+        </>
+      )}
     </div>
   )
 }

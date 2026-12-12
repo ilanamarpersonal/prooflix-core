@@ -68,7 +68,11 @@ export const api = {
     request<{ database: DatabaseStatus; search: SearchStatus; admin: boolean }>("/ontology/objects/status"),
   indexStatus: () => request<IndexStatus>("/ontology/index"),
   rebuildIndex: (name: string) => request<IndexJob>(`/ontology/index/${enc(name)}/rebuild`, { method: "POST" }),
-  rebuildAllIndexes: () => request<{ queued: string[] }>("/ontology/index/rebuild", { method: "POST" }),
+  /** full: every index from scratch; else only the tables' new Delta versions */
+  rebuildAllIndexes: (full = false) =>
+    request<{ queued: string[]; full: boolean }>(`/ontology/index/rebuild${full ? "?full=true" : ""}`, {
+      method: "POST",
+    }),
   runSet: (set: ObjectSetDef, offset = 0) =>
     request<SetResult>("/ontology/sets/run", { method: "POST", ...json({ set, limit: 50, offset }) }),
   sets: () => request<{ available: boolean; sets: SavedSet[] }>("/ontology/sets"),

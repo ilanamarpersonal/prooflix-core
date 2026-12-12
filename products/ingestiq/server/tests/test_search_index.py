@@ -265,9 +265,16 @@ def test_rebuild_every_indexed_type(setup):
     _wait(app)
     off = copy.deepcopy(CUSTOMER) | {"api_name": "Other", "index": False}
     c.post("/api/ontology/publish", json={"type": off})
-    assert c.post("/api/ontology/index/rebuild").json() == {"queued": ["Customer"]}  # only types with Fast search
+    # by default only the tables' new Delta versions: nothing changed, so the index is kept as it is
+    assert c.post("/api/ontology/index/rebuild").json() == {"queued": ["Customer"], "full": False}  # only Fast search
     job = _wait(app)
-    assert job.kind == "full" and job.state == "done"
+    assert job.kind == "update" and job.state == "done" and job.total is None
+    built = fake.alias_targets(search_index.alias_name(Path(app.state.workspace.root), "Customer"))
+    # from scratch: a new index, swapped in
+    assert c.post("/api/ontology/index/rebuild", params={"full": True}).json() == {"queued": ["Customer"], "full": True}
+    job = _wait(app)
+    assert job.kind == "full" and job.state == "done" and job.done == 2
+    assert fake.alias_targets(search_index.alias_name(Path(app.state.workspace.root), "Customer")) != built
 
 
 def test_a_build_that_loses_documents_fails(setup):
