@@ -317,7 +317,7 @@ export function AiAssistMenuLink({ compact }: { compact: boolean }) {
   const { available, open, setOpen, expanded, setExpanded, error } = useAiAssistDock()
   if (!available) return null
   const full = open && expanded
-  const label = full ? "Back to the page" : "AI Assist"
+  const label = full ? "Exit AI Smart Search" : "AI Smart Search"
   return (
     <Button
       variant={full ? "secondary" : "ghost"}
@@ -328,8 +328,10 @@ export function AiAssistMenuLink({ compact }: { compact: boolean }) {
         setOpen(true)
       }}
       aria-pressed={full}
-      aria-label={full ? "Back to the page (Esc)" : "Open AI Assist in the full right panel"}
-      title={full ? "Back to the page (Esc)" : "Open AI Assist in the full right panel"}
+      aria-label={
+        full ? "Exit AI Smart Search and go back to the page (Esc)" : "Open AI Smart Search: ask about your data"
+      }
+      title={full ? "Exit AI Smart Search and go back to the page (Esc)" : "Open AI Smart Search: ask about your data"}
       className={cn("relative", !compact && "w-full justify-start")}
     >
       <AiAssistIcon className="size-4" />

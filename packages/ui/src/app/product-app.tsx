@@ -185,6 +185,8 @@ function Shell({
           }
           aside={<AiAssistDockPanel />}
           menuLinks={(collapsed) => <AiAssistMenuLink compact={collapsed} />}
+          // InsightIQ: AI Smart Search sits under Objects, the data it searches; elsewhere at the menu's foot
+          menuLinksAfter={productId === "insightiq" ? "objects" : undefined}
           busy={busy}
         >
           {sections.length === 0 ? (

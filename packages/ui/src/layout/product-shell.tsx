@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { Fragment, useState } from "react"
 import { ChevronDown, Loader2, PanelLeftClose, PanelLeftOpen } from "lucide-react"
 
 import prooflixLogo from "../assets/prooflix-logo.svg"
@@ -103,6 +103,7 @@ export function ProductShell<Id extends string>({
   products,
   aside,
   menuLinks,
+  menuLinksAfter,
   busy,
   children,
 }: {
@@ -119,12 +120,15 @@ export function ProductShell<Id extends string>({
   aside?: React.ReactNode
   /** links at the foot of the side menu, above the theme toggle (AI Assist) */
   menuLinks?: (collapsed: boolean) => React.ReactNode
+  /** show menuLinks right after this tab instead of at the foot (when the user has the tab) */
+  menuLinksAfter?: Id
   /** tabs with work running now: a live dot on the icon and a spinner by the label */
   busy?: BusyTabs
   children: React.ReactNode
 }) {
   const [collapsed, setCollapsed] = useState(loadCollapsed)
   const current = product(productId)
+  const inNav = !!menuLinksAfter && items.some((s) => s.id === menuLinksAfter)
 
   const [width, setWidth] = useState(loadWidth)
 
@@ -207,9 +211,11 @@ export function ProductShell<Id extends string>({
               collapsed={collapsed}
               onSelect={onSelect}
               busy={busy}
+              after={inNav ? menuLinksAfter : undefined}
+              extra={inNav ? menuLinks?.(collapsed) : undefined}
             />
             <div className={cn("mt-auto grid gap-1 p-2", collapsed && "justify-items-center")}>
-              {menuLinks?.(collapsed)}
+              {!inNav && menuLinks?.(collapsed)}
               <ThemeToggle compact={collapsed} />
               <Button
                 variant="ghost"
@@ -252,6 +258,8 @@ function SideNav<Id extends string>({
   collapsed,
   onSelect,
   busy,
+  after,
+  extra,
 }: {
   groups: readonly NavGroup[]
   items: NavItem<Id>[]
@@ -259,6 +267,9 @@ function SideNav<Id extends string>({
   collapsed: boolean
   onSelect: (id: Id) => void
   busy?: BusyTabs
+  /** the tab ``extra`` comes right after (at its group's end while the group is closed) */
+  after?: Id
+  extra?: React.ReactNode
 }) {
   // groups the user closed (all open by default), remembered in the browser
   const [closed, setClosed] = useState<Set<string>>(loadClosedGroups)
@@ -300,32 +311,37 @@ function SideNav<Id extends string>({
             {inGroup
               .filter((s) => collapsed || !closed.has(g.id) || s.id === active)
               .map(({ id, label, icon, color }) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => onSelect(id)}
-                  title={collapsed ? (busy?.[id] ? `${label}: running` : label) : undefined}
-                  aria-label={collapsed ? (busy?.[id] ? `${label} (running)` : label) : undefined}
-                  aria-current={active === id ? "page" : undefined}
-                  className={cn(
-                    "hover:bg-sidebar-accent flex items-center gap-2.5 rounded-md py-1.5 text-left text-sm",
-                    collapsed ? "justify-center px-0" : "px-3",
-                    active === id && "bg-sidebar-accent font-medium",
-                  )}
-                >
-                  <TabIcon item={{ icon, color }} busy={busy?.[id]} />
-                  {!collapsed && label}
-                  {!collapsed && !!busy?.[id] && (
-                    <span
-                      className="text-status-running ml-auto flex items-center"
-                      title={`${busy[id]} running`}
-                      aria-label={`${busy[id]} running`}
-                    >
-                      <Loader2 className="size-3.5 animate-spin" />
-                    </span>
-                  )}
-                </button>
+                <Fragment key={id}>
+                  <button
+                    type="button"
+                    onClick={() => onSelect(id)}
+                    title={collapsed ? (busy?.[id] ? `${label}: running` : label) : undefined}
+                    aria-label={collapsed ? (busy?.[id] ? `${label} (running)` : label) : undefined}
+                    aria-current={active === id ? "page" : undefined}
+                    className={cn(
+                      "hover:bg-sidebar-accent flex items-center gap-2.5 rounded-md py-1.5 text-left text-sm",
+                      collapsed ? "justify-center px-0" : "px-3",
+                      active === id && "bg-sidebar-accent font-medium",
+                    )}
+                  >
+                    <TabIcon item={{ icon, color }} busy={busy?.[id]} />
+                    {!collapsed && label}
+                    {!collapsed && !!busy?.[id] && (
+                      <span
+                        className="text-status-running ml-auto flex items-center"
+                        title={`${busy[id]} running`}
+                        aria-label={`${busy[id]} running`}
+                      >
+                        <Loader2 className="size-3.5 animate-spin" />
+                      </span>
+                    )}
+                  </button>
+                  {id === after && <div className={cn("grid", collapsed && "justify-items-center")}>{extra}</div>}
+                </Fragment>
               ))}
+            {after && inGroup.some((s) => s.id === after) && !collapsed && closed.has(g.id) && active !== after && (
+              <div className="grid">{extra}</div>
+            )}
           </div>
         )
       })}
