@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react"
-import { Link, useNavigate, useParams, useSearchParams } from "react-router"
-import { ArrowRight, Boxes, ChevronRight, Loader2, Network, Search, Zap } from "lucide-react"
+import { useEffect, useMemo, useState } from "react"
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router"
+import { ArrowLeft, ArrowRight, Boxes, ChevronRight, Loader2, Network, Search, Zap } from "lucide-react"
 
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { PageHeader } from "@prooflix/ui/app/page-header"
@@ -32,6 +32,19 @@ export function ObjectsPage() {
   const types = useObjectTypes()
   const search = useSearch(q, type)
   const byName = useMemo(() => new Map((types.data ?? []).map((t) => [t.api_name, t])), [types.data])
+  // the search text goes in the address too, so Back from an object (or a shared link) returns to the same results
+  useEffect(() => {
+    setParams(
+      (prev) => {
+        if ((prev.get("q") ?? "") === q.trim()) return prev
+        const next = new URLSearchParams(prev)
+        if (q.trim()) next.set("q", q.trim())
+        else next.delete("q")
+        return next
+      },
+      { replace: true },
+    )
+  }, [q, setParams])
   const setType = (t?: string) => {
     const next = new URLSearchParams(params)
     if (t) next.set("type", t)
@@ -252,6 +265,9 @@ function ObjectPage() {
   const [link, setLink] = useState<string | null>(null)
   const links = obj.data?.links ?? []
   const current = link ?? links.find((l) => (l.count ?? 0) > 0)?.name ?? links[0]?.name ?? null
+  const location = useLocation()
+  // opened from the search (or another object): go back to it as it was; opened from a link: the Objects tab
+  const back = () => (location.key !== "default" ? navigate(-1) : navigate("/objects"))
 
   if (obj.error) return <ErrorAlert title="The object can't be opened" error={obj.error} />
   if (obj.isLoading || !obj.data) return <Skeleton className="h-96" />
@@ -260,14 +276,25 @@ function ObjectPage() {
 
   return (
     <div>
-      <div className="text-muted-foreground mb-4 flex items-center gap-1 text-sm">
-        <Link to="/objects" className="hover:underline">
-          Objects
-        </Link>
-        <ChevronRight className="size-3.5" />
-        <Link to={`/objects?type=${type}`} className="hover:underline">
-          {def?.plural || type}
-        </Link>
+      <div className="mb-4 flex flex-wrap items-center gap-3 text-sm">
+        <Button variant="outline" size="sm" onClick={back} title="Back to the search results">
+          <ArrowLeft />
+          Back to objects
+        </Button>
+        <nav aria-label="Breadcrumb" className="text-muted-foreground flex items-center gap-1">
+          <Link to="/objects" className="hover:text-foreground underline-offset-4 hover:underline">
+            Objects
+          </Link>
+          <ChevronRight className="size-3.5" />
+          <Link
+            to={`/objects?type=${encodeURIComponent(type)}`}
+            className="hover:text-foreground underline-offset-4 hover:underline"
+          >
+            {def?.plural || type}
+          </Link>
+          <ChevronRight className="size-3.5" />
+          <span className="text-foreground max-w-[16rem] truncate">{show(obj.data.object.title)}</span>
+        </nav>
       </div>
       <div className="mb-6 flex flex-wrap items-center gap-4">
         <TypeAvatar name={show(o.title)} size="lg" />
