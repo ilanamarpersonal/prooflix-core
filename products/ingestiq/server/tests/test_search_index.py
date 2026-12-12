@@ -230,8 +230,13 @@ def test_rebuild_and_routes_without_opensearch(setup, tmp_path: Path):
     c, app, fake, table = setup
     c.post("/api/ontology/publish", json={"type": CUSTOMER})
     _wait(app)
-    assert c.post("/api/ontology/index/Customer/rebuild").json()["kind"] == "full"
-    assert _wait(app).state == "done"
+    # by default only the table's new Delta versions; full=true: from scratch
+    assert c.post("/api/ontology/index/Customer/rebuild").json()["kind"] == "update"
+    job = _wait(app)
+    assert job.state == "done" and job.kind == "update"
+    assert c.post("/api/ontology/index/Customer/rebuild", params={"full": True}).json()["kind"] == "full"
+    job = _wait(app)
+    assert job.state == "done" and job.kind == "full" and job.done == 2
     off = copy.deepcopy(CUSTOMER) | {"api_name": "Other", "index": False}
     c.post("/api/ontology/publish", json={"type": off})
     assert c.post("/api/ontology/index/Other/rebuild").status_code == 409

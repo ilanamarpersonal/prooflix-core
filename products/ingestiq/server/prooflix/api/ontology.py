@@ -457,12 +457,14 @@ def rebuild_all_indexes(request: Request, full: bool = False) -> dict:
 
 
 @router.post("/index/{name}/rebuild")
-def rebuild_index(name: str, request: Request) -> dict:
-    """Rebuild a type's index from the whole table (a new index, swapped in when complete)."""
+def rebuild_index(name: str, request: Request, full: bool = False) -> dict:
+    """Bring a type's index up to date: by default only its table's new Delta versions (from scratch where there is
+    no index yet, its definition changed or the changes can't be followed); ``full``: from the whole table (a new
+    index, swapped in when complete)."""
     t = _published_type(_root(request), name)
     if not t.index:
         raise HTTPException(status.HTTP_409_CONFLICT, f"Fast search is off for {name}: turn it on in the wizard")
-    job = request.app.state.indexer.request(request.app, t, "full")
+    job = request.app.state.indexer.request(request.app, t, "full" if full else "update")
     if job is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "Fast search needs OpenSearch: set PROOFLIX_SEARCH_URL in "
                                                        "Settings & Management → System, then restart the server")

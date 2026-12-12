@@ -67,7 +67,9 @@ export const api = {
   objectsStatus: () =>
     request<{ database: DatabaseStatus; search: SearchStatus; admin: boolean }>("/ontology/objects/status"),
   indexStatus: () => request<IndexStatus>("/ontology/index"),
-  rebuildIndex: (name: string) => request<IndexJob>(`/ontology/index/${enc(name)}/rebuild`, { method: "POST" }),
+  /** full: from scratch; else only the table's new Delta versions */
+  rebuildIndex: (name: string, full = false) =>
+    request<IndexJob>(`/ontology/index/${enc(name)}/rebuild${full ? "?full=true" : ""}`, { method: "POST" }),
   /** full: every index from scratch; else only the tables' new Delta versions */
   rebuildAllIndexes: (full = false) =>
     request<{ queued: string[]; full: boolean }>(`/ontology/index/rebuild${full ? "?full=true" : ""}`, {

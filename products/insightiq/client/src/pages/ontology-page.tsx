@@ -62,6 +62,7 @@ export function OntologyPage() {
     [nodes],
   )
   const [adding, setAdding] = useState<string | null>(null)
+  const indexed = nodes.filter((n) => !n.draft && n.type.index).map((n) => n.type.api_name)
   const [rebuilding, setRebuilding] = useState(false)
   const [rebuilt, setRebuilt] = useState<string | null>(null)
   const [rebuildError, setRebuildError] = useState<unknown>(null)
@@ -128,10 +129,25 @@ export function OntologyPage() {
                 </button>
               ))}
             </div>
-            {status.data?.search.ok && nodes.some((n) => !n.draft && n.type.index) && (
-              <RebuildAllButton
+            {status.data?.search.ok && indexed.length > 0 && (
+              <RebuildButton
                 busy={rebuilding}
-                types={nodes.filter((n) => !n.draft && n.type.index).map((n) => n.type.api_name)}
+                label="Update all fast search"
+                title="Apply each table's new changes to its fast-search index (one type after another)"
+                update={{
+                  label: "Update all with new changes",
+                  note: "Applies each table's new Delta versions; builds from scratch only where it must.",
+                }}
+                scratch={{
+                  label: "Rebuild all from scratch…",
+                  note: "Reads every table in full into new indexes. Use it when an index looks wrong.",
+                }}
+                confirm={{
+                  title: `Rebuild ${indexed.length} indexes from scratch?`,
+                  text:
+                    `${indexed.join(", ")}: each table is read in full, one type after another, which can take long ` +
+                    "on large tables. Search keeps using the current indexes until each new one is complete.",
+                }}
                 onRebuild={rebuildAll}
               />
             )}
@@ -606,9 +622,25 @@ function IndexPanel({ name, source }: { name: string; source: string }) {
               <X /> Cancel
             </Button>
           ) : (
-            <Button size="sm" variant="outline" loading={busy} onClick={() => act(() => api.rebuildIndex(name))}>
-              <RefreshCw /> Rebuild
-            </Button>
+            <RebuildButton
+              size="sm"
+              align="left"
+              busy={busy}
+              label="Update"
+              title={`Apply ${source}'s new changes to the index (from scratch only where it must)`}
+              update={{
+                label: "Update with new changes",
+                note: `Applies ${source}'s new Delta versions; builds from scratch only where it must.`,
+              }}
+              scratch={{ label: "Rebuild from scratch…", note: `Reads ${source} in full into a new index.` }}
+              confirm={{
+                title: `Rebuild ${name}'s index from scratch?`,
+                text:
+                  `${source} is read in full${idx?.state ? ` (${idx.state.docs.toLocaleString()} objects now)` : ""}, ` +
+                  "which can take long on a large table. Search keeps using the current index until the new one is complete.",
+              }}
+              onRebuild={(full) => act(() => api.rebuildIndex(name, full))}
+            />
           )}
         </div>
       )}
@@ -810,17 +842,33 @@ function IndexActivity({ types }: { types: ObjectType[] }) {
 }
 
 /**
- * Rebuild all fast search: by default it applies the tables' new Delta versions; the menu beside it rebuilds every
- * index from scratch, after saying what that means.
+ * Fast search's split button: the button applies the tables' new Delta versions (the indexer builds from scratch
+ * only where it must); the menu beside it rebuilds from scratch, after saying what that means. Used in the header
+ * (every type) and in a type's panel.
  */
-function RebuildAllButton({
+function RebuildButton({
   busy,
-  types,
+  label,
+  title,
+  update,
+  scratch,
+  confirm,
   onRebuild,
+  size,
+  align = "right",
 }: {
   busy: boolean
-  types: string[]
+  label: string
+  title: string
+  /** the menu's two items: the delta (what the button does) and from scratch */
+  update: { label: string; note: string }
+  scratch: { label: string; note: string }
+  /** the question before rebuilding from scratch */
+  confirm: { title: string; text: string }
   onRebuild: (full: boolean) => void
+  size?: "sm"
+  /** the menu's side */
+  align?: "left" | "right"
 }) {
   const [open, setOpen] = useState(false)
   const [confirming, setConfirming] = useState(false)
@@ -832,17 +880,18 @@ function RebuildAllButton({
     <div className="relative flex">
       <Button
         variant="outline"
+        size={size}
         className="rounded-r-none"
         loading={busy}
         onClick={() => onRebuild(false)}
-        title="Apply each table's new changes to its fast-search index (one type after another)"
+        title={title}
       >
-        <RefreshCw /> Update all fast search
+        <RefreshCw /> {label}
       </Button>
       <Button
         variant="outline"
         size="icon"
-        className="-ml-px rounded-l-none"
+        className={cn("-ml-px rounded-l-none", size === "sm" && "size-8")}
         disabled={busy}
         onClick={() => (open ? close() : setOpen(true))}
         aria-expanded={open}
@@ -855,28 +904,48 @@ function RebuildAllButton({
           <div className="fixed inset-0 z-20" onClick={close} aria-hidden />
           <div
             role="menu"
-            className="bg-popover absolute top-full right-0 z-30 mt-1 w-80 rounded-lg border p-1 shadow-lg"
+            className={cn(
+              "bg-popover absolute top-full z-30 mt-1 w-80 max-w-[calc(100vw-2rem)] rounded-lg border p-1 shadow-lg",
+              align === "right" ? "right-0" : "left-0",
+            )}
           >
             {!confirming ? (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => setConfirming(true)}
-                className="hover:bg-accent grid w-full gap-0.5 rounded-md px-2.5 py-2 text-left"
-              >
-                <span className="text-sm font-medium">Rebuild all from scratch…</span>
-                <span className="text-muted-foreground text-xs">
-                  Reads every table in full into new indexes. Use it when an index looks wrong.
-                </span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    close()
+                    onRebuild(false)
+                  }}
+                  className="hover:bg-accent flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left"
+                >
+                  <Zap className="mt-0.5 size-4 shrink-0 text-violet-500" />
+                  <span className="grid gap-0.5">
+                    <span className="text-sm font-medium">
+                      {update.label} <span className="text-muted-foreground text-xs font-normal">· default</span>
+                    </span>
+                    <span className="text-muted-foreground text-xs">{update.note}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => setConfirming(true)}
+                  className="hover:bg-accent flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left"
+                >
+                  <RefreshCw className="text-muted-foreground mt-0.5 size-4 shrink-0" />
+                  <span className="grid gap-0.5">
+                    <span className="text-sm font-medium">{scratch.label}</span>
+                    <span className="text-muted-foreground text-xs">{scratch.note}</span>
+                  </span>
+                </button>
+              </>
             ) : (
               <div className="grid gap-3 p-2">
                 <div className="grid gap-1">
-                  <span className="text-sm font-semibold">Rebuild {types.length} indexes from scratch?</span>
-                  <span className="text-muted-foreground text-xs">
-                    {types.join(", ")}: each table is read in full, one type after another, which can take long on large
-                    tables. Search keeps using the current indexes until each new one is complete.
-                  </span>
+                  <span className="text-sm font-semibold">{confirm.title}</span>
+                  <span className="text-muted-foreground text-xs">{confirm.text}</span>
                 </div>
                 <div className="flex justify-end gap-2">
                   <Button size="sm" variant="ghost" onClick={close}>
