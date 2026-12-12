@@ -313,11 +313,50 @@ export function AiAssistToggle() {
  * The side menu's AI Assist link: opens AI Assist in the page's place, filling the screen right of the menu;
  * clicked again (or Esc) it goes back to the page.
  */
-export function AiAssistMenuLink({ compact }: { compact: boolean }) {
+export function AiAssistMenuLink({ compact, nav = false }: { compact: boolean; nav?: boolean }) {
   const { available, open, setOpen, expanded, setExpanded, error } = useAiAssistDock()
   if (!available) return null
   const full = open && expanded
   const label = full ? "Exit AI Smart Search" : "AI Smart Search"
+  const toggle = () => {
+    if (full) return setExpanded(false)
+    setExpanded(true)
+    setOpen(true)
+  }
+  const hint = full ? "Exit AI Smart Search and go back to the page (Esc)" : "Open AI Smart Search: ask about your data"
+  if (nav)
+    // among the menu's tabs: drawn like one (the same tile, row and type), the tile in AI Assist's colors
+    return (
+      <button
+        type="button"
+        onClick={toggle}
+        aria-pressed={full}
+        aria-label={compact ? hint : undefined}
+        title={hint}
+        className={cn(
+          "hover:bg-sidebar-accent relative flex items-center gap-2.5 rounded-md py-1.5 text-left text-sm",
+          compact ? "justify-center px-0" : "px-3",
+          full && "bg-sidebar-accent font-medium",
+        )}
+      >
+        <span
+          className={cn(
+            "inline-flex size-6 shrink-0 items-center justify-center rounded-md text-violet-600 dark:text-violet-300",
+            "bg-gradient-to-br from-violet-500/15 via-blue-500/15 to-cyan-500/15",
+            "dark:from-violet-500/30 dark:via-blue-500/25 dark:to-cyan-500/25",
+          )}
+        >
+          <Sparkles className="size-3.5" />
+        </span>
+        {!compact && label}
+        {error && !open && (
+          <span
+            aria-label="this screen shows an error"
+            className="bg-destructive ring-sidebar absolute top-1 left-7 size-2 rounded-full ring-2"
+          />
+        )}
+      </button>
+    )
   return (
     <Button
       variant={full ? "secondary" : "ghost"}
