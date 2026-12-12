@@ -21,10 +21,14 @@ import {
   Trash2,
   X,
   XCircle,
+  Download,
+  Workflow,
 } from "lucide-react"
 
 import { DbIcon } from "@/components/db-icon"
 import { FileUploadIngestion } from "@/components/file-upload"
+import { FlowIngestion } from "@/components/flow-ingestion"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@prooflix/ui/components/ui/tabs"
 import { FolderIngestion } from "@/components/folder-ingestion"
 import {
   INGESTION_METHODS,
@@ -35,7 +39,7 @@ import {
   methodDescription,
   type IngestionMethod,
 } from "@/components/ingestion-steps"
-import { METHOD_TITLE, useMethodActivity, type MethodActivity } from "@/components/ingestion-activity"
+import { METHOD_OF_JOB, METHOD_TITLE, useMethodActivity, type MethodActivity } from "@/components/ingestion-activity"
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { Pager } from "@prooflix/ui/components/pager"
 import { activeRunsByPipeline, useJustRan } from "@/components/running-badge"
@@ -56,6 +60,7 @@ import {
   useDbKinds,
   useDeleteDbConnection,
   useDeleteIngestionJob,
+  useFlows,
   useIngestionJobs,
   useIngestionMethods,
   usePipelines,
@@ -93,12 +98,27 @@ export function IngestionPage() {
   const fromUrl = params.get("method")
   const method: IngestionMethod | null = isMethod(fromUrl) ? fromUrl : null
   const choose = (m: IngestionMethod) => setParams({ method: m })
+  // the menu's two tabs: the sources (the method cards) and the flows (?view=flows)
+  const view = params.get("view") === "flows" ? "flows" : "sources"
+  const showView = (v: string) => setParams(v === "flows" ? { view: "flows" } : {})
+  // the old address of the flows, when they were a method card
+  useEffect(() => {
+    if (fromUrl === "flow")
+      setParams({ view: "flows", ...(params.get("flow") ? { flow: params.get("flow")! } : {}) }, { replace: true })
+  }, [fromUrl, params, setParams])
+  const flows = useFlows()
+  const usedBy: Partial<Record<IngestionMethod, number>> = {}
+  for (const f of flows.data ?? []) {
+    const cards = new Set(f.steps.flatMap((st) => (st.kind === "ingest" ? [METHOD_OF_JOB[st.method]] : [])))
+    for (const c of cards) usedBy[c] = (usedBy[c] ?? 0) + 1
+  }
   useEffect(() => {
     window.scrollTo({ top: 0 }) // (it returns a promise in some browsers: not a cleanup)
   }, [method])
   const activity = useMethodActivity()
   const methods = useIngestionMethods()
   const running = Object.fromEntries(INGESTION_METHODS.map((m) => [m, activity[m].active.length]))
+  const sourcesRunning = Object.values(running).reduce((a, b) => a + b, 0)
   const toggle = (m: IngestionMethod, labelled: boolean) => (
     <MethodToggle method={m} activity={activity[m]} labelled={labelled} />
   )
@@ -131,15 +151,107 @@ export function IngestionPage() {
     <div className="flex h-full flex-col">
       <PageHeader
         title="Ingestion"
-        description="Bring data into the bronze layer: copy tables directly from a database, read the files that arrive in a shared folder, capture a database's changes from its log, or read Kafka topics. Choose a method to open its settings."
+        description="Bring data into the bronze layer: copy tables directly from a database, read the files that arrive in a shared folder, capture a database's changes from its log, or read Kafka topics. Flows chain an ingestion with the steps that follow it."
       />
-      <div className="flex flex-1 flex-col gap-6">
-        <MethodPicker onChange={choose} running={running} stats={methods.data} action={toggle} />
-        <p className="text-muted-foreground text-center text-sm">
-          The methods can be used side by side; each one's settings open on their own screen.
-        </p>
-      </div>
+      <Tabs value={view} onValueChange={showView} className="flex flex-1 flex-col gap-4">
+        <TabsList className="grid h-auto w-full grid-cols-2 gap-2 bg-transparent p-0 sm:w-fit sm:grid-cols-[repeat(2,minmax(15rem,auto))]">
+          <ViewTab
+            value="sources"
+            icon={Download}
+            title="Sources"
+            count={INGESTION_METHODS.length}
+            note={sourcesRunning ? `${sourcesRunning} running now` : "Where the data comes from"}
+            live={sourcesRunning > 0}
+            tone="bg-sky-500/12 text-sky-700 dark:text-sky-300"
+            bar="bg-sky-500"
+          />
+          <ViewTab
+            value="flows"
+            icon={Workflow}
+            title="Flows"
+            count={flows.data?.length}
+            note="Ingest, then your code and pipelines"
+            tone="bg-indigo-500/12 text-indigo-700 dark:text-indigo-300"
+            bar="bg-indigo-500"
+          />
+        </TabsList>
+        <TabsContent value="sources" className="flex flex-1 flex-col gap-6">
+          <MethodPicker onChange={choose} running={running} stats={methods.data} action={toggle} usedBy={usedBy} />
+          <p className="text-muted-foreground text-center text-sm">
+            The methods can be used side by side; each one's settings open on their own screen.
+          </p>
+        </TabsContent>
+        <TabsContent value="flows">
+          <FlowIngestion />
+        </TabsContent>
+      </Tabs>
     </div>
+  )
+}
+
+/** One of the Ingestion menu's two tabs: its icon in its colour, name, count and a line about it. */
+function ViewTab({
+  value,
+  icon: Icon,
+  title,
+  count,
+  note,
+  live,
+  tone,
+  bar,
+}: {
+  value: string
+  icon: typeof Download
+  title: string
+  count?: number
+  note: string
+  live?: boolean
+  tone: string
+  bar: string
+}) {
+  return (
+    <TabsTrigger
+      value={value}
+      className={cn(
+        "group bg-card/40 text-muted-foreground relative h-auto justify-start gap-3 overflow-hidden rounded-xl border px-3.5 py-2.5 text-left font-normal shadow-none transition-all",
+        "hover:bg-accent/60 hover:text-foreground",
+        "data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:border-foreground/15 data-[state=active]:shadow-md",
+        "dark:data-[state=active]:bg-card",
+      )}
+    >
+      <span
+        className={cn(
+          "relative flex size-9 shrink-0 items-center justify-center rounded-lg opacity-70 transition-opacity group-data-[state=active]:opacity-100",
+          tone,
+        )}
+      >
+        <Icon className="size-4.5" />
+        {live && (
+          <span className="absolute -top-0.5 -right-0.5 flex size-2.5">
+            <span className="bg-status-running absolute inline-flex size-full animate-ping rounded-full opacity-60" />
+            <span className="bg-status-running relative inline-flex size-2.5 rounded-full" />
+          </span>
+        )}
+      </span>
+      <span className="grid min-w-0 gap-0.5">
+        <span className="flex items-center gap-2 text-sm font-semibold">
+          {title}
+          {count !== undefined && (
+            <span className="bg-muted text-muted-foreground group-data-[state=active]:bg-foreground group-data-[state=active]:text-background rounded-full px-1.5 py-px text-[11px] font-medium tabular-nums transition-colors">
+              {count}
+            </span>
+          )}
+        </span>
+        <span className="text-muted-foreground truncate text-xs">{note}</span>
+      </span>
+      <span
+        aria-hidden
+        className={cn(
+          "absolute inset-x-3 bottom-0 h-0.5 scale-x-0 rounded-full transition-transform group-data-[state=active]:scale-x-100",
+          bar,
+        )}
+      />
+    </TabsTrigger>
   )
 }
 

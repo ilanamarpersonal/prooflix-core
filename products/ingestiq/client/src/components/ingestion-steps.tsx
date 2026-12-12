@@ -272,11 +272,14 @@ export function MethodPicker({
   running,
   stats,
   action,
+  usedBy,
 }: {
   onChange: (method: IngestionMethod) => void
   running?: Partial<Record<IngestionMethod, number>>
   stats?: MethodStats[]
   action?: (method: IngestionMethod, labelled: boolean) => React.ReactNode
+  /** flows with an ingest step of the method */
+  usedBy?: Partial<Record<IngestionMethod, number>>
 }) {
   const byMethod = new Map(stats?.map((s) => [s.method, s]))
   return (
@@ -293,6 +296,7 @@ export function MethodPicker({
             going={going}
             onChange={onChange}
             action={action}
+            flows={usedBy?.[m.id] ?? 0}
           />
         )
       })}
@@ -326,6 +330,8 @@ type CardProps = {
   going: number
   onChange: (method: IngestionMethod) => void
   action?: (method: IngestionMethod, labelled: boolean) => React.ReactNode
+  /** flows that ingest with it (the Flows tab) */
+  flows: number
 }
 
 /** The method's icon in its colour; a turning ring while its ingestions run. */
@@ -353,7 +359,7 @@ function MethodIcon({ m, going, size }: { m: CardProps["m"]; going: number; size
 }
 
 /** A large card (nothing chosen yet): state, figures, the last 24 hours and the next step. */
-function MethodCard({ m, s, state, going, onChange, action }: CardProps) {
+function MethodCard({ m, s, state, going, onChange, action, flows }: CardProps) {
   const tone = TONES[m.id]
   const unused = state.tone === "none"
   const schedule = s && !unused ? scheduleOf(s, m.noun) : null
@@ -439,6 +445,7 @@ function MethodCard({ m, s, state, going, onChange, action }: CardProps) {
           <>
             <span className="flex-1">
               {s?.connections ? plural(s.connections, ["connection", "connections"]) + " ready" : state.detail}
+              {flows > 0 && <> · used by {plural(flows, ["flow", "flows"])}</>}
             </span>
             <button
               type="button"
@@ -454,6 +461,7 @@ function MethodCard({ m, s, state, going, onChange, action }: CardProps) {
             <span className="flex-1 truncate">
               {schedule?.text}
               {s?.failed_24h ? <span className="text-status-failed"> · {s.failed_24h} failed in 24 h</span> : null}
+              {flows > 0 && <> · used by {plural(flows, ["flow", "flows"])}</>}
             </span>
             {action?.(m.id, true)}
             <button

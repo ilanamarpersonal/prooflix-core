@@ -31,6 +31,7 @@ Current capabilities:
 | [server.md](server.md) | Python server structure, execution engine, scheduler, run model, workspaces, REST API, system parameters |
 | [client.md](client.md) | React + shadcn/ui client structure, sections and screens, data flow, components |
 | [deployment.md](deployment.md) | Docker image, Helm chart, Terraform and the local kind workflow |
+| [ingestion-flows-design.md](ingestion-flows-design.md) | Design of ingestion flows (phase 1, the server, built): an Ingestion job of ordered steps that ingest tables, run workspace code or run a pipeline with parameters, and its GUI |
 | [insightiq-ontology-design.md](insightiq-ontology-design.md) | Product design of InsightIQ's Object Model, an ontology (phase A built): objects from bronze, silver or gold tables, the guided wizard, Explore and AI Assist, with mockups |
 
 Diagrams are written in [Mermaid](https://mermaid.js.org/), which GitHub and

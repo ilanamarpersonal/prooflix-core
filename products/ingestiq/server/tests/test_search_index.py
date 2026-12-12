@@ -294,3 +294,45 @@ def test_leftover_indexes_are_removed_once(setup):
     app.state.indexer.tick(app)
     assert alias + "-1" not in fake.indexes and fake.aliases[alias] in fake.indexes  # the live one stays
 
+
+
+def test_a_flow_step_rebuilds_fast_search(setup):
+    c, app, fake, _ = setup
+    assert c.post("/api/ontology/publish", json={"type": CUSTOMER}).status_code == 200
+    _wait(app)
+    catalog = c.get("/api/ingestion/step-catalog").json()
+    assert catalog["can_search"] is True
+    assert catalog["search_types"] == [{"api_name": "Customer", "table": "tenant1.silver.customers"}]
+
+    step = {"kind": "search", "key": "rebuild_search", "types": ["Customer"], "full": True}
+    bad = c.put("/api/ingestion/flows/nightly", json={"steps": [{**step, "types": ["Nope"]}]})
+    assert bad.status_code == 422 and "no published type with Fast search on: Nope" in bad.text
+    r = c.put("/api/ingestion/flows/nightly", json={"steps": [step]})
+    assert r.status_code == 201, r.text
+    assert r.json()["steps"][0]["kind"] == "search" and r.json()["steps"][0]["types"] == ["Customer"]
+    assert "prooflix.tasks.fast_search:rebuild" in c.get("/api/pipelines/nightly").json()["source"]
+
+    run = c.post("/api/ingestion/flows/nightly/runs", json={}).json()
+    for _ in range(300):
+        got = c.get(f"/api/runs/{run['id']}").json()
+        if got["status"] not in ("QUEUED", "RUNNING", "PENDING"):
+            break
+        time.sleep(0.02)
+    assert got["status"] == "SUCCEEDED", got
+    task = got["tasks"]["rebuild_search"]
+    assert task["output"] == {"objects": 2, "types": {"Customer": 2}}
+    assert c.get("/api/ontology/index").json()["types"]["Customer"]["job"]["kind"] == "full"
+
+    # all the types with Fast search on when the step names none
+    r = c.put("/api/ingestion/flows/nightly", json={"steps": [{"kind": "search", "key": "all_search"}]})
+    assert r.status_code == 200, r.text
+    # by default the step only applies new table changes: nothing changed, so nothing is rebuilt
+    run = c.post("/api/ingestion/flows/nightly/runs", json={}).json()
+    for _ in range(300):
+        got = c.get(f"/api/runs/{run['id']}").json()
+        if got["status"] not in ("QUEUED", "RUNNING", "PENDING"):
+            break
+        time.sleep(0.02)
+    assert got["status"] == "SUCCEEDED", got
+    assert got["tasks"]["all_search"]["output"] == {"objects": 0, "types": {"Customer": 0}}
+    assert c.get("/api/ontology/index").json()["types"]["Customer"]["job"]["kind"] == "update"

@@ -19,7 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 
 from . import __version__
-from .api import clickhouse as clickhouse_api, ingestion as ingestion_api, pipelines, runs, schedules, sql, system, workspace as workspace_api
+from .api import clickhouse as clickhouse_api, flows as flows_api, ingestion as ingestion_api, pipelines, runs, schedules, sql, system, workspace as workspace_api
 from .alerts import AlertsFileError
 from .api import alerts as alerts_api
 from .api import home as home_api
@@ -141,6 +141,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(system.router)
     app.include_router(clickhouse_api.router)
     app.include_router(ingestion_api.router)
+    app.include_router(flows_api.router)
     app.include_router(alerts_api.router)
     app.include_router(notifications_api.router)
     app.include_router(home_api.router)

@@ -44,6 +44,7 @@ class TaskContext:
     _log: Callable[[str], None] = field(default=print, repr=False)
     _connections: Callable[[str], dict | None] | None = field(default=None, repr=False)
     _stop: threading.Event = field(default_factory=threading.Event, repr=False)
+    _services: dict[str, Any] = field(default_factory=dict, repr=False)
 
     def stopping(self) -> bool:
         """True once the run is stopped (Stop, or the server shutting down)."""
@@ -56,6 +57,13 @@ class TaskContext:
     def log(self, message: object) -> None:
         """Append a line to the task log shown in the UI."""
         self._log(str(message))
+
+    def service(self, name: str) -> Any:
+        """A service of the server a platform task uses (``fast_search``: the Object Model's indexes)."""
+        found = self._services.get(name)
+        if found is None:
+            raise RuntimeError(f"this task needs the Prooflix server's {name} service (run it from the server)")
+        return found
 
     def connection(self, name: str) -> dict:
         """A database connection defined in the Ingestion tab, by name."""

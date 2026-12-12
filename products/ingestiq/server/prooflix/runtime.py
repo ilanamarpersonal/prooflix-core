@@ -71,6 +71,10 @@ def build_services(settings: Settings) -> Services:
 
 
 def install(app: FastAPI, services: Services) -> None:
+    from .search_index import FastSearchService
+
+    # what platform tasks reach through ctx.service(): the Object Model's indexes (a flow's fast-search step)
+    services.executor.services["fast_search"] = FastSearchService(app)
     app.state.settings = services.settings
     app.state.workspace = services.workspace
     app.state.store = services.store

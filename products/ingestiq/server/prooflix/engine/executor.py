@@ -76,6 +76,7 @@ class PipelineExecutor:
         self.start_date = start_date  # PROOFLIX_START_DATE, ISO 8601 (UTC); None: all data
         self.connections = connections  # name -> connection details, for ctx.connection()
         self.on_log = on_log  # (run, task key, line) for each task log line: alerts
+        self.services: dict[str, Any] = {}  # name -> server service, for ctx.service() (platform tasks)
         self._active: dict[str, asyncio.Task[Run]] = {}
         install_print_capture()  # print() inside python tasks goes to the task log
 
@@ -343,6 +344,7 @@ class PipelineExecutor:
                 start_date=datetime.fromisoformat(self.start_date) if self.start_date else None,
                 _log=logger,
                 _connections=self.connections,
+                _services=self.services,
             )
             tr.log(f"Calling {entrypoint}" + (" (a Prooflix platform task)" if is_platform(entrypoint) else ""))
             try:

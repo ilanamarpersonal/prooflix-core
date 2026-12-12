@@ -74,6 +74,14 @@ HEADER = (
     "# Managed by the Ingestion tab: copies tables of a relational database into bronze.\n"
     "# Configure it there: saving the job rewrites this file.\n"
 )
+# the first line of a flow's file (flows.py): a flow is never read as a one-table job, even with one step
+FLOW_MARK = "# Managed by the Ingestion tab: a flow of steps"
+
+
+def is_flow(definition: PipelineDefinition) -> bool:
+    return definition.source.startswith(FLOW_MARK)
+
+
 HEADERS = {
     "query": HEADER,
     "cdc": "# Managed by the Ingestion tab: applies a database's changes (inserts, updates, deletes) to bronze.\n"
@@ -124,11 +132,14 @@ class JobSpec(BaseModel):
     @field_validator("tables")
     @classmethod
     def _unique_targets(cls, tables: list[JobTable]) -> list[JobTable]:
-        seen = set()
+        seen, sources = set(), set()
         for t in tables:
             if t.target in seen:
                 raise ValueError(f"two tables are copied to bronze.{t.target}")
             seen.add(t.target)
+            if t.source.lower() in sources:
+                raise ValueError(f"{t.source} is ingested twice")
+            sources.add(t.source.lower())
             if t.watermark and t.columns and t.watermark not in t.columns:
                 raise ValueError(f"{t.source}: the watermark column {t.watermark} must be one of the copied columns")
             missing = [k for k in t.keys if t.columns and k not in t.columns]
@@ -169,7 +180,7 @@ class JobSpec(BaseModel):
 def job_of(definition: PipelineDefinition) -> dict | None:
     """The job a pipeline holds, or None when it isn't an ingestion job."""
     spec = definition.spec
-    if spec is None or len(spec.tasks) != 1:
+    if spec is None or len(spec.tasks) != 1 or is_flow(definition):
         return None
     task = spec.tasks[0]
     if not isinstance(task, PythonTask) or task.entrypoint not in METHOD_OF:

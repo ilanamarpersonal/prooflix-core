@@ -590,3 +590,26 @@ class Indexer:
         for job in self.jobs.values():
             job.cancel = True
         self.pool.shutdown(wait=False, cancel_futures=True)
+
+
+class FastSearchService:
+    """The Object Model's fast search as a flow's Rebuild fast search step uses it (``ctx.service("fast_search")``):
+    the published types with Fast search on, and a full build of one through the server's Indexer, so the build
+    shows in the Object Model like one started there."""
+
+    def __init__(self, app):
+        self.app = app
+
+    def types(self) -> dict[str, ObjectType]:
+        from . import ontology
+
+        root = Path(self.app.state.workspace.root)
+        return {t.api_name: t for t in ontology.load_all(root)[0] if t.index}
+
+    def rebuild(self, name: str, full: bool = False) -> Job | None:
+        """Queue a job for a type's index: an update from the table's new Delta versions (a full build when there
+        is no index yet or the changes can't be followed), or a full build. None: OpenSearch isn't set."""
+        return self.app.state.indexer.request(self.app, self.types()[name], "full" if full else "update")
+
+    def cancel(self, name: str) -> bool:
+        return self.app.state.indexer.cancel(self.app, name)

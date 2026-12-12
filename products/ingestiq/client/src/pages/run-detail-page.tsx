@@ -1,15 +1,6 @@
 import { useEffect, useMemo, useState } from "react"
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router"
-import {
-  ArrowUpRight,
-  FileCode2,
-  List,
-  PanelRightOpen,
-  RotateCw,
-  ScrollText,
-  Square,
-  Workflow,
-} from "lucide-react"
+import { ArrowUpRight, FileCode2, List, PanelRightOpen, RotateCw, ScrollText, Square, Workflow } from "lucide-react"
 
 import { AiAssistSlot, useAiAssistDock } from "@prooflix/ui/ai-assist/dock"
 import { AiAssistRunPanel } from "@/components/ai-assist-run-panel"
@@ -229,84 +220,88 @@ export function RunDetailPage() {
         {run.error && run.status !== "SUCCEEDED" && <ErrorAlert title="Run error" error={new Error(run.error)} />}
       </div>
 
-      <div
-        style={{ ["--side-w" as string]: `${sideWidth}px` }}
-        className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[minmax(0,1fr)_1.25rem_var(--side-w)] lg:gap-1"
-      >
-        <div className="grid min-w-0 content-start gap-4">
-          <p className="text-muted-foreground -mb-2 text-xs">
-            {selected ? "Showing one task's printout." : "Every task's output is shown below as it runs."} Click a task
-            to see only its printout.
-          </p>
-          <PipelineGraph
-            nodes={graph.nodes}
-            edges={graph.edges}
-            statuses={graph.statuses}
-            selected={selectedKey}
-            onSelect={setPicked}
-            actions={(n) => [
-              { label: "Show printout", icon: PanelRightOpen, onSelect: () => setPicked(n.key) },
-              ...taskLinks(n.key),
-            ]}
-          />
-          {selected ? (
-            <>
-              <div>
-                <Button variant="outline" size="sm" onClick={() => setPicked(null)}>
-                  <ScrollText /> Show all output
-                </Button>
-              </div>
-              <TaskRunPanel
-                task={selected}
-                childRun={run.children.find((c) => c.id === selected.child_run_id)}
-                actions={[
-                  ...taskLinks(selected.key),
-                  { label: "Show all output", icon: ScrollText, onSelect: () => setPicked(null) },
-                ]}
-              />
-            </>
-          ) : (
-            <RunOutput run={run} />
-          )}
-        </div>
+      {/* two columns when the page itself is wide enough (not the window: AI Assist may take half of it); the side
+          column never takes more than 45% of it */}
+      <div className="@container">
+        <div
+          style={{ ["--side-w" as string]: `${sideWidth}px` }}
+          className="grid grid-cols-[minmax(0,1fr)] gap-4 @4xl:grid-cols-[minmax(0,1fr)_1.25rem_min(var(--side-w),45%)] @4xl:gap-1"
+        >
+          <div className="grid min-w-0 content-start gap-4">
+            <p className="text-muted-foreground -mb-2 text-xs">
+              {selected ? "Showing one task's printout." : "Every task's output is shown below as it runs."} Click a
+              task to see only its printout.
+            </p>
+            <PipelineGraph
+              nodes={graph.nodes}
+              edges={graph.edges}
+              statuses={graph.statuses}
+              selected={selectedKey}
+              onSelect={setPicked}
+              actions={(n) => [
+                { label: "Show printout", icon: PanelRightOpen, onSelect: () => setPicked(n.key) },
+                ...taskLinks(n.key),
+              ]}
+            />
+            {selected ? (
+              <>
+                <div>
+                  <Button variant="outline" size="sm" onClick={() => setPicked(null)}>
+                    <ScrollText /> Show all output
+                  </Button>
+                </div>
+                <TaskRunPanel
+                  task={selected}
+                  childRun={run.children.find((c) => c.id === selected.child_run_id)}
+                  actions={[
+                    ...taskLinks(selected.key),
+                    { label: "Show all output", icon: ScrollText, onSelect: () => setPicked(null) },
+                  ]}
+                />
+              </>
+            ) : (
+              <RunOutput run={run} />
+            )}
+          </div>
 
-        <ResizeDivider
-          orientation="vertical"
-          after
-          className="hidden lg:flex"
-          label="Resize the run's side column"
-          value={sideWidth}
-          onResize={(w) => resizeSide(w)}
-          onDone={(w) => resizeSide(w, true)}
-          onReset={() => resizeSide(DEFAULT_SIDE_WIDTH, true)}
-        />
-        <div className="grid min-w-0 content-start gap-4">
-          <Card className="gap-3">
-            <CardHeader>
-              <CardTitle className="text-sm">Run hierarchy</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <RunTreeView tree={run} currentRunId={run.id} />
-            </CardContent>
-          </Card>
-          {Object.keys(run.parameters).length > 0 && (
+          <ResizeDivider
+            orientation="vertical"
+            after
+            className="hidden @4xl:flex"
+            label="Resize the run's side column"
+            value={sideWidth}
+            onResize={(w) => resizeSide(w)}
+            onDone={(w) => resizeSide(w, true)}
+            onReset={() => resizeSide(DEFAULT_SIDE_WIDTH, true)}
+          />
+          <div className="grid min-w-0 content-start gap-4">
             <Card className="gap-3">
               <CardHeader>
-                <CardTitle className="text-sm">Parameters</CardTitle>
+                <CardTitle className="text-sm">Run hierarchy</CardTitle>
               </CardHeader>
               <CardContent>
-                <KeyValues values={run.parameters} />
+                <RunTreeView tree={run} currentRunId={run.id} />
               </CardContent>
             </Card>
-          )}
-          <Card className="gap-3">
-            <CardHeader>
-              <CardTitle className="text-sm">Outputs</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <KeyValues values={run.outputs} />
-            </CardContent>
-          </Card>
+            {Object.keys(run.parameters).length > 0 && (
+              <Card className="gap-3">
+                <CardHeader>
+                  <CardTitle className="text-sm">Parameters</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <KeyValues values={run.parameters} />
+                </CardContent>
+              </Card>
+            )}
+            <Card className="gap-3">
+              <CardHeader>
+                <CardTitle className="text-sm">Outputs</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <KeyValues values={run.outputs} />
+              </CardContent>
+            </Card>
+          </div>
         </div>
       </div>
     </>

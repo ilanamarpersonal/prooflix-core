@@ -718,3 +718,110 @@ export interface MethodStats {
   /** the last 24 hours, oldest first */
   hours: MethodHour[]
 }
+
+// ------------------------------------------------------------ ingestion flows (/api/ingestion/flows)
+/** Values may hold ${params.<name>} and ${tasks.<step>.output.<key>}. */
+interface FlowStepBase {
+  key: string
+  description?: string | null
+  /** the steps it waits for; null: the step before it; []: none (starts with the first) */
+  after?: string[] | null
+  retries?: number
+  timeout_seconds?: number | null
+}
+export interface IngestFlowStep extends FlowStepBase {
+  kind: "ingest"
+  method: "query" | "cdc" | "stream" | "files"
+  connection: string
+  start_date?: string | null
+  tables: JobTable[]
+}
+export interface CodeFlowStep extends FlowStepBase {
+  kind: "code"
+  /** module:function in the project's src/ */
+  entrypoint: string
+  arguments: Record<string, unknown>
+}
+export interface PipelineFlowStep extends FlowStepBase {
+  kind: "pipeline"
+  pipeline: string
+  parameters: Record<string, unknown>
+}
+/** Rebuild the Object Model's fast-search indexes (prooflix.tasks.fast_search:rebuild) */
+export interface SearchFlowStep extends FlowStepBase {
+  kind: "search"
+  /** object types; []: every published type with Fast search on */
+  types: string[]
+  /** from scratch; false: only the table's new Delta versions */
+  full?: boolean
+}
+export type FlowStep = IngestFlowStep | CodeFlowStep | PipelineFlowStep | SearchFlowStep
+export type FlowStepKind = FlowStep["kind"]
+
+export interface FlowIn {
+  name: string | null
+  description: string | null
+  /** declared like a pipeline's parameters */
+  parameters: Record<string, Partial<ParameterSpec>>
+  schedule: { cron: string; timezone: string; enabled: boolean } | null
+  steps: FlowStep[]
+}
+
+export interface Flow extends Omit<FlowIn, "schedule"> {
+  id: string
+  name: string
+  schedule: { cron: string; timezone: string; enabled: boolean; next_run: string | null } | null
+  /** "" for the workspace root: code steps call functions in its src/ */
+  project: string
+  errors: string[]
+}
+
+export interface FlowPreview {
+  yaml: string
+  errors: string[]
+}
+
+export interface CatalogArgument {
+  name: string
+  type: "string" | "integer" | "number" | "boolean" | "date" | "list" | "object" | "any"
+  required: boolean
+  annotation: string | null
+  default: unknown
+  /** a default that is an expression, as written */
+  default_text?: string | null
+}
+
+export interface CatalogFunction {
+  entrypoint: string
+  module: string
+  name: string
+  file: string
+  line: number
+  description: string | null
+  arguments: CatalogArgument[]
+  takes_ctx: boolean
+  /** keys of its newest successful run's output; [] until it ran */
+  outputs: string[]
+}
+
+export interface CatalogPipeline {
+  id: string
+  name: string
+  description: string | null
+  is_flow: boolean
+  parameters: Record<string, Partial<ParameterSpec>>
+}
+
+export interface StepCatalog {
+  project: string
+  functions: CatalogFunction[]
+  pipelines: CatalogPipeline[]
+  problems: string[]
+  ingest_ready: boolean
+  /** Run workspace code and Run pipeline steps: they need the Pipelines tab too */
+  can_code: boolean
+  /** Rebuild fast search steps: they need the Object Model tab */
+  can_search: boolean
+  /** published object types with Fast search on */
+  search_types: { api_name: string; table: string }[]
+}

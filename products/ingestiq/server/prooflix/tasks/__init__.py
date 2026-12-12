@@ -13,6 +13,8 @@ to copy, a link's SQL).
   (Cloud storage jobs); ``run_uploads`` does the same for the files uploaded in the Ingestion tab.
 - ``prooflix.tasks.link_tables:build``: builds the table of a computed link from its Spark SQL
   (the Object Model's computed links).
+- ``prooflix.tasks.fast_search:rebuild``: rebuilds the Object Model's fast-search indexes through the
+  server's indexer (a flow's Rebuild fast search step; no Spark).
 
 Only the functions in ``PLATFORM_TASKS`` can be called (principle 14: besides workspace code, a
 task runs only these vetted functions).
@@ -43,6 +45,7 @@ PLATFORM_TASKS = frozenset({
     "prooflix.tasks.object_ingest:run",
     "prooflix.tasks.object_ingest:run_uploads",
     "prooflix.tasks.link_tables:build",
+    "prooflix.tasks.fast_search:rebuild",
 })
 # pipelines written before these tasks moved here still run them
 LEGACY_ENTRYPOINTS = {

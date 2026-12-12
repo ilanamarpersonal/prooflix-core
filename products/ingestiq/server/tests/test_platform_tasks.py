@@ -116,7 +116,7 @@ def test_only_listed_platform_functions_run(client):
     assert PLATFORM_TASKS == {"prooflix.tasks.jdbc_ingest:run", "prooflix.tasks.cdc_ingest:run",
                               "prooflix.tasks.kafka_ingest:run", "prooflix.tasks.object_ingest:run",
                               "prooflix.tasks.object_ingest:run_uploads",
-                              "prooflix.tasks.link_tables:build"}
+                              "prooflix.tasks.link_tables:build", "prooflix.tasks.fast_search:rebuild"}
 
 
 def test_a_workspace_keeps_its_own_copy(client):

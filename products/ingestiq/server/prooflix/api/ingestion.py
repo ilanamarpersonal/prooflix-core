@@ -18,7 +18,8 @@ from ..connections import (KINDS, Connection, ConnectionStore, DatabaseUnreachab
 from .. import uploads
 from ..storage import folders as storage_folders
 from ..engine import PipelineExecutor, Scheduler
-from ..ingestion import (ENTRYPOINT, FAMILY, TARGET_PATTERN, JobTable, RESET_PARAMETER, TASK_MODULE, JobSpec, Method, job_of, render, spec_of,
+from ..flows import flow_of
+from ..ingestion import (ENTRYPOINT, FAMILY, TARGET_PATTERN, JobTable, RESET_PARAMETER, TASK_MODULE, JobSpec, Method, is_flow, job_of, render, spec_of,
                          takes_dates, task_project, valid_id)
 from ..runs.models import Run
 from ..pipelines import Workspace
@@ -263,7 +264,7 @@ def _job_out(d, scheduler: Scheduler) -> JobOut | None:
 # ------------------------------------------------------------ method stats
 # the Ingestion tab's method cards, by the job method (or the shared folder's pipelines)
 CARD_OF_JOB = {"query": "database", "cdc": "cdc", "stream": "kafka", "files": "cloud", "upload": "upload"}
-CARDS = ("database", "folder", "cloud", "cdc", "kafka", "upload")
+CARDS = ("database", "folder", "cloud", "cdc", "kafka", "upload")  # sources; flows have their own tab
 HOURS = 24
 
 
@@ -306,6 +307,8 @@ def run_rows(run: Run) -> int:
 def card_of(definition) -> str | None:
     if job := job_of(definition):
         return CARD_OF_JOB.get(job["method"])
+    if is_flow(definition):
+        return None  # the Flows tab, not a source card (even with a source_dir parameter)
     spec = definition.spec
     return "folder" if spec is not None and "source_dir" in spec.parameters else None
 
@@ -383,19 +386,7 @@ def save_job(job_id: str, body: JobSpec, response: Response, create_only: bool =
     if body.method == "upload":
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
                             "File upload jobs are made by uploading files (POST /api/ingestion/uploads/{table}/load)")
-    conn = store.get(body.connection)
-    if conn is None:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"No connection named '{body.connection}'")
-    kind = KINDS[conn.kind]
-    if FAMILY[body.method] != kind.family:
-        reads = {"stream": "A Kafka job reads a Kafka connection",
-                 "files": "A Cloud storage job reads a storage connection (S3, Azure, GCS)"}
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, reads.get(body.method) or (
-            f"{body.connection} is a Kafka connection: use the Kafka method" if kind.family == "stream"
-            else f"{body.connection} is cloud storage: use the Cloud storage method"))
-    if body.method == "cdc" and not kind.cdc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
-                            f"Change data capture doesn't support {kind.label} yet (MySQL, PostgreSQL and SQL Server do)")
+    check_connection(store, body.method, body.connection)
     if ws.exists(job_id):
         current = ws.load(job_id)
         if create_only:
@@ -408,7 +399,7 @@ def save_job(job_id: str, body: JobSpec, response: Response, create_only: bool =
                                 f"'{job_id}' is an ingestion job of another method; choose another id")
     else:
         response.status_code = status.HTTP_201_CREATED
-    _refuse_shared_targets(ws, job_id, {t.target for t in body.tables})
+    refuse_shared_targets(ws, job_id, {t.target for t in body.tables})
     project = _task_project(ws)
     try:
         definition = ws.save(job_id, render(job_id, body), project=project)
@@ -417,15 +408,46 @@ def save_job(job_id: str, body: JobSpec, response: Response, create_only: bool =
     return _job_out(definition, scheduler)
 
 
-def _refuse_shared_targets(ws: Workspace, job_id: str, targets: set[str]) -> None:
-    """Two jobs writing one bronze table mix their rows (and a CDC snapshot or Kafka replay replaces the other's)."""
+def check_connection(store: ConnectionStore, method: str, name: str, what: str = "job") -> None:
+    """The connection exists and suits the method (a job's, or a flow's Ingest tables step)."""
+    conn = store.get(name)
+    if conn is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"No connection named '{name}'")
+    kind = KINDS[conn.kind]
+    if FAMILY[method] != kind.family:
+        reads = {"stream": f"A Kafka {what} reads a Kafka connection",
+                 "files": f"A Cloud storage {what} reads a storage connection (S3, Azure, GCS)"}
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, reads.get(method) or (
+            f"{name} is a Kafka connection: use the Kafka method" if kind.family == "stream"
+            else f"{name} is cloud storage: use the Cloud storage method"))
+    if method == "cdc" and not kind.cdc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            f"Change data capture doesn't support {kind.label} yet (MySQL, PostgreSQL and SQL Server do)")
+
+
+def bronze_writers(ws: Workspace, skip: str) -> dict[str, tuple[str, set[str]]]:
+    """Every job and flow but ``skip``: its kind ("job" or "flow") and the bronze tables it writes."""
+    out: dict[str, tuple[str, set[str]]] = {}
     for other in ws.load_all().values():
-        if other.id != job_id and (j := job_of(other)) is not None:
-            shared = targets & {t.get("target") for t in j["tables"]}
-            if shared:
-                raise HTTPException(status.HTTP_409_CONFLICT,
-                                    f"The job {other.id} already writes bronze.{', bronze.'.join(sorted(shared))}: "
-                                    "give this job's tables other bronze names")
+        if other.id == skip:
+            continue
+        if (j := job_of(other)) is not None:
+            out[other.id] = ("job", {t.get("target") for t in j["tables"] if isinstance(t, dict)})
+        elif (f := flow_of(other)) is not None:
+            out[other.id] = ("flow", {t.get("target") for s in f["steps"] if s.get("kind") == "ingest"
+                                      for t in s.get("tables") or [] if isinstance(t, dict)})
+    return out
+
+
+def refuse_shared_targets(ws: Workspace, pipeline_id: str, targets: set[str], what: str = "job") -> None:
+    """Two writers of one bronze table mix their rows (and a CDC snapshot or Kafka replay replaces the other's)."""
+    for other, (kind, theirs) in bronze_writers(ws, pipeline_id).items():
+        shared = targets & theirs
+        if shared:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                f"The {kind} {other} already writes bronze.{', bronze.'.join(sorted(shared))}: "
+                                f"give this {what}'s tables other bronze names")
+
 
 
 def _task_project(ws: Workspace):
@@ -568,7 +590,7 @@ async def upload_file(request: Request, name: str, table: str = Table, overwrite
         raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE,
                             f"{name} is over {uploads.MAX_FILE_BYTES >> 20} MB: load bigger files from a shared "
                             "folder or cloud storage")
-    _refuse_shared_targets(ws, uploads.job_id(table), {table})
+    refuse_shared_targets(ws, uploads.job_id(table), {table})
     try:
         return UploadResult(**await uploads.save(ws.root, table, name, request.stream(), overwrite))
     except uploads.UploadError as e:
@@ -598,7 +620,7 @@ async def load_uploads(body: LoadIn, table: str = Table, ws: Workspace = Depends
     job_id = uploads.job_id(table)
     if ws.exists(job_id) and (job_of(ws.load(job_id)) or {}).get("method") != "upload":
         raise HTTPException(status.HTTP_409_CONFLICT, f"Pipeline '{job_id}' exists and isn't this table's upload job")
-    _refuse_shared_targets(ws, job_id, {table})
+    refuse_shared_targets(ws, job_id, {table})
     spec = JobSpec(method="upload", name=f"Upload {table}", tables=[JobTable(source=table, target=table, format=fmt)])
     try:
         ws.save(job_id, render(job_id, spec), project=None if ws.exists(job_id) else _task_project(ws))
