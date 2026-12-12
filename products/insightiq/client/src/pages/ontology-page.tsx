@@ -12,6 +12,7 @@ import {
   ScrollText,
   Sigma,
   Sparkles,
+  Timer,
   Trash2,
   X,
   Zap,
@@ -744,49 +745,138 @@ function IndexProgress({ job, name, source }: { job: IndexJob; name: string; sou
 
 /**
  * Every type with Fast search, while any of them is being built (Rebuild all builds them one after another): which
- * one is building now, which wait, and how many of each type's objects are indexed out of its total.
+ * one is building now, which wait, how many of each type's objects are indexed out of its total, how long each took
+ * or has taken so far, and the run's total time (with an estimate of what is left). It stays after the last type is
+ * done, showing the total, until closed.
  */
 function IndexActivity({ types }: { types: ObjectType[] }) {
   const status = useIndexStatus()
   const all = status.data?.types ?? {}
-  const active = (name: string) => {
-    const j = all[name]?.job
-    return !!j && (j.state === "queued" || j.state === "running")
+  const jobOf = (name: string) => all[name]?.job ?? null
+  const isActive = (name: string) => ["queued", "running"].includes(jobOf(name)?.state ?? "")
+  const anyActive = types.some((t) => isActive(t.api_name))
+
+  // the run: from the first job started while the panel watched, until it is closed
+  const [since, setSince] = useState<number | null>(null)
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (anyActive && since === null) {
+      const starts = types
+        .map((t) => jobOf(t.api_name))
+        .filter((j) => j && ["queued", "running"].includes(j.state) && j.started)
+        .map((j) => new Date(j!.started!).getTime())
+      setSince(starts.length ? Math.min(...starts) : Date.now())
+    }
+  })
+  useEffect(() => {
+    if (!anyActive) return
+    const t = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(t)
+  }, [anyActive])
+  if (since === null) return null
+
+  const ms = (iso: string | null | undefined) => (iso ? new Date(iso).getTime() : null)
+  // the jobs of this run: still to do, or started since it began
+  const inRun = (name: string) => {
+    const j = jobOf(name)
+    return !!j && (isActive(name) || (ms(j.started) ?? 0) >= since - 1000)
   }
-  if (!types.some((t) => active(t.api_name))) return null
-  const building = types.filter((t) => all[t.api_name]?.job?.state === "running")
-  const waiting = types.filter((t) => all[t.api_name]?.job?.state === "queued")
+  const rows = types.filter((t) => inRun(t.api_name))
+  const building = rows.filter((t) => jobOf(t.api_name)?.state === "running")
+  const waiting = rows.filter((t) => jobOf(t.api_name)?.state === "queued")
+  const finished = rows.filter((t) => !isActive(t.api_name))
+
+  // speed so far (objects a second over the run's finished and running jobs), to estimate what is left
+  let objects = 0
+  let seconds = 0
+  for (const t of rows) {
+    const j = jobOf(t.api_name)!
+    const start = ms(j.started)
+    if (!start || j.state === "queued") continue
+    objects += j.done
+    seconds += ((ms(j.finished) ?? now) - start) / 1000
+  }
+  const rate = seconds > 2 && objects > 0 ? objects / seconds : null
+  const leftOf = (name: string): number | null => {
+    const j = jobOf(name)!
+    if (!rate) return null
+    if (j.state === "running") return j.total ? Math.max(0, j.total - j.done) / rate : null
+    if (j.state === "queued") {
+      const expected = j.total ?? all[name]?.state?.docs ?? null // its current index's size, until it starts
+      return expected ? expected / rate : null
+    }
+    return 0
+  }
+  const lefts = rows.map((t) => leftOf(t.api_name))
+  const totalLeft = anyActive && lefts.every((l) => l !== null) ? lefts.reduce((a, b) => a! + b!, 0) : null
+  const ends = finished.map((t) => ms(jobOf(t.api_name)!.finished) ?? since)
+  const elapsed = ((anyActive ? now : Math.max(since, ...ends)) - since) / 1000
+  const failed = finished.filter((t) => jobOf(t.api_name)!.state !== "done").length
+
   return (
     <div className="mb-4 grid gap-3 rounded-xl border border-violet-500/30 bg-violet-500/[0.04] p-4">
-      <div className="flex flex-wrap items-center gap-2 text-sm">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
         <Zap className="size-4 text-violet-500" />
         <span className="font-semibold">Fast search</span>
         <span className="text-muted-foreground">
-          {building.length ? `building ${building.map((t) => t.api_name).join(", ")}` : "starting"}
-          {waiting.length ? ` · ${waiting.length} waiting` : ""}
+          {anyActive
+            ? `${building.length ? `building ${building.map((t) => t.api_name).join(", ")}` : "starting"}${
+                waiting.length ? ` · ${waiting.length} waiting` : ""
+              }`
+            : failed
+              ? `finished: ${finished.length - failed} done, ${failed} not`
+              : `all ${finished.length} done`}
+        </span>
+        <span className="ml-auto flex items-center gap-2">
+          <span className="bg-background flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs tabular-nums">
+            <Timer className="text-muted-foreground size-3.5" />
+            <span className="text-muted-foreground">{anyActive ? "Total so far" : "Total time"}</span>
+            <span className="font-semibold">{span(elapsed)}</span>
+            {totalLeft !== null && <span className="text-muted-foreground">· about {span(totalLeft)} left</span>}
+          </span>
+          {!anyActive && (
+            <button
+              type="button"
+              className="text-muted-foreground hover:text-foreground"
+              onClick={() => setSince(null)}
+              aria-label="Close"
+            >
+              <X className="size-4" />
+            </button>
+          )}
         </span>
       </div>
       <div className="grid gap-2">
-        {types.map((t) => {
+        {rows.map((t) => {
           const idx = all[t.api_name]
-          const job = idx?.job
-          const running = job?.state === "running"
-          const queued = job?.state === "queued"
-          const total = running || queued ? job!.total : (idx?.state?.docs ?? null)
-          const done = running || queued ? job!.done : (idx?.state?.docs ?? 0)
-          const pct = total ? Math.min(100, (done / total) * 100) : null
+          const job = jobOf(t.api_name)!
+          const running = job.state === "running"
+          const queued = job.state === "queued"
+          const doneOk = job.state === "done"
+          const total = job.total ?? (queued ? null : (idx?.state?.docs ?? null))
+          const done = doneOk && !job.total ? (idx?.state?.docs ?? job.done) : job.done
+          const pct = doneOk ? 100 : total ? Math.min(100, (done / total) * 100) : null
+          const took = job.started ? ((ms(job.finished) ?? now) - ms(job.started)!) / 1000 : null
+          const left = leftOf(t.api_name)
           const state = running
             ? {
-                text: job!.kind === "full" ? "building now" : "updating now",
+                text: job.kind === "full" ? "building now" : "updating now",
                 tone: "text-violet-700 dark:text-violet-300",
               }
             : queued
               ? { text: "waiting", tone: "text-muted-foreground" }
-              : job?.state === "failed"
-                ? { text: "failed", tone: "text-status-failed" }
-                : idx?.ready
-                  ? { text: "ready", tone: "text-status-succeeded" }
-                  : { text: idx?.stale ? "out of date" : "not built", tone: "text-muted-foreground" }
+              : doneOk
+                ? { text: job.kind === "full" ? "built" : "updated", tone: "text-status-succeeded" }
+                : { text: job.state, tone: "text-status-failed" }
+          const time = running
+            ? `${took !== null ? span(took) : "—"} so far${left !== null ? ` · about ${span(left)} left` : ""}`
+            : queued
+              ? left !== null
+                ? `about ${span(left)}`
+                : "not started"
+              : took !== null
+                ? `took ${span(took)}`
+                : ""
           return (
             <div
               key={t.api_name}
@@ -805,13 +895,20 @@ function IndexActivity({ types }: { types: ObjectType[] }) {
                   <span
                     className={cn(
                       "size-2 rounded-full",
-                      idx?.ready && !queued ? "bg-status-succeeded" : "bg-muted-foreground/40",
+                      doneOk ? "bg-status-succeeded" : queued ? "bg-muted-foreground/40" : "bg-status-failed",
                     )}
                   />
                 )}
                 <span className="font-medium">{t.api_name}</span>
                 <code className="text-muted-foreground min-w-0 truncate font-mono text-xs">{t.source.table}</code>
-                <span className={cn("ml-auto shrink-0 text-xs font-medium", state.tone)}>{state.text}</span>
+                <span className="ml-auto flex shrink-0 items-center gap-2 text-xs">
+                  {time && (
+                    <span className="text-muted-foreground flex items-center gap-1 tabular-nums">
+                      <Timer className="size-3.5" /> {time}
+                    </span>
+                  )}
+                  <span className={cn("font-medium", state.tone)}>{state.text}</span>
+                </span>
               </div>
               <div className="flex items-center gap-3">
                 <div className="bg-muted h-1.5 flex-1 overflow-hidden rounded-full">
@@ -820,7 +917,7 @@ function IndexActivity({ types }: { types: ObjectType[] }) {
                       "h-full rounded-full transition-[width] duration-700",
                       running
                         ? "bg-gradient-to-r from-violet-500 to-pink-600"
-                        : idx?.ready && !queued
+                        : doneOk
                           ? "bg-status-succeeded/60"
                           : "bg-muted-foreground/30",
                     )}
@@ -833,6 +930,9 @@ function IndexActivity({ types }: { types: ObjectType[] }) {
                     : `${done.toLocaleString()}${total ? ` of ${total.toLocaleString()}` : ""} objects${pct !== null && running ? ` · ${pct < 10 ? pct.toFixed(1) : Math.floor(pct)}%` : ""}`}
                 </span>
               </div>
+              {!running && !queued && !doneOk && job.error && (
+                <p className="text-status-failed text-xs break-words">{job.error}</p>
+              )}
             </div>
           )
         })}
