@@ -520,7 +520,7 @@ proposal arrives.
   `@function` settings with `ast`, never importing workspace code to list it.
 - **Edited in InsightIQ or in the workspace**: admins create a module (**New module**: a file name and
   the type of its starter read function), edit its code on the Functions page and save it, or delete
-  a file that isn't published. Saving writes `functions/<module>.py` and runs nothing; a save is
+  a file (a published one stops running first, and its stored values go). Saving writes `functions/<module>.py` and runs nothing; a save is
   refused (`409`) when the file changed since it was opened, so nobody's edit is silently undone.
 - **Isolated runs**: each run is a separate Python process with no environment (none of the server's
   secrets), a temporary folder, CPU, memory and 20-second limits, at most 500 object reads and 1,000

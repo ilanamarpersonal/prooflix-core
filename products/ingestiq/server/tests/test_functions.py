@@ -223,11 +223,18 @@ def test_edit_modules_in_the_gui(client):
 
     c.post("/api/ontology/functions/risk/publish")
     assert c.delete(f"/api/ontology/functions/risk?base={fx.sha(CODE)}").status_code == 409  # published
+    # with unpublish: still the code seen, else nothing changes; then it stops running and the file goes
+    assert c.delete("/api/ontology/functions/risk?base=nope&unpublish=true").status_code == 409
+    assert "risk" in {m["module"] for m in c.get("/api/ontology/functions").json()["modules"] if m["published"]}
     assert c.delete("/api/ontology/functions/notes?base=nope").status_code == 409
     assert c.delete(f"/api/ontology/functions/notes?base={broken['sha']}").json()["deleted"]
     assert not (c.ws / "functions" / "notes.py").exists()
+    assert c.delete(f"/api/ontology/functions/risk?base={fx.sha(CODE)}&unpublish=true").json()["deleted"]
+    assert not (c.ws / "functions" / "risk.py").exists()
+    assert "risk" not in {m["module"] for m in c.get("/api/ontology/functions").json()["modules"]}
     events = [e["event"] for e in c.get("/api/ontology/audit").json()]
-    assert events.count("function_saved") == 2 and "function_deleted" in events
+    assert events.count("function_saved") == 2 and events.count("function_deleted") == 2
+    assert "function_unpublished" in events
 
 
 def test_new_module_creates_the_folder(tmp_path):

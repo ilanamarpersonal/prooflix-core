@@ -349,11 +349,19 @@ def save_function_module(module: str, body: ModuleIn, request: Request) -> dict:
 
 
 @router.delete("/functions/{module}")
-def delete_function_module(module: str, request: Request, base: str = Query(..., max_length=64)) -> dict:
-    """Delete a module's file (admins only), if it isn't published and is still the code you saw (``base``)."""
+def delete_function_module(module: str, request: Request, base: str = Query(..., max_length=64),
+                           unpublish: bool = False) -> dict:
+    """Delete a module's file (admins only) if it's still the code you saw (``base``). A published module is
+    refused unless ``unpublish``: then it stops running first (and its stored values go), as Unpublish does."""
     _need_admin(request, "delete functions")
     if module in published(request):
-        raise HTTPException(status.HTTP_409_CONFLICT, f"{module} is published: unpublish it first")
+        if not unpublish:
+            raise HTTPException(status.HTTP_409_CONFLICT, f"{module} is published: unpublish it first")
+        code = fx.workspace_modules(objects_api._root(request)).get(module)
+        if code is None or fx.sha(code) != base:  # checked before unpublishing, so a refused delete changes nothing
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                f"{fx.FOLDER}/{module}.py changed since you opened it: reload it first")
+        unpublish_function(module, request)
     try:
         fx.delete_module(objects_api._root(request), module, base)
     except fx.ModuleConflict as e:

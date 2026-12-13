@@ -136,10 +136,12 @@ export const api = {
       `/ontology/functions/${enc(module)}`,
       { method: "PUT", ...json(body) },
     ),
-  deleteFunctionModule: (module: string, base: string) =>
-    request<{ deleted: boolean }>(`/ontology/functions/${enc(module)}?${new URLSearchParams({ base })}`, {
-      method: "DELETE",
-    }),
+  /** unpublish: a published module stops running first */
+  deleteFunctionModule: (module: string, base: string, unpublish = false) =>
+    request<{ deleted: boolean }>(
+      `/ontology/functions/${enc(module)}?${new URLSearchParams({ base, unpublish: String(unpublish) })}`,
+      { method: "DELETE" },
+    ),
   testFunction: (module: string, body: { function: string; key: string; params: Record<string, unknown> }) =>
     request<{ kind: "read" | "action"; value?: unknown; error?: string; edits?: FunctionEdit[]; output: string }>(
       `/ontology/functions/${enc(module)}/test`,

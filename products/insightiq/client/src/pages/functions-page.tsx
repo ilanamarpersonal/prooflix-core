@@ -180,11 +180,16 @@ function ModuleDetails({ m, admin, db }: { m: FunctionModule; admin: boolean; db
     }
   }
   const remove = async () => {
-    if (!code.data?.sha || !window.confirm(`Delete ${m.path}? The file is removed from the workspace.`)) return
+    const names = m.functions.map((f) => f.label || f.name).join(", ")
+    const ask = m.published
+      ? `Delete ${m.path}? It is published: its functions (${names}) stop running for everyone, any stored ` +
+        `values of scheduled ones are dropped, and the file is removed from the workspace.`
+      : `Delete ${m.path}? The file is removed from the workspace.`
+    if (!code.data?.sha || !window.confirm(ask)) return
     setBusy("delete")
     setError(null)
     try {
-      await api.deleteFunctionModule(m.module, code.data.sha)
+      await api.deleteFunctionModule(m.module, code.data.sha, !!m.published)
     } catch (e) {
       setError(e)
     } finally {
@@ -232,13 +237,14 @@ function ModuleDetails({ m, admin, db }: { m: FunctionModule; admin: boolean; db
                 <Undo2 /> Unpublish
               </Button>
             )}
-            {admin && !m.published && m.state !== "removed" && (
+            {admin && m.state !== "removed" && (
               <Button
                 size="sm"
                 variant="ghost"
                 className="text-destructive"
                 loading={busy === "delete"}
                 disabled={!!busy || draft !== null}
+                title={m.published ? "Unpublish it and delete the file" : "Delete the file"}
                 onClick={remove}
               >
                 <Trash2 /> Delete
@@ -427,7 +433,8 @@ function ScheduleLine({
     <div className="mt-1 grid gap-1 rounded-md border border-dashed px-2 py-1.5 text-xs">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span className="inline-flex items-center gap-1 font-medium">
-          <Clock className="size-3" /> Stored for every object on <code className="font-mono whitespace-nowrap">{cron}</code> (UTC)
+          <Clock className="size-3" /> Stored for every object on{" "}
+          <code className="font-mono whitespace-nowrap">{cron}</code> (UTC)
         </span>
         {!state && <span className="text-muted-foreground">publish it to schedule it</span>}
         {state && admin && (
