@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { createPortal } from "react-dom"
 import { Link } from "react-router"
 import ReactGridLayout, { useContainerWidth, type Layout } from "react-grid-layout"
 import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, GripVertical, LayoutDashboard, Trash2 } from "lucide-react"
@@ -32,7 +33,8 @@ export const PAGE_SIZES = [10, 25, 50, 100]
 
 /** What a filter widget is set to while the app is open (never saved) */
 export interface FilterValue {
-  value?: string
+  /** a list filter's ticked values (none: all) */
+  values?: string[]
   text?: string
   min?: string
   max?: string
@@ -53,7 +55,7 @@ export function chainOf(set: ObjectSetDef, byName: Map<string, PublishedType>): 
 
 function clauses(f: AppFilterWidget, v: FilterValue | undefined): SetFilter[] {
   if (!v) return []
-  if (f.control === "select") return v.value ? [{ property: f.property, op: "in", value: [v.value] }] : []
+  if (f.control === "select") return v.values?.length ? [{ property: f.property, op: "in", value: v.values }] : []
   if (f.control === "search")
     return v.text?.trim() ? [{ property: f.property, op: "contains", value: v.text.trim() }] : []
   const out: SetFilter[] = []
@@ -308,6 +310,154 @@ function Debounced({
   return <Input {...props} value={text} onChange={(e) => setText(e.target.value)} />
 }
 
+/**
+ * A list filter's control: a button that opens a list of the values with checkboxes (none ticked: all). The list
+ * is drawn on the page body, so the widget's frame doesn't cut it off.
+ */
+function MultiSelect({
+  label,
+  options,
+  more,
+  picked,
+  onChange,
+}: {
+  label: string
+  options: { value: string; count: number }[]
+  more: boolean
+  picked: string[]
+  onChange: (picked: string[]) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [find, setFind] = useState("")
+  const [at, setAt] = useState<{ left: number; top: number; width: number } | null>(null)
+  const button = useRef<HTMLButtonElement>(null)
+  const panel = useRef<HTMLDivElement>(null)
+
+  // under the button, following it while the page scrolls
+  useLayoutEffect(() => {
+    if (!open) return
+    const place = () => {
+      const r = button.current?.getBoundingClientRect()
+      if (r) setAt({ left: r.left, top: r.bottom + 4, width: Math.max(r.width, 220) })
+    }
+    place()
+    window.addEventListener("scroll", place, true)
+    window.addEventListener("resize", place)
+    return () => {
+      window.removeEventListener("scroll", place, true)
+      window.removeEventListener("resize", place)
+    }
+  }, [open])
+
+  // a click outside or Esc closes it
+  useEffect(() => {
+    if (!open) return
+    const down = (e: MouseEvent) => {
+      const t = e.target as Node
+      if (!button.current?.contains(t) && !panel.current?.contains(t)) setOpen(false)
+    }
+    const key = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false)
+    document.addEventListener("mousedown", down)
+    document.addEventListener("keydown", key)
+    return () => {
+      document.removeEventListener("mousedown", down)
+      document.removeEventListener("keydown", key)
+    }
+  }, [open])
+
+  const toggle = (v: string) => onChange(picked.includes(v) ? picked.filter((x) => x !== v) : [...picked, v])
+  const shown = options.filter((o) => o.value.toLowerCase().includes(find.trim().toLowerCase()))
+  const summary = picked.length === 0 ? "All" : picked.length <= 2 ? picked.join(", ") : `${picked.length} selected`
+  return (
+    <>
+      <button
+        ref={button}
+        type="button"
+        aria-label={label}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={() => setOpen((o) => !o)}
+        className={cn(selectClass, "flex w-full items-center gap-2 text-left")}
+      >
+        <span className={cn("min-w-0 flex-1 truncate", picked.length === 0 && "text-muted-foreground")}>{summary}</span>
+        <ChevronDown className="text-muted-foreground size-4 shrink-0" />
+      </button>
+      {open &&
+        at &&
+        createPortal(
+          <div
+            ref={panel}
+            role="listbox"
+            aria-multiselectable
+            aria-label={label}
+            style={{ left: at.left, top: at.top, width: at.width }}
+            className="bg-popover text-popover-foreground fixed z-50 grid max-h-80 grid-rows-[auto_1fr_auto] rounded-md border shadow-md"
+          >
+            {options.length > 8 ? (
+              <div className="border-b p-1.5">
+                <Input
+                  autoFocus
+                  value={find}
+                  placeholder="Find a value…"
+                  className="h-8"
+                  onChange={(e) => setFind(e.target.value)}
+                />
+              </div>
+            ) : (
+              <span />
+            )}
+            <div className="overflow-auto p-1">
+              {shown.length === 0 && <p className="text-muted-foreground px-2 py-1.5 text-sm">No values.</p>}
+              {shown.map((o) => (
+                <label
+                  key={o.value}
+                  role="option"
+                  aria-selected={picked.includes(o.value)}
+                  className="hover:bg-muted flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm"
+                >
+                  <input
+                    type="checkbox"
+                    className="size-4 accent-violet-500"
+                    checked={picked.includes(o.value)}
+                    onChange={() => toggle(o.value)}
+                  />
+                  <span className="min-w-0 flex-1 truncate">{o.value}</span>
+                  <span className="text-muted-foreground text-xs tabular-nums">{o.count.toLocaleString()}</span>
+                </label>
+              ))}
+              {more && (
+                <p className="text-muted-foreground px-2 py-1.5 text-xs">The 50 most common values are listed.</p>
+              )}
+            </div>
+            <div className="flex items-center gap-2 border-t px-2 py-1.5 text-xs">
+              <span className="text-muted-foreground">
+                {picked.length ? `${picked.length} of ${options.length}` : "None ticked: all"}
+              </span>
+              <button
+                type="button"
+                className="text-violet-700 hover:underline disabled:opacity-40 dark:text-violet-300 ml-auto"
+                disabled={picked.length === 0}
+                onClick={() => onChange([])}
+              >
+                Clear
+              </button>
+              <button
+                type="button"
+                className="text-violet-700 hover:underline disabled:opacity-40 dark:text-violet-300"
+                disabled={shown.length === 0}
+                onClick={() => onChange([...new Set([...picked, ...shown.map((o) => o.value)])])}
+              >
+                {find.trim() ? "Tick these" : "Tick all"}
+              </button>
+            </div>
+          </div>,
+          document.body,
+        )}
+    </>
+  )
+}
+
 function FilterView({
   widget,
   value,
@@ -321,19 +471,13 @@ function FilterView({
   if (widget.control === "select")
     return (
       <div className="px-3 pb-3">
-        <select
-          className={cn(selectClass, "w-full")}
-          value={value.value ?? ""}
-          onChange={(e) => onChange({ value: e.target.value || undefined })}
-          aria-label={widget.title || widget.property}
-        >
-          <option value="">All</option>
-          {(values.data?.values ?? []).map((v) => (
-            <option key={v.value} value={v.value}>
-              {v.value} ({v.count.toLocaleString()})
-            </option>
-          ))}
-        </select>
+        <MultiSelect
+          label={widget.title || widget.property}
+          options={values.data?.values ?? []}
+          more={values.data?.more ?? false}
+          picked={value.values ?? []}
+          onChange={(picked) => onChange({ values: picked.length ? picked : undefined })}
+        />
         {values.error && <p className="text-status-failed mt-1 text-xs">The values can't load.</p>}
       </div>
     )
