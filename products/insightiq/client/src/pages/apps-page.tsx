@@ -1,7 +1,21 @@
 import { useEffect, useMemo, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { Filter, LayoutDashboard, Pencil, Plus, Save, Share2, Table2, Trash2, Type, Waypoints, X } from "lucide-react"
+import {
+  ArrowDown,
+  ArrowUp,
+  Filter,
+  LayoutDashboard,
+  Pencil,
+  Plus,
+  Save,
+  Share2,
+  Table2,
+  Trash2,
+  Type,
+  Waypoints,
+  X,
+} from "lucide-react"
 
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { PageHeader } from "@prooflix/ui/app/page-header"
@@ -12,7 +26,7 @@ import { Card, CardContent } from "@prooflix/ui/components/ui/card"
 import { Input } from "@prooflix/ui/components/ui/input"
 import { Skeleton } from "@prooflix/ui/components/ui/skeleton"
 import { Textarea } from "@prooflix/ui/components/ui/textarea"
-import { AppCanvas, chainOf, PAGE_SIZES, ROW_HEIGHT } from "@/components/app-widgets"
+import { AppCanvas, chainOf, moveWidget, PAGE_SIZES, ROW_HEIGHT } from "@/components/app-widgets"
 import { TypeAvatar } from "@/components/ontology-ui"
 import { Filters, selectClass } from "@/components/set-filters"
 import { api, useApp, useApps, useAppTypes } from "@/lib/api"
@@ -370,6 +384,7 @@ export function AppEditorPage() {
                 onSelect={setSelected}
                 onLayout={relayout}
                 onRemove={removeWidget}
+                onMove={(wid, dir) => setDef((d) => d && { widgets: moveWidget(d.widgets, wid, dir) })}
                 canOpen={canOpen}
               />
             </div>
@@ -523,26 +538,68 @@ function TableSettings({
           <Waypoints /> Search around
         </Button>
       </div>
-      <Field label="Columns" hint="None ticked: the first four. At most 12.">
-        <div className="grid max-h-48 gap-1 overflow-auto rounded-md border p-2">
-          {props.map((p) => (
-            <label key={p.api_name} className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                className="size-4 accent-violet-500"
-                checked={widget.columns.includes(p.api_name)}
-                disabled={!widget.columns.includes(p.api_name) && widget.columns.length >= 12}
-                onChange={(e) =>
-                  onChange({
-                    columns: e.target.checked
-                      ? props.map((x) => x.api_name).filter((n) => n === p.api_name || widget.columns.includes(n))
-                      : widget.columns.filter((c) => c !== p.api_name),
-                  })
-                }
-              />
-              {p.label || p.api_name}
-            </label>
-          ))}
+      <Field
+        label="Columns"
+        hint="None ticked: the first four. Ticked ones show in this order: move them with the arrows. At most 12."
+      >
+        <div className="grid max-h-64 gap-1 overflow-auto rounded-md border p-2">
+          {[
+            ...widget.columns.flatMap((c) => props.filter((p) => p.api_name === c)),
+            ...props.filter((p) => !widget.columns.includes(p.api_name)),
+          ].map((p) => {
+            const at = widget.columns.indexOf(p.api_name)
+            const move = (by: number) => {
+              const next = [...widget.columns]
+              ;[next[at], next[at + by]] = [next[at + by], next[at]]
+              onChange({ columns: next })
+            }
+            return (
+              <div key={p.api_name} className="flex items-center gap-2 text-sm">
+                <label className="flex min-w-0 flex-1 items-center gap-2">
+                  <input
+                    type="checkbox"
+                    className="size-4 accent-violet-500"
+                    checked={at >= 0}
+                    disabled={at < 0 && widget.columns.length >= 12}
+                    onChange={(e) =>
+                      onChange({
+                        columns: e.target.checked
+                          ? [...widget.columns, p.api_name] // a ticked column goes last
+                          : widget.columns.filter((c) => c !== p.api_name),
+                      })
+                    }
+                  />
+                  <span className="truncate">{p.label || p.api_name}</span>
+                </label>
+                {at >= 0 && (
+                  <>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="size-6"
+                      disabled={at === 0}
+                      aria-label={`Move ${p.label || p.api_name} left`}
+                      title="Move left (earlier column)"
+                      onClick={() => move(-1)}
+                    >
+                      <ArrowUp className="size-3.5" />
+                    </Button>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="size-6"
+                      disabled={at === widget.columns.length - 1}
+                      aria-label={`Move ${p.label || p.api_name} right`}
+                      title="Move right (later column)"
+                      onClick={() => move(1)}
+                    >
+                      <ArrowDown className="size-3.5" />
+                    </Button>
+                  </>
+                )}
+              </div>
+            )
+          })}
         </div>
       </Field>
       <div className="grid grid-cols-[1fr_auto] items-end gap-2">

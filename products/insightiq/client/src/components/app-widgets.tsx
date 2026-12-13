@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { Link } from "react-router"
 import ReactGridLayout, { useContainerWidth, type Layout } from "react-grid-layout"
-import { ArrowDown, ArrowUp, GripVertical, LayoutDashboard, Trash2 } from "lucide-react"
+import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, GripVertical, LayoutDashboard, Trash2 } from "lucide-react"
 import "react-grid-layout/css/styles.css"
 import "react-resizable/css/styles.css"
 
@@ -281,12 +281,56 @@ function FilterView({
   )
 }
 
+/** The widgets in reading order: top to bottom, then left to right (as they stack on a narrow screen). */
+const readingOrder = (widgets: AppWidget[]) =>
+  [...widgets].sort((a, b) => a.layout.y - b.layout.y || a.layout.x - b.layout.x)
+
+const overlaps = (a: AppLayout, b: AppLayout) =>
+  a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+
+/**
+ * Moves a widget one place up or down in reading order: it takes the place of the widget before (or after) it,
+ * which goes right below it; then every widget slides up as far as it can without overlapping another.
+ */
+export function moveWidget(widgets: AppWidget[], id: string, dir: -1 | 1): AppWidget[] {
+  const order = readingOrder(widgets)
+  const at = order.findIndex((w) => w.id === id)
+  const [upper, lower] = dir === -1 ? [order[at - 1], order[at]] : [order[at], order[at + 1]]
+  if (at < 0 || !upper || !lower) return widgets
+  // the lower widget takes the upper one's place; the upper one goes right below it
+  const placed: Record<string, AppLayout> = {
+    [lower.id]: { ...lower.layout, x: upper.layout.x, y: upper.layout.y },
+    [upper.id]: { ...upper.layout, x: lower.layout.x, y: upper.layout.y + lower.layout.h },
+  }
+  if (placed[lower.id]!.x + placed[lower.id]!.w > 12) placed[lower.id]!.x = 12 - placed[lower.id]!.w
+  if (placed[upper.id]!.x + placed[upper.id]!.w > 12) placed[upper.id]!.x = 12 - placed[upper.id]!.w
+  // the swapped pair first, then the others in reading order: each pushed down below what it overlaps
+  const queue = [lower.id, upper.id, ...order.filter((w) => w.id !== lower.id && w.id !== upper.id).map((w) => w.id)]
+  const byId = new Map(widgets.map((w) => [w.id, w]))
+  const done: AppLayout[] = []
+  const out: Record<string, AppLayout> = {}
+  for (const wid of queue) {
+    const l = { ...(placed[wid] ?? byId.get(wid)!.layout) }
+    while (done.some((d) => overlaps(d, l))) l.y++
+    done.push(l)
+    out[wid] = l
+  }
+  // compact: slide each widget up (top ones first) while nothing is in the way
+  for (const l of [...done].sort((a, b) => a.y - b.y)) {
+    while (l.y > 0 && !done.some((d) => d !== l && overlaps(d, { ...l, y: l.y - 1 }))) l.y--
+  }
+  return widgets.map((w) => ({ ...w, layout: out[w.id]! }))
+}
+
 function WidgetFrame({
   widget,
   editable,
   selected,
   onSelect,
   onRemove,
+  onMove,
+  first = false,
+  last = false,
   children,
 }: {
   widget: AppWidget
@@ -294,6 +338,9 @@ function WidgetFrame({
   selected: boolean
   onSelect?: () => void
   onRemove?: () => void
+  onMove?: (dir: -1 | 1) => void
+  first?: boolean
+  last?: boolean
   children: ReactNode
 }) {
   const title = widget.title || (widget.kind === "filter" ? widget.property : widget.kind === "table" ? "" : "")
@@ -326,6 +373,23 @@ function WidgetFrame({
           >
             {title || <span className="text-muted-foreground font-normal italic">Untitled {widget.kind}</span>}
           </span>
+          {editable &&
+            onMove &&
+            ([-1, 1] as const).map((dir) => (
+              <Button
+                key={dir}
+                variant="ghost"
+                size="icon"
+                className="size-6"
+                disabled={dir === -1 ? first : last}
+                aria-label={dir === -1 ? "Move widget up" : "Move widget down"}
+                title={dir === -1 ? "Move up (before the widget above)" : "Move down (after the widget below)"}
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={() => onMove(dir)}
+              >
+                {dir === -1 ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+              </Button>
+            ))}
           {editable && (
             <Button
               variant="ghost"
@@ -354,6 +418,7 @@ export function AppCanvas({
   onSelect,
   onLayout,
   onRemove,
+  onMove,
   canOpen,
 }: {
   widgets: AppWidget[]
@@ -363,6 +428,8 @@ export function AppCanvas({
   onSelect?: (id: string) => void
   onLayout?: (layouts: Record<string, AppLayout>) => void
   onRemove?: (id: string) => void
+  /** move a widget one place up or down in reading order (the editor's arrows) */
+  onMove?: (id: string, dir: -1 | 1) => void
   canOpen: boolean
 }) {
   const { width, containerRef, mounted } = useContainerWidth()
@@ -378,6 +445,7 @@ export function AppCanvas({
       })),
     [widgets],
   )
+  const order = readingOrder(widgets).map((w) => w.id)
   const render = (w: AppWidget) => (
     <WidgetFrame
       widget={w}
@@ -385,6 +453,9 @@ export function AppCanvas({
       selected={editable && selected === w.id}
       onSelect={() => onSelect?.(w.id)}
       onRemove={() => onRemove?.(w.id)}
+      onMove={onMove && ((dir) => onMove(w.id, dir))}
+      first={order[0] === w.id}
+      last={order.at(-1) === w.id}
     >
       {w.kind === "table" ? (
         <TableView widget={w} set={tableSet(w, widgets, values, byName)} byName={byName} canOpen={canOpen} />
@@ -419,13 +490,11 @@ export function AppCanvas({
         </div>
       ) : !mounted ? null : narrow ? (
         <div className="grid gap-3">
-          {[...widgets]
-            .sort((a, b) => a.layout.y - b.layout.y || a.layout.x - b.layout.x)
-            .map((w) => (
-              <div key={w.id} style={{ height: w.layout.h * ROW_HEIGHT + (w.layout.h - 1) * MARGIN }}>
-                {render(w)}
-              </div>
-            ))}
+          {readingOrder(widgets).map((w) => (
+            <div key={w.id} style={{ height: w.layout.h * ROW_HEIGHT + (w.layout.h - 1) * MARGIN }}>
+              {render(w)}
+            </div>
+          ))}
         </div>
       ) : (
         <ReactGridLayout
