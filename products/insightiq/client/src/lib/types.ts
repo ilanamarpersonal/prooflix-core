@@ -400,12 +400,42 @@ export interface AppFilterWidget extends AppWidgetBase {
   targets: string[]
 }
 
+export type AppMetric = "count" | "sum" | "avg" | "min" | "max"
+export type AppBucket = "none" | "day" | "week" | "month" | "quarter" | "year"
+export type AppChartKind = "bar" | "horizontal_bar" | "line" | "area" | "pie" | "donut"
+
+/** What a number or a chart measures over its set's last step: a count, or a property's sum, avg, min or max */
+interface AppMeasure {
+  set: ObjectSetDef
+  metric: AppMetric
+  /** the property summed (averaged…); empty for a count */
+  property: string
+}
+
+/** One value over an object set: a count, or a property's sum, average, minimum or maximum */
+export interface AppMetricWidget extends AppWidgetBase, AppMeasure {
+  kind: "metric"
+}
+
+/** That value per group (a property's values, or a date's day…year) as a chart */
+export interface AppChartWidget extends AppWidgetBase, AppMeasure {
+  kind: "chart"
+  chart: AppChartKind
+  /** a property of the last step's type, or Type.property of an earlier step's */
+  group_by: string
+  bucket: AppBucket
+  /** the top groups by value (time buckets: in time order) */
+  limit: number
+}
+
 export interface AppTextWidget extends AppWidgetBase {
   kind: "text"
   text: string
 }
 
-export type AppWidget = AppTableWidget | AppFilterWidget | AppTextWidget
+export type AppWidget = AppTableWidget | AppMetricWidget | AppChartWidget | AppFilterWidget | AppTextWidget
+/** The widgets that run an object set: a filter can narrow them */
+export type AppSetWidget = AppTableWidget | AppMetricWidget | AppChartWidget
 
 export interface AppDef {
   widgets: AppWidget[]
@@ -420,6 +450,16 @@ export interface SavedApp {
   app: AppDef
   created: string
   updated: string
+}
+
+export interface AppAggregate {
+  type: string
+  metric: AppMetric
+  property: string
+  unit: string
+  /** the groups before the limit */
+  groups_total: number
+  rows: { group: string; value: number | null }[]
 }
 
 export interface AppTablePage {

@@ -10,9 +10,11 @@ object set)::
          "set": {"type": "Customer", "steps": [{"link": "accounts"}]}, "columns": ["balance", "status"],
          "sort": "balance", "desc": true, "page_size": 25}]}
 
-A **table** shows an object set's last step; a **filter** narrows the tables it targets (a value from a
-list, a text search, or a number range on one property of a type in their chain); **text** is a heading
-or a note. The definition holds no data and no code: the widgets run through the object API with the
+A **table** shows an object set's last step; a **number** one value over it (a count, or a sum, average,
+minimum or maximum of a property); a **chart** that value per group (a property's values, or a date's
+day, week, month, quarter or year) as bars, a line, an area or a pie; a **filter** narrows the widgets it
+targets (a value from a list, a text search, or a number range on one property of a type in their chain);
+**text** is a heading or a note. The definition holds no data and no code: the widgets run through the object API with the
 viewer's own access (row rules, masking, links), so sharing an app shares only its layout.
 """
 
@@ -22,12 +24,15 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-from .object_sets import ObjectSet
+from .object_sets import BUCKETS, MAX_GROUPS, METRICS, ObjectSet
 from .ontology import FIELD_NAME, TYPE_NAME
 
 MAX_WIDGETS = 40
 MAX_COLUMNS = 12
 WIDGET_ID = r"^[a-z][a-z0-9_-]{0,31}$"
+# a property of the last step's type, or Type.property of a type an earlier step reached it from
+GROUP_BY = r"^([A-Z][A-Za-z0-9]{0,63}\.)?[a-z][A-Za-z0-9_]{0,63}$"
+CHART_KINDS = ("bar", "horizontal_bar", "line", "area", "pie", "donut")
 
 
 class Layout(BaseModel):
@@ -68,12 +73,40 @@ class FilterWidget(_Widget):
     targets: list[Annotated[str, Field(pattern=WIDGET_ID)]] = Field(default=[], max_length=MAX_WIDGETS)
 
 
+class _Measure(BaseModel):
+    """What a number or a chart measures over its set's last step: count, or a property's sum, avg, min, max."""
+
+    set: ObjectSet
+    metric: Literal[METRICS] = "count"  # type: ignore[valid-type]
+    property: str = Field("", pattern=r"^(|[a-z][A-Za-z0-9_]{0,63})$")
+
+    @model_validator(mode="after")
+    def _needs_property(self):
+        if self.metric != "count" and not self.property:
+            raise ValueError(f"{self.metric} needs a property to {self.metric}")
+        return self
+
+
+class MetricWidget(_Widget, _Measure):
+    kind: Literal["metric"]
+
+
+class ChartWidget(_Widget, _Measure):
+    kind: Literal["chart"]
+    chart: Literal[CHART_KINDS] = "bar"  # type: ignore[valid-type]
+    group_by: str = Field(pattern=GROUP_BY)
+    bucket: Literal[BUCKETS] = "none"  # type: ignore[valid-type]
+    limit: int = Field(10, ge=1, le=MAX_GROUPS)  # the top groups by value (time buckets: in time order)
+
+
 class TextWidget(_Widget):
     kind: Literal["text"]
     text: str = Field("", max_length=4000)
 
 
-Widget = Annotated[TableWidget | FilterWidget | TextWidget, Field(discriminator="kind")]
+Widget = Annotated[TableWidget | MetricWidget | ChartWidget | FilterWidget | TextWidget, Field(discriminator="kind")]
+# the widgets that run an object set, so a filter can narrow them
+MEASURED = ("table", "metric", "chart")
 
 
 class AppDef(BaseModel):
@@ -85,10 +118,11 @@ class AppDef(BaseModel):
         dup = sorted({i for i in ids if ids.count(i) > 1})
         if dup:
             raise ValueError(f"widget ids must be unique: {', '.join(dup)}")
-        tables = {w.id for w in self.widgets if w.kind == "table"}
+        measured = {w.id for w in self.widgets if w.kind in MEASURED}
         for w in self.widgets:
             if w.kind == "filter":
-                bad = [t for t in w.targets if t not in tables]
+                bad = [t for t in w.targets if t not in measured]
                 if bad:
-                    raise ValueError(f"filter {w.id} targets {', '.join(bad)}, which isn't a table of this app")
+                    raise ValueError(f"filter {w.id} targets {', '.join(bad)}, which isn't a table, number or chart "
+                                     "of this app")
         return self

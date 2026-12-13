@@ -975,6 +975,39 @@ def run_app_table(body: AppRunIn, request: Request, engine: _Engine = Depends(_e
     return {"type": t.api_name, "objects": objects, "more": len(rows) > body.limit, "total": total}
 
 
+class AppAggregateIn(BaseModel):
+    set: dict
+    metric: str = "count"
+    property: str = Field("", max_length=64)
+    group_by: str = Field("", max_length=130)
+    bucket: str = "none"
+    order: str = "value_desc"
+    limit: int = Field(10, ge=1, le=object_sets.MAX_GROUPS)
+
+
+@router.post("/apps/aggregate")
+def app_aggregate(body: AppAggregateIn, request: Request, engine: _Engine = Depends(_engine)) -> dict:
+    """A number's or a chart's values over a set's last step (the app's filters in it): one row, or one per group.
+    Sensitive properties can't be grouped or measured, whoever looks."""
+    s = _parse_set(body.set)
+    stages, visible = _compile(request, s, engine.tables)
+    t = visible[stages[-1]["type"]]
+    try:
+        sql = object_sets.aggregate_sql(stages, [visible[st["type"]] for st in stages], group_by=body.group_by,
+                                        bucket=body.bucket, split_by="", metric=body.metric, prop=body.property,
+                                        order=body.order, limit=body.limit)
+    except object_sets.SetError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from None
+    try:
+        rows = engine.run(sql)
+    except CheckFailed as e:
+        raise _fail(e, "The values can't load") from None
+    unit = next((p.unit for p in t.properties if p.api_name == body.property), "") if body.property else ""
+    return {"type": t.api_name, "metric": body.metric, "property": body.property, "unit": unit or "",
+            "groups_total": int(rows[0][3]) if rows else 0,
+            "rows": [{"group": str(g), "value": None if v is None else round(float(v), 2)} for g, _, v, _ in rows]}
+
+
 class AppValuesIn(BaseModel):
     type: str = Field(pattern=ontology.TYPE_NAME)
     property: str = Field(pattern=ontology.FIELD_NAME)

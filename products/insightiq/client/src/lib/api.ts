@@ -2,7 +2,10 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { request } from "@prooflix/ui/app/request"
 
 import type {
+  AppAggregate,
+  AppBucket,
   AppDef,
+  AppMetric,
   AppTablePage,
   SavedApp,
   AssistReply,
@@ -177,6 +180,8 @@ export const api = {
   deleteApp: (id: number) => request<void>(`/ontology/apps/${id}`, { method: "DELETE" }),
   appTable: (body: { set: ObjectSetDef; limit: number; offset: number; sort: string; desc: boolean }) =>
     request<AppTablePage>("/ontology/apps/run", { method: "POST", ...json(body) }),
+  appAggregate: (body: AppAggregateIn) =>
+    request<AppAggregate>("/ontology/apps/aggregate", { method: "POST", ...json(body) }),
   appValues: (type: string, property: string) =>
     request<{ values: { value: string; count: number }[]; more: boolean }>("/ontology/apps/values", {
       method: "POST",
@@ -305,6 +310,24 @@ export const useAppTable = (body: { set: ObjectSetDef; limit: number; offset: nu
     queryKey: ["ontology", "apps", "run", body],
     queryFn: () => api.appTable(body),
     placeholderData: keepPreviousData,
+  })
+/** What a number or a chart asks for: one row, or one per group of group_by */
+export interface AppAggregateIn {
+  set: ObjectSetDef
+  metric: AppMetric
+  property: string
+  group_by?: string
+  bucket?: AppBucket
+  order?: "value_desc" | "label"
+  limit?: number
+}
+
+export const useAppAggregate = (body: AppAggregateIn, enabled = true) =>
+  useQuery({
+    queryKey: ["ontology", "apps", "aggregate", body],
+    queryFn: () => api.appAggregate(body),
+    placeholderData: keepPreviousData,
+    enabled,
   })
 export const useAppValues = (type: string, property: string) =>
   useQuery({

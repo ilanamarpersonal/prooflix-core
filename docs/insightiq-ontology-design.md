@@ -536,7 +536,10 @@ Not built: functions as computed properties in object sets and search, scheduled
   Workshop. An app is a grid of **widgets** (12 columns, rows of 40 px) that its builder drags and resizes
   (`react-grid-layout`, MIT): a **table** of an object set's last step (columns, sort, rows per page), a
   **filter** on one property of a type (a value from a list of its 50 most common values, a text search,
-  or a number range) that narrows the tables it targets on their step of that type, and **text**.
+  or a number range) that narrows the widgets it targets on their step of that type, a **number** (a count, or a
+  property's sum, average, minimum or maximum, over an object set), a **chart** (that value per group, a property or
+  a date per day…year, as bars, a line, an area or a pie; `object_sets.aggregate_sql`, as AI Assist's charts) and
+  **text**.
 - **Saved like object sets**: in the object model's database (`prooflix_app`), private or shared, changed
   only by the owner or an admin, saves and deletes audited. The definition (`object_apps.AppDef`) holds
   layout and object sets only, no data and no code; references between widgets are checked on save.

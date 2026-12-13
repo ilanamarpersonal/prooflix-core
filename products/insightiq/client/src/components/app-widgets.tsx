@@ -5,16 +5,20 @@ import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, GripVertical, LayoutDashboa
 import "react-grid-layout/css/styles.css"
 import "react-resizable/css/styles.css"
 
+import { DataChart } from "@prooflix/ui/app/data-chart"
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { Button } from "@prooflix/ui/components/ui/button"
 import { Input } from "@prooflix/ui/components/ui/input"
 import { Skeleton } from "@prooflix/ui/components/ui/skeleton"
 import { show } from "@/components/ontology-ui"
 import { selectClass } from "@/components/set-filters"
-import { useAppTable, useAppValues } from "@/lib/api"
+import { useAppAggregate, useAppTable, useAppValues } from "@/lib/api"
 import type {
+  AppChartWidget,
   AppFilterWidget,
   AppLayout,
+  AppMetricWidget,
+  AppSetWidget,
   AppTableWidget,
   AppWidget,
   ObjectSetDef,
@@ -58,9 +62,9 @@ function clauses(f: AppFilterWidget, v: FilterValue | undefined): SetFilter[] {
   return out
 }
 
-/** A table's set with the app's filters in it: each on the last step of the filter's type. */
+/** A table's (number's, chart's) set with the app's filters in it: each on the last step of the filter's type. */
 export function tableSet(
-  table: AppTableWidget,
+  table: AppSetWidget,
   widgets: AppWidget[],
   values: Record<string, FilterValue>,
   byName: Map<string, PublishedType>,
@@ -199,6 +203,90 @@ function TableView({
           Next
         </Button>
       </div>
+    </div>
+  )
+}
+
+const METRIC_LABEL = { count: "Count", sum: "Sum", avg: "Average", min: "Minimum", max: "Maximum" } as const
+
+/** What a number or a chart measures, in words: "Sum of balance", "Count of Accounts" */
+export function measureLabel(w: AppMetricWidget | AppChartWidget, byName: Map<string, PublishedType>) {
+  const t = byName.get(chainOf(w.set, byName).at(-1) ?? "")
+  if (w.metric === "count") return `Count of ${t?.plural || t?.api_name || "objects"}`
+  const p = t?.properties.find((x) => x.api_name === w.property)
+  return `${METRIC_LABEL[w.metric]} of ${p?.label || w.property}`
+}
+
+const big = (v: number | null | undefined) =>
+  v == null ? "–" : v.toLocaleString(undefined, { maximumFractionDigits: Math.abs(v) < 100 ? 2 : 0 })
+
+function MetricView({
+  widget,
+  set,
+  byName,
+}: {
+  widget: AppMetricWidget
+  set: ObjectSetDef
+  byName: Map<string, PublishedType>
+}) {
+  const r = useAppAggregate({ set, metric: widget.metric, property: widget.property })
+  if (r.error) return <ErrorAlert title="The number can't load" error={r.error} />
+  if (!r.data) return <Skeleton className="m-3 h-[calc(100%-1.5rem)]" />
+  const value = r.data.rows[0]?.value ?? (widget.metric === "count" || widget.metric === "sum" ? 0 : null)
+  return (
+    <div className={cn("flex min-h-0 flex-1 flex-col justify-center px-3 pb-3", r.isFetching && "opacity-60")}>
+      <span className="truncate text-3xl font-semibold tracking-tight tabular-nums" title={String(value ?? "")}>
+        {big(value)}
+        {r.data.unit && <span className="text-muted-foreground ml-1 text-base font-normal">{r.data.unit}</span>}
+      </span>
+      <span className="text-muted-foreground truncate text-xs">{measureLabel(widget, byName)}</span>
+    </div>
+  )
+}
+
+function ChartView({
+  widget,
+  set,
+  byName,
+}: {
+  widget: AppChartWidget
+  set: ObjectSetDef
+  byName: Map<string, PublishedType>
+}) {
+  const r = useAppAggregate(
+    {
+      set,
+      metric: widget.metric,
+      property: widget.property,
+      group_by: widget.group_by,
+      bucket: widget.bucket,
+      order: widget.bucket === "none" ? "value_desc" : "label",
+      limit: widget.limit,
+    },
+    !!widget.group_by,
+  )
+  const data = useMemo(
+    () =>
+      r.data && {
+        kind: widget.chart,
+        title: `${measureLabel(widget, byName)} by ${widget.group_by.replace(".", " ")}${
+          widget.bucket === "none" ? "" : ` (${widget.bucket})`
+        }`,
+        labels: r.data.rows.map((x) => x.group),
+        series: [{ name: measureLabel(widget, byName), values: r.data.rows.map((x) => x.value) }],
+        unit: r.data.unit,
+        more: Math.max(0, r.data.groups_total - r.data.rows.length),
+      },
+    [r.data, widget, byName],
+  )
+  if (!widget.group_by) return <p className="text-muted-foreground p-3 text-sm">Choose what to group by.</p>
+  if (r.error) return <ErrorAlert title="The chart can't load" error={r.error} />
+  if (!data) return <Skeleton className="m-3 h-[calc(100%-1.5rem)]" />
+  if (data.labels.length === 0) return <p className="text-muted-foreground p-3 text-sm">No objects.</p>
+  return (
+    <div className={cn("min-h-0 flex-1 overflow-auto px-1 pb-1", r.isFetching && "opacity-60")}>
+      {/* the chart's own kind switcher stays: viewers may look at it another way (not saved) */}
+      <DataChart key={widget.chart} data={data} className="rounded-none border-0 bg-none p-2 shadow-none" />
     </div>
   )
 }
@@ -440,8 +528,8 @@ export function AppCanvas({
       widgets.map((w) => ({
         i: w.id,
         ...w.layout,
-        minW: w.kind === "table" ? 3 : 2,
-        minH: w.kind === "table" ? 4 : w.kind === "filter" ? 2 : 1,
+        minW: w.kind === "table" || w.kind === "chart" ? 3 : 2,
+        minH: w.kind === "table" || w.kind === "chart" ? 4 : w.kind === "filter" || w.kind === "metric" ? 2 : 1,
       })),
     [widgets],
   )
@@ -459,6 +547,10 @@ export function AppCanvas({
     >
       {w.kind === "table" ? (
         <TableView widget={w} set={tableSet(w, widgets, values, byName)} byName={byName} canOpen={canOpen} />
+      ) : w.kind === "metric" ? (
+        <MetricView widget={w} set={tableSet(w, widgets, values, byName)} byName={byName} />
+      ) : w.kind === "chart" ? (
+        <ChartView widget={w} set={tableSet(w, widgets, values, byName)} byName={byName} />
       ) : w.kind === "filter" ? (
         <FilterView
           widget={w}

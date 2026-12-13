@@ -18,6 +18,10 @@ TABLE = {"id": "accounts", "kind": "table", "title": "Accounts", "layout": {"x":
          "desc": True}
 FILTER = {"id": "city", "kind": "filter", "title": "City", "layout": {"x": 0, "y": 0, "w": 3, "h": 2},
           "type": "Customer", "property": "city", "control": "select", "targets": ["accounts"]}
+TOTAL = {"id": "total", "kind": "metric", "title": "Balance", "layout": {"x": 3, "y": 0, "w": 3, "h": 2},
+         "set": {"type": "Customer", "steps": [{"link": "accounts"}]}, "metric": "sum", "property": "balance"}
+CHART = {"id": "cities", "kind": "chart", "title": "Accounts by city", "layout": {"x": 0, "y": 10, "w": 6, "h": 6},
+         "set": {"type": "Customer", "steps": [{"link": "accounts"}]}, "group_by": "Customer.city", "chart": "pie"}
 APP = {"widgets": [FILTER, TABLE, {"id": "note", "kind": "text", "text": "Big accounts first"}]}
 
 
@@ -40,8 +44,17 @@ def test_app_definitions_are_checked():
     assert len(object_apps.AppDef.model_validate(APP).widgets) == 3
     with pytest.raises(ValueError, match="unique"):
         object_apps.AppDef.model_validate({"widgets": [TABLE, TABLE]})
-    with pytest.raises(ValueError, match="isn't a table"):
+    with pytest.raises(ValueError, match="isn't a table, number or chart"):
         object_apps.AppDef.model_validate({"widgets": [FILTER]})
+    # a filter narrows numbers and charts too
+    assert len(object_apps.AppDef.model_validate({"widgets": [FILTER | {"targets": ["total", "cities"]}, TOTAL,
+                                                               CHART]}).widgets) == 3
+    with pytest.raises(ValueError, match="sum needs a property"):
+        object_apps.AppDef.model_validate({"widgets": [TOTAL | {"property": ""}]})
+    with pytest.raises(ValueError):
+        object_apps.AppDef.model_validate({"widgets": [CHART | {"chart": "radar"}]})
+    with pytest.raises(ValueError):
+        object_apps.AppDef.model_validate({"widgets": [CHART | {"group_by": "city; DROP TABLE x"}]})
     with pytest.raises(ValueError, match="12 columns"):
         object_apps.AppDef.model_validate({"widgets": [TABLE | {"layout": {"x": 8, "w": 6}}]})
     with pytest.raises(ValueError):
@@ -73,6 +86,31 @@ def test_apps_run_with_the_viewers_access(client):
     assert {o["properties"]["email"] for o in customers} == {ontology.MASK}
     assert c.post("/api/ontology/apps/run", json={"set": {"type": "Customer"}, "sort": "email"}).status_code == 422
     assert c.post("/api/ontology/apps/values", json={"type": "Customer", "property": "email"}).status_code == 422
+
+
+def test_numbers_and_charts_aggregate_with_the_viewers_access(client):
+    c = client
+    _login(c, "ann")
+    accounts = {"type": "Customer", "steps": [{"link": "accounts"}]}
+    total = c.post("/api/ontology/apps/aggregate", json={"set": accounts, "metric": "sum", "property": "balance"})
+    assert total.json()["rows"] == [{"group": "All", "value": 115150.0}]
+    count = c.post("/api/ontology/apps/aggregate", json={"set": accounts}).json()
+    assert count["rows"] == [{"group": "All", "value": 4.0}] and count["type"] == "Account"
+
+    # a chart: accounts per their customer's city, biggest first; a filter is in the set
+    by_city = c.post("/api/ontology/apps/aggregate", json={"set": accounts, "group_by": "Customer.city"}).json()
+    assert by_city["rows"] == [{"group": "Haifa", "value": 3.0}, {"group": "Eilat", "value": 1.0}]
+    haifa = accounts | {"filters": [{"property": "city", "op": "in", "value": ["Haifa"]}]}
+    biggest = c.post("/api/ontology/apps/aggregate", json={"set": haifa, "metric": "max", "property": "balance",
+                                                            "group_by": "Customer.city"}).json()
+    assert biggest["rows"] == [{"group": "Haifa", "value": 25000.0}] and biggest["groups_total"] == 1
+
+    # checked: a sum needs a property, sensitive properties are neither grouped nor measured
+    assert c.post("/api/ontology/apps/aggregate", json={"set": accounts, "metric": "sum"}).status_code == 422
+    assert c.post("/api/ontology/apps/aggregate", json={"set": {"type": "Customer"},
+                                                        "group_by": "email"}).status_code == 422
+    _login(c, "dana")  # no Studio tab
+    assert c.post("/api/ontology/apps/aggregate", json={"set": accounts}).status_code == 403
 
 
 def test_apps_are_private_or_shared(client):

@@ -4,7 +4,9 @@ import { useMutation, useQueryClient } from "@tanstack/react-query"
 import {
   ArrowDown,
   ArrowUp,
+  ChartColumn,
   Filter,
+  Hash,
   LayoutDashboard,
   Pencil,
   Plus,
@@ -26,14 +28,20 @@ import { Card, CardContent } from "@prooflix/ui/components/ui/card"
 import { Input } from "@prooflix/ui/components/ui/input"
 import { Skeleton } from "@prooflix/ui/components/ui/skeleton"
 import { Textarea } from "@prooflix/ui/components/ui/textarea"
-import { AppCanvas, chainOf, moveWidget, PAGE_SIZES, ROW_HEIGHT } from "@/components/app-widgets"
+import { AppCanvas, chainOf, measureLabel, moveWidget, PAGE_SIZES, ROW_HEIGHT } from "@/components/app-widgets"
 import { TypeAvatar } from "@/components/ontology-ui"
 import { Filters, selectClass } from "@/components/set-filters"
 import { api, useApp, useApps, useAppTypes } from "@/lib/api"
 import type {
+  AppBucket,
+  AppChartKind,
+  AppChartWidget,
   AppDef,
   AppFilterWidget,
   AppLayout,
+  AppMetric,
+  AppMetricWidget,
+  AppSetWidget,
   AppTableWidget,
   AppTextWidget,
   AppWidget,
@@ -75,7 +83,7 @@ export function AppsPage() {
     <div>
       <PageHeader
         title="Studio"
-        description="Pages built without code on your objects: tables, filters and notes on a grid you arrange. Everyone who opens an app sees the data their own access allows."
+        description="Pages built without code on your objects: tables, numbers, charts, filters and notes on a grid you arrange. Everyone who opens an app sees the data their own access allows."
         actions={
           <Button asChild disabled={apps.data?.available === false}>
             <Link to="/studio/new">
@@ -104,46 +112,79 @@ export function AppsPage() {
         </div>
       )}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-        {apps.data?.apps.map((a) => {
-          const types = [...new Set(a.app.widgets.flatMap((w) => (w.kind === "table" ? [w.set.type] : [])))].slice(0, 4)
-          return (
-            <Link key={a.id} to={`/studio/${a.id}`} className="group">
-              <Card className="h-full transition-shadow group-hover:shadow-md">
-                <CardContent className="grid gap-3">
-                  <div className="flex items-start gap-3">
-                    <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-xl bg-cyan-600/10 text-cyan-700 dark:text-cyan-300">
-                      <LayoutDashboard className="size-5" />
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate font-semibold">{a.name}</span>
-                      <span className="text-muted-foreground line-clamp-2 text-sm">
-                        {a.description || `${a.app.widgets.length} widgets`}
-                      </span>
-                    </span>
-                    {a.shared && (
-                      <Badge variant="outline" className="gap-1">
-                        <Share2 className="size-3" /> shared
-                      </Badge>
-                    )}
-                  </div>
-                  <div className="text-muted-foreground flex items-center gap-2 text-xs">
-                    <span className="flex -space-x-1.5">
-                      {types.map((t) => (
-                        <TypeAvatar key={t} name={t} size="sm" />
-                      ))}
-                    </span>
-                    <span className="ml-auto">
-                      {a.owner ? `${a.owner} · ` : ""}
-                      {formatDateTime(a.updated)}
-                    </span>
-                  </div>
-                </CardContent>
-              </Card>
-            </Link>
-          )
-        })}
+        {apps.data?.apps.map((a) => (
+          <AppCard key={a.id} app={a} />
+        ))}
       </div>
     </div>
+  )
+}
+
+/** An app in the Studio list: opens it; its owner or an admin can delete it from here. */
+function AppCard({ app: a }: { app: SavedApp }) {
+  const qc = useQueryClient()
+  const canEdit = useCanEdit(a)
+  const remove = useMutation({
+    mutationFn: () => api.deleteApp(a.id),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["ontology", "apps"] }),
+  })
+  const types = [...new Set(a.app.widgets.flatMap((w) => ("set" in w ? [w.set.type] : [])))].slice(0, 4)
+  return (
+    <Link to={`/studio/${a.id}`} className={cn("group", remove.isPending && "pointer-events-none opacity-50")}>
+      <Card className="h-full transition-shadow group-hover:shadow-md">
+        <CardContent className="grid gap-3">
+          <div className="flex items-start gap-3">
+            <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-xl bg-cyan-600/10 text-cyan-700 dark:text-cyan-300">
+              <LayoutDashboard className="size-5" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate font-semibold">{a.name}</span>
+              <span className="text-muted-foreground line-clamp-2 text-sm">
+                {a.description || `${a.app.widgets.length} widgets`}
+              </span>
+            </span>
+            {a.shared && (
+              <Badge variant="outline" className="gap-1">
+                <Share2 className="size-3" /> shared
+              </Badge>
+            )}
+            {canEdit && (
+              <Button
+                variant="ghost"
+                size="icon"
+                className="text-muted-foreground hover:text-destructive -mt-1 -mr-2 size-7"
+                aria-label={`Delete the app ${a.name}`}
+                title="Delete app"
+                onClick={(e) => {
+                  e.preventDefault() // the card is a link: don't open the app
+                  e.stopPropagation()
+                  if (
+                    window.confirm(
+                      `Delete the app ${a.name}?${a.shared ? " It's shared: everyone loses it." : ""} This can't be undone.`,
+                    )
+                  )
+                    remove.mutate()
+                }}
+              >
+                <Trash2 className="size-4" />
+              </Button>
+            )}
+          </div>
+          {remove.error && <ErrorAlert title="The app can't be deleted" error={remove.error} />}
+          <div className="text-muted-foreground flex items-center gap-2 text-xs">
+            <span className="flex -space-x-1.5">
+              {types.map((t) => (
+                <TypeAvatar key={t} name={t} size="sm" />
+              ))}
+            </span>
+            <span className="ml-auto">
+              {a.owner ? `${a.owner} · ` : ""}
+              {formatDateTime(a.updated)}
+            </span>
+          </div>
+        </CardContent>
+      </Card>
+    </Link>
   )
 }
 
@@ -185,6 +226,28 @@ const nextId = (widgets: AppWidget[], kind: string) => {
 }
 
 const bottom = (widgets: AppWidget[]) => Math.max(0, ...widgets.map((w) => w.layout.y + w.layout.h))
+
+const isSetWidget = (w: AppWidget): w is AppSetWidget => w.kind === "table" || w.kind === "metric" || w.kind === "chart"
+
+/** What a chart can group by: the last step's properties, then those of the types the earlier steps reached */
+function groupChoices(set: AppSetWidget["set"], byName: Map<string, PublishedType>) {
+  const chain = chainOf(set, byName)
+  const out: { value: string; label: string; date: boolean }[] = []
+  chain.forEach((name, i) => {
+    const t = name ? byName.get(name) : undefined
+    if (!t) return
+    const own = i === chain.length - 1
+    for (const p of t.properties) {
+      if (p.sensitive || p.api_name === t.primary_key) continue
+      out.push({
+        value: own ? p.api_name : `${t.api_name}.${p.api_name}`,
+        label: own ? p.label || p.api_name : `${t.api_name} › ${p.label || p.api_name}`,
+        date: p.type === "date" || p.type === "timestamp",
+      })
+    }
+  })
+  return [...out.filter((c) => !c.value.includes(".")), ...out.filter((c) => c.value.includes("."))]
+}
 
 /** Building an app: add widgets, drag and resize them on the grid, set each one up on the right. */
 export function AppEditorPage() {
@@ -229,32 +292,50 @@ export function AppEditorPage() {
     if (!def) return
     const wid = nextId(def.widgets, kind)
     const y = bottom(def.widgets)
-    const tables = def.widgets.filter((w): w is AppTableWidget => w.kind === "table")
+    const tables = def.widgets.filter(isSetWidget)
+    // a number or a chart starts on the objects of the app's first table (else the first type)
+    const set = structuredClone(tables[0]?.set ?? { type: firstType?.api_name ?? "", filters: [], steps: [] })
     const widget: AppWidget =
-      kind === "table"
-        ? {
-            id: wid,
-            kind,
-            title: firstType ? firstType.plural || firstType.api_name : "",
-            layout: { x: 0, y, w: 12, h: 8 },
-            set: { type: firstType?.api_name ?? "", filters: [], steps: [] },
-            columns: [],
-            sort: "",
-            desc: false,
-            page_size: 25,
-          }
-        : kind === "filter"
+      kind === "metric"
+        ? { id: wid, kind, title: "", layout: { x: 0, y, w: 3, h: 3 }, set, metric: "count", property: "" }
+        : kind === "chart"
           ? {
               id: wid,
               kind,
               title: "",
-              layout: { x: 0, y, w: 3, h: 2 },
-              type: tables[0]?.set.type ?? firstType?.api_name ?? "",
+              layout: { x: 0, y, w: 6, h: 8 },
+              set,
+              metric: "count",
               property: "",
-              control: "select",
-              targets: tables.map((t) => t.id),
+              chart: "bar",
+              group_by: groupChoices(set, byName)[0]?.value ?? "",
+              bucket: "none",
+              limit: 10,
             }
-          : { id: wid, kind, title: "Heading", layout: { x: 0, y, w: 12, h: 2 }, text: "" }
+          : kind === "table"
+            ? {
+                id: wid,
+                kind,
+                title: firstType ? firstType.plural || firstType.api_name : "",
+                layout: { x: 0, y, w: 12, h: 8 },
+                set: { type: firstType?.api_name ?? "", filters: [], steps: [] },
+                columns: [],
+                sort: "",
+                desc: false,
+                page_size: 25,
+              }
+            : kind === "filter"
+              ? {
+                  id: wid,
+                  kind,
+                  title: "",
+                  layout: { x: 0, y, w: 3, h: 2 },
+                  type: tables[0]?.set.type ?? firstType?.api_name ?? "",
+                  property: "",
+                  control: "select",
+                  targets: tables.map((t) => t.id),
+                }
+              : { id: wid, kind, title: "Heading", layout: { x: 0, y, w: 12, h: 2 }, text: "" }
     if (widget.kind === "filter") {
       const t = byName.get(widget.type)
       widget.property = t?.properties.find((p) => p.api_name !== t.primary_key && !p.sensitive)?.api_name ?? ""
@@ -345,6 +426,12 @@ export function AppEditorPage() {
             <Button variant="outline" size="sm" disabled={!firstType} onClick={() => add("table")}>
               <Table2 /> Table
             </Button>
+            <Button variant="outline" size="sm" disabled={!firstType} onClick={() => add("metric")}>
+              <Hash /> Number
+            </Button>
+            <Button variant="outline" size="sm" disabled={!firstType} onClick={() => add("chart")}>
+              <ChartColumn /> Chart
+            </Button>
             <Button variant="outline" size="sm" disabled={!firstType} onClick={() => add("filter")}>
               <Filter /> Filter
             </Button>
@@ -393,7 +480,9 @@ export function AppEditorPage() {
                 {widget ? (
                   <>
                     <div className="flex items-center gap-2">
-                      <span className="text-sm font-semibold capitalize">{widget.kind}</span>
+                      <span className="text-sm font-semibold capitalize">
+                        {widget.kind === "metric" ? "number" : widget.kind}
+                      </span>
                       <span className="text-muted-foreground font-mono text-xs">{widget.id}</span>
                       <Button
                         variant="ghost"
@@ -416,10 +505,18 @@ export function AppEditorPage() {
                         onChange={(p) => update(widget.id, p)}
                       />
                     )}
+                    {(widget.kind === "metric" || widget.kind === "chart") && (
+                      <MeasureSettings
+                        widget={widget}
+                        types={types.data!}
+                        byName={byName}
+                        onChange={(p) => update(widget.id, p)}
+                      />
+                    )}
                     {widget.kind === "filter" && (
                       <FilterSettings
                         widget={widget}
-                        tables={def.widgets.filter((w): w is AppTableWidget => w.kind === "table")}
+                        tables={def.widgets.filter(isSetWidget)}
                         types={types.data!}
                         byName={byName}
                         onChange={(p) => update(widget.id, p)}
@@ -429,7 +526,7 @@ export function AppEditorPage() {
                   </>
                 ) : (
                   <p className="text-muted-foreground text-sm">
-                    Click a widget to set it up: which objects a table shows, what a filter narrows.
+                    Click a widget to set it up: which objects a table, number or chart shows, what a filter narrows.
                   </p>
                 )}
               </CardContent>
@@ -448,6 +545,86 @@ function Field({ label, children, hint }: { label: string; children: React.React
       {children}
       {hint && <span className="text-muted-foreground text-xs">{hint}</span>}
     </label>
+  )
+}
+
+/** Which objects a widget shows: a type, its filters, and the links followed from it (Search around) */
+function SetPicker({
+  set,
+  types,
+  byName,
+  onChange: setSet,
+}: {
+  set: AppSetWidget["set"]
+  types: PublishedType[]
+  byName: Map<string, PublishedType>
+  onChange: (next: AppSetWidget["set"]) => void
+}) {
+  const chain = chainOf(set, byName).map((n) => (n ? byName.get(n) : undefined))
+  const last = chain[chain.length - 1]
+  return (
+    <div className="grid gap-2">
+      <span className="text-sm font-medium">Objects</span>
+      <select
+        className={selectClass}
+        value={set.type}
+        aria-label="Start from"
+        onChange={(e) => setSet({ type: e.target.value, filters: [], steps: [] })}
+      >
+        {types.map((t) => (
+          <option key={t.api_name} value={t.api_name}>
+            {t.plural || t.api_name}
+          </option>
+        ))}
+      </select>
+      <Filters type={chain[0]} filters={set.filters} onChange={(filters) => setSet({ ...set, filters })} />
+      {set.steps.map((step, i) => (
+        <div key={i} className="grid gap-2 border-l-2 border-violet-400/60 pl-3">
+          <div className="flex items-center gap-1.5">
+            <Waypoints className="size-4 shrink-0 text-violet-500" />
+            <select
+              className={cn(selectClass, "min-w-0 flex-1")}
+              value={step.link}
+              aria-label="Search around"
+              onChange={(e) =>
+                setSet({ ...set, steps: [...set.steps.slice(0, i), { link: e.target.value, filters: [] }] })
+              }
+            >
+              {(chain[i]?.all_links ?? []).map((k) => (
+                <option key={k.name} value={k.name}>
+                  {k.name} → {k.target}
+                </option>
+              ))}
+            </select>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-7"
+              aria-label="Remove this step"
+              onClick={() => setSet({ ...set, steps: set.steps.slice(0, i) })}
+            >
+              <X />
+            </Button>
+          </div>
+          <Filters
+            type={chain[i + 1]}
+            filters={step.filters}
+            onChange={(filters) =>
+              setSet({ ...set, steps: set.steps.map((s, j) => (j === i ? { ...s, filters } : s)) })
+            }
+          />
+        </div>
+      ))}
+      <Button
+        variant="outline"
+        size="sm"
+        className="justify-self-start"
+        disabled={!last?.all_links.length || set.steps.length >= 4}
+        onClick={() => setSet({ ...set, steps: [...set.steps, { link: last!.all_links[0]!.name, filters: [] }] })}
+      >
+        <Waypoints /> Search around
+      </Button>
+    </div>
   )
 }
 
@@ -476,68 +653,7 @@ function TableSettings({
   }
   return (
     <>
-      <div className="grid gap-2">
-        <span className="text-sm font-medium">Objects</span>
-        <select
-          className={selectClass}
-          value={set.type}
-          aria-label="Start from"
-          onChange={(e) => setSet({ type: e.target.value, filters: [], steps: [] })}
-        >
-          {types.map((t) => (
-            <option key={t.api_name} value={t.api_name}>
-              {t.plural || t.api_name}
-            </option>
-          ))}
-        </select>
-        <Filters type={chain[0]} filters={set.filters} onChange={(filters) => setSet({ ...set, filters })} />
-        {set.steps.map((step, i) => (
-          <div key={i} className="grid gap-2 border-l-2 border-violet-400/60 pl-3">
-            <div className="flex items-center gap-1.5">
-              <Waypoints className="size-4 shrink-0 text-violet-500" />
-              <select
-                className={cn(selectClass, "min-w-0 flex-1")}
-                value={step.link}
-                aria-label="Search around"
-                onChange={(e) =>
-                  setSet({ ...set, steps: [...set.steps.slice(0, i), { link: e.target.value, filters: [] }] })
-                }
-              >
-                {(chain[i]?.all_links ?? []).map((k) => (
-                  <option key={k.name} value={k.name}>
-                    {k.name} → {k.target}
-                  </option>
-                ))}
-              </select>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-7"
-                aria-label="Remove this step"
-                onClick={() => setSet({ ...set, steps: set.steps.slice(0, i) })}
-              >
-                <X />
-              </Button>
-            </div>
-            <Filters
-              type={chain[i + 1]}
-              filters={step.filters}
-              onChange={(filters) =>
-                setSet({ ...set, steps: set.steps.map((s, j) => (j === i ? { ...s, filters } : s)) })
-              }
-            />
-          </div>
-        ))}
-        <Button
-          variant="outline"
-          size="sm"
-          className="justify-self-start"
-          disabled={!last?.all_links.length || set.steps.length >= 4}
-          onClick={() => setSet({ ...set, steps: [...set.steps, { link: last!.all_links[0]!.name, filters: [] }] })}
-        >
-          <Waypoints /> Search around
-        </Button>
-      </div>
+      <SetPicker set={set} types={types} byName={byName} onChange={setSet} />
       <Field
         label="Columns"
         hint="None ticked: the first four. Ticked ones show in this order: move them with the arrows. At most 12."
@@ -638,6 +754,165 @@ function TableSettings({
   )
 }
 
+const METRICS: { value: AppMetric; label: string }[] = [
+  { value: "count", label: "Count of objects" },
+  { value: "sum", label: "Sum of a property" },
+  { value: "avg", label: "Average of a property" },
+  { value: "min", label: "Minimum of a property" },
+  { value: "max", label: "Maximum of a property" },
+]
+const CHART_KINDS: { value: AppChartKind; label: string }[] = [
+  { value: "bar", label: "Bar" },
+  { value: "horizontal_bar", label: "Horizontal bar" },
+  { value: "line", label: "Line" },
+  { value: "area", label: "Area" },
+  { value: "pie", label: "Pie" },
+  { value: "donut", label: "Donut" },
+]
+const BUCKETS: { value: AppBucket; label: string }[] = [
+  { value: "none", label: "Each value" },
+  { value: "day", label: "Day" },
+  { value: "week", label: "Week" },
+  { value: "month", label: "Month" },
+  { value: "quarter", label: "Quarter" },
+  { value: "year", label: "Year" },
+]
+const NUMERIC = new Set([undefined, "auto", "integer", "number", "decimal"])
+
+/** A number's or a chart's settings: its objects, what it measures and (a chart) how it groups and draws them */
+function MeasureSettings({
+  widget,
+  types,
+  byName,
+  onChange,
+}: {
+  widget: AppMetricWidget | AppChartWidget
+  types: PublishedType[]
+  byName: Map<string, PublishedType>
+  onChange: (p: Partial<Omit<AppChartWidget, "kind" | "id">>) => void
+}) {
+  const last = byName.get(chainOf(widget.set, byName).at(-1) ?? "")
+  // sum, average, min and max take a number: the last step's properties that aren't sensitive or text
+  const measurable = (last?.properties ?? []).filter(
+    (p) => !p.sensitive && p.api_name !== last?.primary_key && NUMERIC.has(p.type),
+  )
+  const groups = groupChoices(widget.set, byName)
+  const date = groups.find((g) => g.value === (widget.kind === "chart" ? widget.group_by : ""))?.date ?? false
+  // a new last type: measure and group by its own properties
+  const setSet = (next: AppSetWidget["set"]) => {
+    const same = chainOf(next, byName).at(-1) === last?.api_name
+    if (same) return onChange({ set: next })
+    onChange({
+      set: next,
+      metric: "count",
+      property: "",
+      ...(widget.kind === "chart"
+        ? { group_by: groupChoices(next, byName)[0]?.value ?? "", bucket: "none" as const }
+        : {}),
+    })
+  }
+  return (
+    <>
+      <SetPicker set={widget.set} types={types} byName={byName} onChange={setSet} />
+      <Field label="Measure" hint={measureLabel(widget, byName)}>
+        <select
+          className={selectClass}
+          value={widget.metric}
+          onChange={(e) => {
+            const metric = e.target.value as AppMetric
+            onChange({
+              metric,
+              property: metric === "count" ? "" : widget.property || measurable[0]?.api_name || "",
+            })
+          }}
+        >
+          {METRICS.map((m) => (
+            <option key={m.value} value={m.value} disabled={m.value !== "count" && measurable.length === 0}>
+              {m.label}
+            </option>
+          ))}
+        </select>
+      </Field>
+      {widget.metric !== "count" && (
+        <Field label="Property" hint="Numeric properties of the objects shown; sensitive ones can't be measured.">
+          <select
+            className={selectClass}
+            value={widget.property}
+            onChange={(e) => onChange({ property: e.target.value })}
+          >
+            {measurable.map((p) => (
+              <option key={p.api_name} value={p.api_name}>
+                {p.label || p.api_name}
+              </option>
+            ))}
+          </select>
+        </Field>
+      )}
+      {widget.kind === "chart" && (
+        <>
+          <Field label="Group by" hint="A property of these objects, or of the objects they were reached from.">
+            <select
+              className={selectClass}
+              value={widget.group_by}
+              onChange={(e) => {
+                const g = groups.find((x) => x.value === e.target.value)
+                onChange({ group_by: e.target.value, bucket: g?.date ? "month" : "none" })
+              }}
+            >
+              {groups.map((g) => (
+                <option key={g.value} value={g.value}>
+                  {g.label}
+                </option>
+              ))}
+            </select>
+          </Field>
+          {date && (
+            <Field label="Per">
+              <select
+                className={selectClass}
+                value={widget.bucket}
+                onChange={(e) => onChange({ bucket: e.target.value as AppBucket })}
+              >
+                {BUCKETS.map((b) => (
+                  <option key={b.value} value={b.value}>
+                    {b.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
+          <div className="grid grid-cols-2 gap-2">
+            <Field label="Chart">
+              <select
+                className={selectClass}
+                value={widget.chart}
+                onChange={(e) => onChange({ chart: e.target.value as AppChartKind })}
+              >
+                {CHART_KINDS.map((k) => (
+                  <option key={k.value} value={k.value}>
+                    {k.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label={widget.bucket === "none" ? "Top groups" : "Groups"}>
+              <select
+                className={selectClass}
+                value={widget.limit}
+                onChange={(e) => onChange({ limit: Number(e.target.value) })}
+              >
+                {[5, 10, 20, 30, 50].map((n) => (
+                  <option key={n}>{n}</option>
+                ))}
+              </select>
+            </Field>
+          </div>
+        </>
+      )}
+    </>
+  )
+}
+
 function FilterSettings({
   widget,
   tables,
@@ -646,7 +921,7 @@ function FilterSettings({
   onChange,
 }: {
   widget: AppFilterWidget
-  tables: AppTableWidget[]
+  tables: AppSetWidget[]
   types: PublishedType[]
   byName: Map<string, PublishedType>
   onChange: (p: Partial<AppFilterWidget>) => void
@@ -700,11 +975,13 @@ function FilterSettings({
         </select>
       </Field>
       <Field
-        label="Narrows these tables"
-        hint={`Only tables with a ${widget.type || "matching"} step can be narrowed.`}
+        label="Narrows these widgets"
+        hint={`Tables, numbers and charts with a ${widget.type || "matching"} step can be narrowed.`}
       >
         <div className="grid gap-1 rounded-md border p-2">
-          {tables.length === 0 && <span className="text-muted-foreground text-xs">Add a table first.</span>}
+          {tables.length === 0 && (
+            <span className="text-muted-foreground text-xs">Add a table, a number or a chart first.</span>
+          )}
           {tables.map((x) => {
             const fits = chainOf(x.set, byName).includes(widget.type)
             return (
