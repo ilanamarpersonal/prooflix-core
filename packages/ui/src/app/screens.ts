@@ -6,6 +6,7 @@ import {
   Database,
   DatabaseZap,
   FolderTree,
+  LayoutDashboard,
   Library,
   Network,
   Send,
@@ -195,6 +196,21 @@ export const SCREENS: Screen[] = [
       "How do I search for an object?",
       "How do I run an action on an object?",
       "What does fast search do?",
+    ],
+  },
+  {
+    id: "apps",
+    product: "insightiq",
+    group: "explore",
+    label: "Studio",
+    icon: LayoutDashboard,
+    color: "#0891B2",
+    home: "/studio",
+    prefixes: ["/studio", "/apps"], // /apps: its old name, redirected to /studio by InsightIQ's router
+    suggestions: [
+      "How do I build an app in Studio?",
+      "How do I add a filter that narrows a table?",
+      "How do I share an app with my team?",
     ],
   },
   {

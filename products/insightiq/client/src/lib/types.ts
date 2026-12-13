@@ -214,7 +214,7 @@ export interface AuditEvent {
 export interface SetFilter {
   property: string
   op: "eq" | "ne" | "contains" | "gt" | "gte" | "lt" | "lte" | "in" | "is_null" | "not_null"
-  value?: string | number | null
+  value?: string | number | string[] | null
 }
 
 export interface SetStep {
@@ -364,4 +364,67 @@ export interface FunctionResult {
   value?: unknown
   error?: string
   ms?: number
+}
+
+/** A widget's place on an app's 12-column grid (rows of 40 px) */
+export interface AppLayout {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+interface AppWidgetBase {
+  id: string
+  title: string
+  layout: AppLayout
+}
+
+/** A table of an object set's last step */
+export interface AppTableWidget extends AppWidgetBase {
+  kind: "table"
+  set: ObjectSetDef
+  /** the properties shown after the title; none: the first four */
+  columns: string[]
+  sort: string
+  desc: boolean
+  page_size: number
+}
+
+/** Narrows the tables it targets: a value from a list, a text search or a number range on one property */
+export interface AppFilterWidget extends AppWidgetBase {
+  kind: "filter"
+  type: string
+  property: string
+  control: "select" | "search" | "range"
+  targets: string[]
+}
+
+export interface AppTextWidget extends AppWidgetBase {
+  kind: "text"
+  text: string
+}
+
+export type AppWidget = AppTableWidget | AppFilterWidget | AppTextWidget
+
+export interface AppDef {
+  widgets: AppWidget[]
+}
+
+export interface SavedApp {
+  id: number
+  name: string
+  description: string
+  owner: string | null
+  shared: boolean
+  app: AppDef
+  created: string
+  updated: string
+}
+
+export interface AppTablePage {
+  type: string
+  objects: OntologyObject[]
+  more: boolean
+  total: number
 }

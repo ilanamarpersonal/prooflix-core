@@ -30,7 +30,7 @@ prooflix-core/
 │   │   ├── server/              FastAPI package "prooflix" (uv), tests in server/tests
 │   │   └── client/              React + Vite, served by the server from client/dist
 │   ├── portal/client/           the enterprise portal at / : sign-in, product tiles (served by IngestIQ's server)
-│   ├── insightiq/client/        InsightIQ at /insightiq/: the Object Model (ontology) and Objects tabs
+│   ├── insightiq/client/        InsightIQ at /insightiq/: the Object Model (ontology), Objects and Studio tabs
 │   ├── settings/client/         Settings & Management at /settings/: System, Users, AI Assist (linked from the portal)
 │   └── monitoring/client/       Monitoring at /monitoring/: Kubernetes CPU and memory, alerts on limits
 ├── deploy/

@@ -4,7 +4,7 @@ A monorepo with one folder per product under `products/`. Today: `products/inges
 (ingestion and the medallion pipelines: `server/` FastAPI, Python, uv; `client/` React,
 shadcn/ui, Vite). `products/portal` (the enterprise portal at `/`: sign-in and product tiles; client only,
 served by IngestIQ's server) and `products/insightiq` (data insights at `/insightiq/`: the
-Object Model (an ontology) and Objects tabs; see `docs/insightiq-ontology-design.md`) and `products/settings` (Settings & Management at
+Object Model (an ontology), Objects and Studio tabs; see `docs/insightiq-ontology-design.md`) and `products/settings` (Settings & Management at
 `/settings/`: System, Users, AI Assist settings) and `products/monitoring` (Monitoring at `/monitoring/`: Kubernetes
 CPU and memory, alerts on limits). The portal, InsightIQ, Settings and Monitoring are clients only; their API is
 in IngestIQ's server. Shared: `packages/ui` (`@prooflix/ui`: theme,

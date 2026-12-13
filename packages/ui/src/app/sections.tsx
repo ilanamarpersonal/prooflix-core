@@ -96,7 +96,14 @@ export function useTabs<S extends Section>(sections: S[], storageKey: string, al
   }, [paths, storageKey])
 
   const home = useCallback((id: S["id"]) => sections.find((s) => s.id === id)?.home ?? "/", [sections])
-  const pathOf = useCallback((id: S["id"]) => paths[id] ?? home(id), [paths, home])
+  // a remembered page that no longer belongs to the tab (a renamed address) opens the tab's home instead
+  const pathOf = useCallback(
+    (id: S["id"]) => {
+      const p = paths[id]
+      return p && sectionIn(sections, p.split(/[?#]/)[0])?.id === id ? p : home(id)
+    },
+    [paths, home, sections],
+  )
   const select = useCallback(
     (id: S["id"]) => navigate(id === active || alwaysHome.includes(id) ? home(id) : pathOf(id)),
     // eslint-disable-next-line react-hooks/exhaustive-deps

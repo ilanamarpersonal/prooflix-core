@@ -23,7 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, ValidationError
 
-from .. import delta_log, link_pipelines, object_assist, object_sets, ontology
+from .. import delta_log, link_pipelines, object_apps, object_assist, object_sets, ontology
 from ..ai_assist import AiAssistError
 from ..object_assist import ToolError
 from ..exports import Exports
@@ -862,10 +862,10 @@ class SetIn(BaseModel):
     set: dict
 
 
-def _set_owner_check(request: Request, saved: dict) -> None:
+def _set_owner_check(request: Request, saved: dict, what: str = "set") -> None:
     me = _user(request)
     if me is not None and me.role != "admin" and saved["owner"] != me.username:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, f"Only {saved['owner']} or an admin can change this set")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, f"Only {saved['owner']} or an admin can change this {what}")
 
 
 @router.get("/sets")
@@ -924,6 +924,156 @@ def delete_set(set_id: int, request: Request) -> None:
     _set_owner_check(request, saved)
     try:
         store.delete_set(_workspace(request), set_id)
+    except StoreError as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
+
+
+# ------------------------------------------------------------ Studio tab (permission id "apps")
+# Apps built without code on the object model (object_apps.py). Their routes are the Studio tab's own
+# (TAB_PATHS), so a user with only that tab can use apps: every widget still runs with their access.
+def _parse_app(data: dict) -> object_apps.AppDef:
+    try:
+        return object_apps.AppDef.model_validate(data)
+    except ValidationError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, ontology.errors(e)) from None
+
+
+@router.get("/apps/types")
+def app_types(request: Request) -> list[dict]:
+    """The types an app's builder and viewer may use: the published ones the user sees."""
+    return object_types(request)
+
+
+class AppRunIn(BaseModel):
+    set: dict
+    limit: int = Field(25, ge=1, le=100)
+    offset: int = Field(0, ge=0)
+    sort: str = Field("", max_length=64)
+    desc: bool = False
+
+
+@router.post("/apps/run")
+def run_app_table(body: AppRunIn, request: Request, engine: _Engine = Depends(_engine)) -> dict:
+    """A table widget's page: its set's last step (with the app's filters in it), sorted, with the total."""
+    s = _parse_set(body.set)
+    stages, visible = _compile(request, s, engine.tables)
+    last = stages[-1]
+    t = visible[last["type"]]
+    try:
+        sql = object_sets.page_sql(last, t, body.limit + 1, body.offset, body.sort, body.desc,
+                                   sensitive_ok=ontology.can_see_sensitive(_user(request), t))
+    except object_sets.SetError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from None
+    try:
+        total = int(engine.run(object_sets.count_sql(last))[0][0])
+        cols, rows = engine.query(sql)
+    except CheckFailed as e:
+        raise _fail(e, "The table can't load") from None
+    objects, _ = _objects(request, t, cols, rows[: body.limit])
+    if _shows_sensitive(request, t, objects):
+        _audit(request, "read_sensitive", t.api_name, detail={"set": s.model_dump(), "objects": len(objects)})
+    return {"type": t.api_name, "objects": objects, "more": len(rows) > body.limit, "total": total}
+
+
+class AppValuesIn(BaseModel):
+    type: str = Field(pattern=ontology.TYPE_NAME)
+    property: str = Field(pattern=ontology.FIELD_NAME)
+
+
+VALUES_LIMIT = 50
+
+
+@router.post("/apps/values")
+def app_filter_values(body: AppValuesIn, request: Request, engine: _Engine = Depends(_engine)) -> dict:
+    """A list filter's choices: the property's most common values among the objects the user sees."""
+    s = object_sets.ObjectSet(type=body.type)
+    stages, visible = _compile(request, s, engine.tables)
+    try:
+        sql = object_sets.aggregate_sql(stages, [visible[body.type]], group_by=body.property, bucket="none",
+                                        split_by="", metric="count", prop="", order="value_desc",
+                                        limit=VALUES_LIMIT + 1)
+    except object_sets.SetError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from None
+    try:
+        rows = engine.run(sql)
+    except CheckFailed as e:
+        raise _fail(e, "The filter's values can't load") from None
+    values = [{"value": g, "count": int(v)} for g, _, v, _ in rows if g != object_sets.EMPTY]
+    total = int(rows[0][3]) if rows else 0
+    return {"values": sorted(values[:VALUES_LIMIT], key=lambda x: x["value"].lower()), "more": total > VALUES_LIMIT}
+
+
+class AppIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field("", max_length=1000)
+    shared: bool = False
+    app: dict
+
+
+def _saved_app(request: Request, store: OntologyStore, app_id: int) -> dict:
+    try:
+        saved = store.get_app(_workspace(request), app_id)
+    except StoreError as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
+    me = _user(request)
+    if saved is None or (me is not None and me.role != "admin" and not saved["shared"] and saved["owner"] != me.username):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No app {app_id}")
+    return saved
+
+
+@router.get("/apps")
+def list_apps(request: Request) -> dict:
+    """The user's own apps and the shared ones."""
+    store = _store(request)
+    if store is None:
+        return {"available": False, "apps": []}
+    try:
+        return {"available": True, "apps": store.list_apps(_workspace(request), _username(request))}
+    except StoreError as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
+
+
+@router.get("/apps/{app_id}")
+def get_app(app_id: int, request: Request) -> dict:
+    return _saved_app(request, _need_store(request), app_id)
+
+
+@router.post("/apps", status_code=status.HTTP_201_CREATED)
+def create_app_(body: AppIn, request: Request) -> dict:
+    app = _parse_app(body.app)
+    store = _need_store(request)
+    try:
+        app_id = store.save_app(_workspace(request), None, body.name.strip(), body.description, _username(request),
+                                body.shared, app.model_dump())
+        _audit(request, "app_saved", detail={"app": app_id, "name": body.name.strip(), "shared": body.shared})
+        return store.get_app(_workspace(request), app_id)
+    except StoreError as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
+
+
+@router.put("/apps/{app_id}")
+def update_app(app_id: int, body: AppIn, request: Request) -> dict:
+    app = _parse_app(body.app)
+    store = _need_store(request)
+    saved = _saved_app(request, store, app_id)
+    _set_owner_check(request, saved, "app")
+    try:
+        store.save_app(_workspace(request), app_id, body.name.strip(), body.description, saved["owner"], body.shared,
+                       app.model_dump())
+        _audit(request, "app_saved", detail={"app": app_id, "name": body.name.strip(), "shared": body.shared})
+        return store.get_app(_workspace(request), app_id)
+    except StoreError as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
+
+
+@router.delete("/apps/{app_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_app(app_id: int, request: Request) -> None:
+    store = _need_store(request)
+    saved = _saved_app(request, store, app_id)
+    _set_owner_check(request, saved, "app")
+    try:
+        store.delete_app(_workspace(request), app_id)
+        _audit(request, "app_deleted", detail={"app": app_id, "name": saved["name"]})
     except StoreError as e:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
 

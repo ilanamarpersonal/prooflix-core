@@ -127,8 +127,18 @@ def compile(s: ObjectSet, visible: dict[str, ObjectType], user, sensitive_ok: bo
     return out
 
 
-def page_sql(stage: dict, t: ObjectType, limit: int, offset: int) -> str:
-    return (f"SELECT * FROM ({stage['sql']}) AS r ORDER BY {q(t.title)} NULLS LAST, {q(t.primary_key)} "
+def page_sql(stage: dict, t: ObjectType, limit: int, offset: int, sort: str = "", desc: bool = False,
+             sensitive_ok: bool = False) -> str:
+    """A page of a step's objects, by title (or by ``sort``, a property of its type that isn't sensitive)."""
+    order = f"{q(t.title)} NULLS LAST"
+    if sort:
+        p = next((x for x in t.properties if x.api_name == sort), None)
+        if p is None:
+            raise SetError(f"{t.api_name} has no property {sort} to sort by")
+        if p.sensitive and not sensitive_ok:
+            raise SetError(f"{t.api_name}.{sort} is sensitive: it can't sort")
+        order = f"{q(sort)} {'DESC' if desc else 'ASC'} NULLS LAST, {order}"
+    return (f"SELECT * FROM ({stage['sql']}) AS r ORDER BY {order}, {q(t.primary_key)} "
             f"LIMIT {int(limit)} OFFSET {int(offset)}")
 
 

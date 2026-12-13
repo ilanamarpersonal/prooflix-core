@@ -111,6 +111,9 @@ class OntologyStore:
                     f"CREATE TABLE IF NOT EXISTS prooflix_object_set (id {serial}, workspace TEXT NOT NULL, "
                     "name TEXT NOT NULL, description TEXT, owner TEXT, shared INTEGER NOT NULL, definition TEXT NOT NULL, "
                     "created TEXT NOT NULL, updated TEXT NOT NULL)",
+                    f"CREATE TABLE IF NOT EXISTS prooflix_app (id {serial}, workspace TEXT NOT NULL, "
+                    "name TEXT NOT NULL, description TEXT, owner TEXT, shared INTEGER NOT NULL, definition TEXT NOT NULL, "
+                    "created TEXT NOT NULL, updated TEXT NOT NULL)",
                     "CREATE TABLE IF NOT EXISTS prooflix_proposal (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, "
                     "username TEXT, object_type TEXT NOT NULL, pk TEXT NOT NULL, title TEXT, action TEXT NOT NULL, "
                     "label TEXT, value_json TEXT NOT NULL, reason TEXT, source TEXT NOT NULL, created TEXT NOT NULL, "
@@ -238,55 +241,88 @@ class OntologyStore:
                 (_now(), user, workspace, event, object_type, pk, json.dumps(detail or {})),
             )
 
-    # ------------------------------------------------------------ object sets
-    def _set_row(self, row) -> dict:
+    # ------------------------------------------------------------ object sets and apps
+    # Both are saved the same way: a name, an owner, private or shared, and a JSON definition. ``table`` is one
+    # of _SAVED (never from a request).
+    _SAVED = {"set": ("prooflix_object_set", "set"), "app": ("prooflix_app", "app")}
+    _SAVED_COLS = "id, name, description, owner, shared, definition, created, updated"
+
+    def _saved_row(self, kind: str, row) -> dict:
         i, name, description, owner, shared, definition, created, updated = row
         return {"id": int(i), "name": name, "description": description or "", "owner": owner, "shared": bool(shared),
-                "set": json.loads(definition), "created": created, "updated": updated}
+                self._SAVED[kind][1]: json.loads(definition), "created": created, "updated": updated}
 
-    _SET_COLS = "id, name, description, owner, shared, definition, created, updated"
-
-    def list_sets(self, workspace: str, user: str | None) -> list[dict]:
-        """The user's own sets and every shared one (all of them while users are off)."""
+    def _list_saved(self, kind: str, workspace: str, user: str | None) -> list[dict]:
+        """The user's own and every shared one (all of them while users are off)."""
+        table = self._SAVED[kind][0]
         self._ensure()
         with self._cursor() as cur:
             if user is None:
-                cur.execute(self._sql(f"SELECT {self._SET_COLS} FROM prooflix_object_set WHERE workspace = ? "
-                                      "ORDER BY name"), (workspace,))
+                cur.execute(self._sql(f"SELECT {self._SAVED_COLS} FROM {table} WHERE workspace = ? ORDER BY name"),
+                            (workspace,))
             else:
-                cur.execute(self._sql(f"SELECT {self._SET_COLS} FROM prooflix_object_set WHERE workspace = ? "
+                cur.execute(self._sql(f"SELECT {self._SAVED_COLS} FROM {table} WHERE workspace = ? "
                                       "AND (owner = ? OR shared = 1) ORDER BY name"), (workspace, user))
-            return [self._set_row(r) for r in cur.fetchall()]
+            return [self._saved_row(kind, r) for r in cur.fetchall()]
 
-    def get_set(self, workspace: str, set_id: int) -> dict | None:
+    def _get_saved(self, kind: str, workspace: str, item_id: int) -> dict | None:
+        table = self._SAVED[kind][0]
         self._ensure()
         with self._cursor() as cur:
-            cur.execute(self._sql(f"SELECT {self._SET_COLS} FROM prooflix_object_set WHERE workspace = ? AND id = ?"),
-                        (workspace, set_id))
+            cur.execute(self._sql(f"SELECT {self._SAVED_COLS} FROM {table} WHERE workspace = ? AND id = ?"),
+                        (workspace, item_id))
             rows = cur.fetchall()
-        return self._set_row(rows[0]) if rows else None
+        return self._saved_row(kind, rows[0]) if rows else None
 
-    def save_set(self, workspace: str, set_id: int | None, name: str, description: str, owner: str | None,
-                 shared: bool, definition: dict) -> int:
+    def _save_saved(self, kind: str, workspace: str, item_id: int | None, name: str, description: str,
+                    owner: str | None, shared: bool, definition: dict) -> int:
+        table = self._SAVED[kind][0]
         self._ensure()
         now = _now()
         with self._cursor() as cur:
-            if set_id is None:
-                cur.execute(self._sql("INSERT INTO prooflix_object_set (workspace, name, description, owner, shared, "
+            if item_id is None:
+                cur.execute(self._sql(f"INSERT INTO {table} (workspace, name, description, owner, shared, "
                                       "definition, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"),
                             (workspace, name, description, owner, int(shared), json.dumps(definition), now, now))
-                cur.execute(self._sql("SELECT MAX(id) FROM prooflix_object_set WHERE workspace = ? AND name = ?"),
+                cur.execute(self._sql(f"SELECT MAX(id) FROM {table} WHERE workspace = ? AND name = ?"),
                             (workspace, name))
                 return int(cur.fetchall()[0][0])
-            cur.execute(self._sql("UPDATE prooflix_object_set SET name = ?, description = ?, shared = ?, "
+            cur.execute(self._sql(f"UPDATE {table} SET name = ?, description = ?, shared = ?, "
                                   "definition = ?, updated = ? WHERE workspace = ? AND id = ?"),
-                        (name, description, int(shared), json.dumps(definition), now, workspace, set_id))
-            return set_id
+                        (name, description, int(shared), json.dumps(definition), now, workspace, item_id))
+            return item_id
 
-    def delete_set(self, workspace: str, set_id: int) -> None:
+    def _delete_saved(self, kind: str, workspace: str, item_id: int) -> None:
+        table = self._SAVED[kind][0]
         self._ensure()
         with self._cursor() as cur:
-            cur.execute(self._sql("DELETE FROM prooflix_object_set WHERE workspace = ? AND id = ?"), (workspace, set_id))
+            cur.execute(self._sql(f"DELETE FROM {table} WHERE workspace = ? AND id = ?"), (workspace, item_id))
+
+    def list_sets(self, workspace: str, user: str | None) -> list[dict]:
+        return self._list_saved("set", workspace, user)
+
+    def get_set(self, workspace: str, set_id: int) -> dict | None:
+        return self._get_saved("set", workspace, set_id)
+
+    def save_set(self, workspace: str, set_id: int | None, name: str, description: str, owner: str | None,
+                 shared: bool, definition: dict) -> int:
+        return self._save_saved("set", workspace, set_id, name, description, owner, shared, definition)
+
+    def delete_set(self, workspace: str, set_id: int) -> None:
+        self._delete_saved("set", workspace, set_id)
+
+    def list_apps(self, workspace: str, user: str | None) -> list[dict]:
+        return self._list_saved("app", workspace, user)
+
+    def get_app(self, workspace: str, app_id: int) -> dict | None:
+        return self._get_saved("app", workspace, app_id)
+
+    def save_app(self, workspace: str, app_id: int | None, name: str, description: str, owner: str | None,
+                 shared: bool, definition: dict) -> int:
+        return self._save_saved("app", workspace, app_id, name, description, owner, shared, definition)
+
+    def delete_app(self, workspace: str, app_id: int) -> None:
+        self._delete_saved("app", workspace, app_id)
 
     # ------------------------------------------------------------ proposals (actions AI apps propose)
     _PROPOSAL_COLS = ("id, username, object_type, pk, title, action, label, value_json, reason, source, created, "

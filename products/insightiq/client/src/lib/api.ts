@@ -2,6 +2,9 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { request } from "@prooflix/ui/app/request"
 
 import type {
+  AppDef,
+  AppTablePage,
+  SavedApp,
   AssistReply,
   FunctionEdit,
   FunctionModule,
@@ -164,6 +167,21 @@ export const api = {
     request<McpToken & { token: string }>("/mcp/tokens", { method: "POST", ...json({ name, days }) }),
   revokeMcpToken: (id: string) => request<void>(`/mcp/tokens/${enc(id)}`, { method: "DELETE" }),
   objectTypes: () => request<PublishedType[]>("/ontology/objects/types"),
+  appTypes: () => request<PublishedType[]>("/ontology/apps/types"),
+  apps: () => request<{ available: boolean; apps: SavedApp[] }>("/ontology/apps"),
+  app: (id: number) => request<SavedApp>(`/ontology/apps/${id}`),
+  createApp: (body: { name: string; description: string; shared: boolean; app: AppDef }) =>
+    request<SavedApp>("/ontology/apps", { method: "POST", ...json(body) }),
+  updateApp: (id: number, body: { name: string; description: string; shared: boolean; app: AppDef }) =>
+    request<SavedApp>(`/ontology/apps/${id}`, { method: "PUT", ...json(body) }),
+  deleteApp: (id: number) => request<void>(`/ontology/apps/${id}`, { method: "DELETE" }),
+  appTable: (body: { set: ObjectSetDef; limit: number; offset: number; sort: string; desc: boolean }) =>
+    request<AppTablePage>("/ontology/apps/run", { method: "POST", ...json(body) }),
+  appValues: (type: string, property: string) =>
+    request<{ values: { value: string; count: number }[]; more: boolean }>("/ontology/apps/values", {
+      method: "POST",
+      ...json({ type, property }),
+    }),
   search: (q: string, type?: string, limit = 10) =>
     request<{
       groups: {
@@ -278,6 +296,23 @@ export const useSuggest = (q: string) =>
   })
 
 export const useSets = () => useQuery({ queryKey: ["ontology", "sets"], queryFn: api.sets })
+export const useAppTypes = () => useQuery({ queryKey: ["ontology", "apps", "types"], queryFn: api.appTypes })
+export const useApps = () => useQuery({ queryKey: ["ontology", "apps"], queryFn: api.apps })
+export const useApp = (id: number | null) =>
+  useQuery({ queryKey: ["ontology", "apps", id], queryFn: () => api.app(id!), enabled: id !== null })
+export const useAppTable = (body: { set: ObjectSetDef; limit: number; offset: number; sort: string; desc: boolean }) =>
+  useQuery({
+    queryKey: ["ontology", "apps", "run", body],
+    queryFn: () => api.appTable(body),
+    placeholderData: keepPreviousData,
+  })
+export const useAppValues = (type: string, property: string) =>
+  useQuery({
+    queryKey: ["ontology", "apps", "values", type, property],
+    queryFn: () => api.appValues(type, property),
+    enabled: !!type && !!property,
+    staleTime: 60_000,
+  })
 /** Exports; polled every 2 seconds while one runs. */
 export const useExports = () =>
   useQuery({

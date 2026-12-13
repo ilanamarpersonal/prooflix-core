@@ -530,3 +530,19 @@ proposal arrives.
 
 Not built: functions as computed properties in object sets and search, scheduled functions.
 
+## 19. Studio: no-code apps on the object model
+
+- **The Studio tab** (InsightIQ, Explore; permission id `apps`, URL `/studio`): apps built without code on the object types, like Palantir's
+  Workshop. An app is a grid of **widgets** (12 columns, rows of 40 px) that its builder drags and resizes
+  (`react-grid-layout`, MIT): a **table** of an object set's last step (columns, sort, rows per page), a
+  **filter** on one property of a type (a value from a list of its 50 most common values, a text search,
+  or a number range) that narrows the tables it targets on their step of that type, and **text**.
+- **Saved like object sets**: in the object model's database (`prooflix_app`), private or shared, changed
+  only by the owner or an admin, saves and deletes audited. The definition (`object_apps.AppDef`) holds
+  layout and object sets only, no data and no code; references between widgets are checked on save.
+- **The viewer's access**: every widget runs through `/api/ontology/apps/*` with the viewer's own access
+  (types, row rules, links, masking); sensitive properties can't sort or fill a filter's list. The routes
+  belong to the `apps` tab alone, so a user can be given apps without the Objects tab.
+
+Not built yet: object details and linked objects of a selected row, metric tiles and charts, action
+buttons, filter values kept in the address.
