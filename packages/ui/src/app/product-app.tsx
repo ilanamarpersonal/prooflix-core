@@ -191,8 +191,8 @@ function Shell({
           }
           aside={<AiAssistDockPanel />}
           menuLinks={(collapsed) => <AiAssistMenuLink compact={collapsed} nav={productId === "insightiq"} />}
-          // InsightIQ: AI Smart Search sits under Objects, the data it searches; elsewhere at the menu's foot
-          menuLinksAfter={productId === "insightiq" ? "objects" : undefined}
+          // InsightIQ: AI Smart Search is drawn as a tab, the last in the menu; elsewhere at the menu's foot
+          menuLinksAfter={productId === "insightiq" ? lastTab(GROUPS[productId], sections) : undefined}
           busy={busy}
         >
           {sections.length === 0 ? (
@@ -212,6 +212,15 @@ function Shell({
       </AiAssistDockProvider>
     </SectionsProvider>
   )
+}
+
+/** The tab drawn last in the side menu: the last one of the last group the user has a tab in. */
+function lastTab(groups: { id: string }[], sections: Screen[]) {
+  for (const g of [...groups].reverse()) {
+    const inGroup = sections.filter((s) => s.group === g.id)
+    if (inGroup.length) return inGroup[inGroup.length - 1].id
+  }
+  return undefined
 }
 
 /** The palette with the product's commands, fetched only while it is open. */
