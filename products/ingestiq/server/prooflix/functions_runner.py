@@ -14,6 +14,10 @@ What function code sees (the ``prooflix_functions`` module)::
     def big_accounts(customer, objects):
         return sum(1 for a in objects.links(customer, "accounts") if (a.balance or 0) > 10_000)
 
+    @function(on="Customer", returns="number", label="Total balance", schedule="0 2 * * *")  # stored nightly
+    def balance_total(customer, objects):
+        return sum(a.balance or 0 for a in objects.links(customer, "accounts"))
+
     @function(on="Customer", kind="action", label="Freeze all accounts", params={"note": "string"},
               allowed=["role:user"])
     def freeze_all(customer, objects, edits, note=""):
@@ -112,7 +116,7 @@ class Edits:
 
 
 def function(on: str, kind: str = "read", returns: str = "string", label: str = "", description: str = "",
-             params: dict | None = None, allowed: list | None = None):
+             params: dict | None = None, allowed: list | None = None, schedule: str = ""):
     """Marks an object function (the server reads these settings from the source, without running it)."""
     def mark(fn):
         fn.__prooflix_function__ = {"on": on, "kind": kind}

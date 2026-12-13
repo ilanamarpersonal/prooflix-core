@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react"
 import { Link, useSearchParams } from "react-router"
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ChevronRight,
+  Clock,
   FileCode2,
   FunctionSquare,
+  Loader2,
   Pencil,
   Play,
   Plus,
@@ -25,7 +27,7 @@ import { Skeleton } from "@prooflix/ui/components/ui/skeleton"
 import { Textarea } from "@prooflix/ui/components/ui/textarea"
 import { EditsTable, functionValue } from "@/components/object-functions"
 import { api, useFunctions, useObjectTypes } from "@/lib/api"
-import type { FunctionEdit, FunctionModule, ObjectFunction } from "@/lib/types"
+import type { FunctionEdit, FunctionModule, FunctionSchedule, ObjectFunction } from "@/lib/types"
 import { cn, formatDateTime } from "@/lib/utils"
 
 const STATE: Record<FunctionModule["state"], { label: string; className: string; hint: string }> = {
@@ -280,6 +282,9 @@ function ModuleDetails({ m, admin, db }: { m: FunctionModule; admin: boolean; db
                         {f.label} <span className="text-muted-foreground font-mono text-xs font-normal">{f.name}</span>
                       </div>
                       {f.description && <p className="text-muted-foreground text-xs">{f.description}</p>}
+                      {f.schedule && (
+                        <ScheduleLine name={f.name} cron={f.schedule} state={m.schedules?.[f.name]} admin={admin} />
+                      )}
                     </td>
                     <td className="py-2">{f.on}</td>
                     <td className="py-2">
@@ -391,6 +396,81 @@ function ModuleDetails({ m, admin, db }: { m: FunctionModule; admin: boolean; db
 }
 
 /** Run a function of the file as it is on one object (admins): a read function's value, an action's edits. */
+const RUN_STATE: Record<string, string> = {
+  running: "running",
+  done: "done",
+  partial: "done with errors",
+  failed: "failed",
+  cancelled: "cancelled",
+  interrupted: "interrupted (the server stopped)",
+}
+
+/** A scheduled read function: its schedule, its last run (objects stored, errors) and the next, and Run now. */
+function ScheduleLine({
+  name,
+  cron,
+  state,
+  admin,
+}: {
+  name: string
+  cron: string
+  state: FunctionSchedule | undefined
+  admin: boolean
+}) {
+  const qc = useQueryClient()
+  const run = useMutation({
+    mutationFn: () => api.runScheduledFunction(name),
+    onSettled: () => void qc.invalidateQueries({ queryKey: ["ontology", "functions"] }),
+  })
+  const last = state?.last
+  return (
+    <div className="mt-1 grid gap-1 rounded-md border border-dashed px-2 py-1.5 text-xs">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="inline-flex items-center gap-1 font-medium">
+          <Clock className="size-3" /> Stored for every object on <code className="font-mono whitespace-nowrap">{cron}</code> (UTC)
+        </span>
+        {!state && <span className="text-muted-foreground">publish it to schedule it</span>}
+        {state && admin && (
+          <Button
+            size="sm"
+            variant="outline"
+            className="ml-auto h-6 px-2 text-xs"
+            loading={run.isPending}
+            disabled={state.running}
+            onClick={() => run.mutate()}
+          >
+            <Play className="size-3" /> {state.running ? "Running…" : "Run now"}
+          </Button>
+        )}
+      </div>
+      {state && (
+        <div className="text-muted-foreground flex flex-wrap gap-x-3">
+          {state.running ? (
+            <span className="text-foreground inline-flex items-center gap-1">
+              <Loader2 className="size-3 animate-spin" /> computing every object…
+            </span>
+          ) : last ? (
+            <span className={cn(last.state === "failed" && "text-destructive")}>
+              Last run {formatDateTime(last.started)}: {RUN_STATE[last.state] ?? last.state}
+              {last.objects != null && ` · ${last.objects.toLocaleString()} values stored`}
+              {!!last.errors && ` · ${last.errors.toLocaleString()} failed`}
+            </span>
+          ) : (
+            <span>Not run yet</span>
+          )}
+          {state.next && !state.running && <span>Next {formatDateTime(state.next)}</span>}
+        </div>
+      )}
+      {last?.detail && !state?.running && (
+        <span className="text-muted-foreground truncate font-mono" title={last.detail}>
+          {last.detail}
+        </span>
+      )}
+      {run.error && <span className="text-destructive">{(run.error as Error).message}</span>}
+    </div>
+  )
+}
+
 function TestRun({ m }: { m: FunctionModule }) {
   const [fn, setFn] = useState<ObjectFunction>(m.functions[0])
   const [key, setKey] = useState("")

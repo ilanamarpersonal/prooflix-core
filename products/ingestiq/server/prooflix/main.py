@@ -38,6 +38,7 @@ from .monitoring import Monitor, MonitoringFileError, MonitoringStore, alerts_no
 from .mcp_tokens import TokenStore
 from .search_index import Indexer
 from .exports import Exports
+from .function_schedule import FunctionScheduler
 from .auth import COOKIE, PUBLIC_PATHS, TOKEN_PATHS, UserStore, UsersFileError, can_access
 from .connections import ConnectionsFileError
 from .config import Settings
@@ -61,10 +62,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if app.state.settings.scheduler:
             app.state.scheduler.start()
             app.state.indexer.start(app)  # keeps fast-search indexes up to date with their tables
+            app.state.fn_scheduler.start(app)  # computes scheduled read functions on their schedule
             app.state.monitor.start(alerts_notifier(app))  # polls the Kubernetes metrics API
         yield
         app.state.monitor.stop()
         app.state.indexer.stop()
+        app.state.fn_scheduler.stop()
         app.state.exports.stop()
         # the services in app.state may have been replaced by a workspace switch
         await app.state.scheduler.stop()
@@ -79,6 +82,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.users = UserStore(settings.home)  # PROOFLIX_HOME/users.json
     app.state.indexer = Indexer()  # the object model's fast-search indexes (search_index.py)
     app.state.exports = Exports()  # background exports of object sets (exports.py)
+    app.state.fn_scheduler = FunctionScheduler()  # scheduled read functions (function_schedule.py)
     app.state.ai_assist = AiAssistStore(settings.home)  # PROOFLIX_HOME/ai_assist.json
     app.state.mcp_tokens = TokenStore(settings.home)  # PROOFLIX_HOME/mcp_tokens.json: MCP personal tokens
     # PROOFLIX_HOME/monitoring.json: the limits; samples in the object model's database

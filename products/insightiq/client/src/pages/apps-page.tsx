@@ -31,7 +31,7 @@ import { Textarea } from "@prooflix/ui/components/ui/textarea"
 import { AppCanvas, chainOf, measureLabel, moveWidget, PAGE_SIZES, ROW_HEIGHT } from "@/components/app-widgets"
 import { TypeAvatar } from "@/components/ontology-ui"
 import { Filters, selectClass } from "@/components/set-filters"
-import { api, useApp, useApps, useAppTypes } from "@/lib/api"
+import { api, useApp, useApps, useAppTypes, useColumnFunctions } from "@/lib/api"
 import type {
   AppBucket,
   AppChartKind,
@@ -678,6 +678,12 @@ function TableSettings({
   const props = (last?.properties ?? []).filter(
     (p) => p.api_name !== last?.title && (!p.sensitive || last?.sees_sensitive),
   )
+  // read functions on the last type can be columns too (fn:<name>); scheduled ones can also sort
+  const fns = useColumnFunctions("apps", last?.api_name).data ?? []
+  const items = [
+    ...props.map((p) => ({ key: p.api_name, label: p.label || p.api_name, fn: false })),
+    ...fns.map((f) => ({ key: `fn:${f.name}`, label: `ƒ ${f.label}${f.schedule ? " (stored)" : ""}`, fn: true })),
+  ]
   // a new last type: its own columns and sort
   const setSet = (next: typeof set) => {
     const lastBefore = chain[chain.length - 1]?.api_name
@@ -689,21 +695,24 @@ function TableSettings({
       <SetPicker set={set} types={types} byName={byName} onChange={setSet} />
       <Field
         label="Columns"
-        hint="None ticked: the first four. Ticked ones show in this order: move them with the arrows. At most 12."
+        hint="None ticked: the first four properties. Ticked ones show in this order: move them with the arrows. ƒ: a read function, computed for the rows shown (stored ones on a schedule). At most 12."
       >
         <div className="grid max-h-64 gap-1 overflow-auto rounded-md border p-2">
           {[
-            ...widget.columns.flatMap((c) => props.filter((p) => p.api_name === c)),
-            ...props.filter((p) => !widget.columns.includes(p.api_name)),
+            ...widget.columns.flatMap((c) => items.filter((p) => p.key === c)),
+            ...items.filter((p) => !widget.columns.includes(p.key)),
           ].map((p) => {
-            const at = widget.columns.indexOf(p.api_name)
+            const at = widget.columns.indexOf(p.key)
             const move = (by: number) => {
               const next = [...widget.columns]
               ;[next[at], next[at + by]] = [next[at + by], next[at]]
               onChange({ columns: next })
             }
             return (
-              <div key={p.api_name} className="flex items-center gap-2 text-sm">
+              <div
+                key={p.key}
+                className={cn("flex items-center gap-2 text-sm", p.fn && "text-violet-700 dark:text-violet-300")}
+              >
                 <label className="flex min-w-0 flex-1 items-center gap-2">
                   <input
                     type="checkbox"
@@ -713,12 +722,12 @@ function TableSettings({
                     onChange={(e) =>
                       onChange({
                         columns: e.target.checked
-                          ? [...widget.columns, p.api_name] // a ticked column goes last
-                          : widget.columns.filter((c) => c !== p.api_name),
+                          ? [...widget.columns, p.key] // a ticked column goes last
+                          : widget.columns.filter((c) => c !== p.key),
                       })
                     }
                   />
-                  <span className="truncate">{p.label || p.api_name}</span>
+                  <span className="truncate">{p.label}</span>
                 </label>
                 {at >= 0 && (
                   <>
@@ -727,7 +736,7 @@ function TableSettings({
                       variant="ghost"
                       className="size-6"
                       disabled={at === 0}
-                      aria-label={`Move ${p.label || p.api_name} left`}
+                      aria-label={`Move ${p.label} left`}
                       title="Move left (earlier column)"
                       onClick={() => move(-1)}
                     >
@@ -738,7 +747,7 @@ function TableSettings({
                       variant="ghost"
                       className="size-6"
                       disabled={at === widget.columns.length - 1}
-                      aria-label={`Move ${p.label || p.api_name} right`}
+                      aria-label={`Move ${p.label} right`}
                       title="Move right (later column)"
                       onClick={() => move(1)}
                     >
@@ -760,6 +769,13 @@ function TableSettings({
                 {p.label || p.api_name}
               </option>
             ))}
+            {fns
+              .filter((f) => f.schedule)
+              .map((f) => (
+                <option key={f.name} value={`fn:${f.name}`}>
+                  ƒ {f.label} (stored)
+                </option>
+              ))}
           </select>
         </Field>
         <label className="flex h-9 items-center gap-2 text-sm">

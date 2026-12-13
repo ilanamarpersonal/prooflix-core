@@ -339,6 +339,8 @@ export interface ObjectFunction {
   description: string
   params: Record<string, "string" | "number" | "boolean">
   allowed: string[]
+  /** cron (UTC): a read function computed for every object on this schedule and stored */
+  schedule?: string
   line: number
   /** Objects tab: the user may run it (read functions: always) */
   can_run?: boolean
@@ -351,6 +353,33 @@ export interface FunctionModule {
   problems: string[]
   functions: ObjectFunction[]
   published: { version: number; by: string | null; at: string } | null
+  /** the published scheduled functions: their last run and the next one */
+  schedules?: Record<string, FunctionSchedule>
+}
+
+export interface FunctionSchedule {
+  schedule: string
+  running: boolean
+  next: string | null
+  last: {
+    started: string
+    finished: string | null
+    state: "running" | "done" | "partial" | "failed" | "cancelled" | "interrupted"
+    objects: number | null
+    errors: number | null
+    detail: string
+    by: string | null
+  } | null
+}
+
+/** Read functions' values for the objects on screen (a table's function columns) */
+export interface FunctionColumnValues {
+  /** by object key, then function name */
+  values: Record<string, Record<string, unknown>>
+  /** a function that failed: its first error */
+  errors: Record<string, string>
+  /** the scheduled ones: stored values */
+  stored: string[]
 }
 
 export interface FunctionEdit {

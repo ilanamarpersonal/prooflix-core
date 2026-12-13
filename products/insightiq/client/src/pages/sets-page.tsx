@@ -25,6 +25,7 @@ import { Input } from "@prooflix/ui/components/ui/input"
 import { Skeleton } from "@prooflix/ui/components/ui/skeleton"
 import { productHref } from "@prooflix/ui/lib/products"
 import { LayerBadge, show, TypeAvatar } from "@/components/ontology-ui"
+import { FnCell, FnLabel, FunctionColumnsPicker, useFunctionColumns } from "@/components/function-columns"
 import { Filters, selectClass } from "@/components/set-filters"
 import { api, exportFileUrl, useExports, useObjectTypes, useSets } from "@/lib/api"
 import type { ObjectSetDef, PublishedType, SavedSet, SetResult } from "@/lib/types"
@@ -387,6 +388,10 @@ function Results({
   const last = result.steps[result.steps.length - 1]!
   const t = byName.get(last.type)
   const cols = (t?.properties ?? []).filter((p) => p.api_name !== t?.title).slice(0, 4)
+  // read functions on the last type, picked as columns (per type, while the page is open)
+  const [picked, setPicked] = useState<Record<string, string[]>>({})
+  const keys = useMemo(() => result.objects.map((o) => String(o.pk)), [result.objects])
+  const fc = useFunctionColumns("objects", last.type, keys, picked[last.type] ?? [])
   return (
     <Card>
       <CardHeader>
@@ -410,6 +415,12 @@ function Results({
               </span>
             </span>
           ))}
+          <FunctionColumnsPicker
+            className="ml-auto"
+            available={fc.available}
+            picked={picked[last.type] ?? []}
+            onChange={(names) => setPicked((all) => ({ ...all, [last.type]: names }))}
+          />
         </div>
       </CardHeader>
       <CardContent className="overflow-x-auto">
@@ -423,6 +434,11 @@ function Results({
                 {cols.map((p) => (
                   <th key={p.api_name} className="pr-3 pb-2 font-medium">
                     {p.label || p.api_name}
+                  </th>
+                ))}
+                {fc.shown.map((f) => (
+                  <th key={f.name} className="pr-3 pb-2 font-medium" title={fc.errors[f.name]}>
+                    <FnLabel f={f} />
                   </th>
                 ))}
               </tr>
@@ -442,6 +458,9 @@ function Results({
                     <td key={p.api_name} className="py-2 pr-3">
                       {show(o.properties[p.api_name])}
                     </td>
+                  ))}
+                  {fc.shown.map((f) => (
+                    <FnCell key={f.name} name={f.name} pk={String(o.pk)} fc={fc} />
                   ))}
                 </tr>
               ))}

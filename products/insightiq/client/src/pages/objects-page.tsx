@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router"
 import { ArrowLeft, ArrowRight, Boxes, ChevronRight, Loader2, Network, Search, Zap } from "lucide-react"
 
@@ -10,6 +10,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@prooflix/ui/component
 import { Input } from "@prooflix/ui/components/ui/input"
 import { Skeleton } from "@prooflix/ui/components/ui/skeleton"
 import { Textarea } from "@prooflix/ui/components/ui/textarea"
+import { FnLabel, FunctionColumnsPicker, showFn, useFunctionColumns } from "@/components/function-columns"
 import { LayerBadge, show, TypeAvatar, useDebounced } from "@/components/ontology-ui"
 import { useHistory, useLinked, useObject, useObjectTypes, useRunAction, useSearch, useSuggest } from "@/lib/api"
 import type { Action, ObjectFunction, ObjectLink, OntologyObject, PublishedType } from "@/lib/types"
@@ -188,11 +189,7 @@ export function ObjectsPage() {
                   <CardContent>
                     {g.error && <ErrorAlert title={`${t.api_name} can't be read`} error={new Error(g.error)} />}
                     {g.objects.length === 0 && !g.error && <p className="text-muted-foreground text-sm">No match</p>}
-                    <ul className="divide-y">
-                      {g.objects.map((o) => (
-                        <ObjectRow key={o.pk} obj={o} type={t} />
-                      ))}
-                    </ul>
+                    <ResultList objects={g.objects} type={t} />
                     {type && g.more && (
                       <p className="text-muted-foreground mt-2 text-xs">
                         Showing the first {g.objects.length.toLocaleString()}
@@ -283,7 +280,46 @@ function FacetButton({
   )
 }
 
-function ObjectRow({ obj, type }: { obj: OntologyObject; type: PublishedType }) {
+/** A type's search results, with the read functions picked as columns shown on each row (computed for these). */
+function ResultList({ objects, type }: { objects: OntologyObject[]; type: PublishedType }) {
+  const [picked, setPicked] = useState<string[]>([])
+  const keys = useMemo(() => objects.map((o) => String(o.pk)), [objects])
+  const fc = useFunctionColumns("objects", type.api_name, keys, picked)
+  return (
+    <>
+      {fc.available.length > 0 && objects.length > 0 && (
+        <div className="-mt-2 mb-1 flex justify-end">
+          <FunctionColumnsPicker available={fc.available} picked={picked} onChange={setPicked} />
+        </div>
+      )}
+      <ul className="divide-y">
+        {objects.map((o) => (
+          <ObjectRow key={o.pk} obj={o} type={type}>
+            {fc.shown.map((f) => {
+              const row = fc.values[String(o.pk)]
+              return (
+                <span
+                  key={f.name}
+                  className={cn("text-right text-xs", fc.loading && "opacity-60")}
+                  title={fc.errors[f.name] ?? f.description}
+                >
+                  <span className="text-muted-foreground block">
+                    <FnLabel f={f} />
+                  </span>
+                  <span className="font-medium tabular-nums">
+                    {row && f.name in row ? showFn(row[f.name]) : fc.errors[f.name] ? "⚠" : "…"}
+                  </span>
+                </span>
+              )
+            })}
+          </ObjectRow>
+        ))}
+      </ul>
+    </>
+  )
+}
+
+function ObjectRow({ obj, type, children }: { obj: OntologyObject; type: PublishedType; children?: ReactNode }) {
   const extra = type.properties.filter((p) => p.api_name !== type.title && p.api_name !== type.primary_key).slice(0, 3)
   return (
     <li>
@@ -301,6 +337,7 @@ function ObjectRow({ obj, type }: { obj: OntologyObject; type: PublishedType }) 
             ))}
           </span>
         </span>
+        {children}
         <ChevronRight className="text-muted-foreground size-4" />
       </Link>
     </li>

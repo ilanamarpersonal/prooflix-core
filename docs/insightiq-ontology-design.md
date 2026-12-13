@@ -526,9 +526,22 @@ proposal arrives.
   secrets), a temporary folder, CPU, memory and 20-second limits, at most 500 object reads and 1,000
   edits. It reads objects only by asking the server. It runs as the server's operating-system user
   without network isolation: that is why only admins publish.
-- **Audited**: saving, deleting, publishing and unpublishing a module, and every applied action function.
+- **Columns**: a read function that returns a number, text or yes/no can be a column of an object
+  set's results, of a type's search results (**Functions** above them) and of a Studio table (ticked
+  with the properties as `fn:<name>`). Its values are computed for the rows on screen only (at most
+  100), in one process per module, with the viewer's access; such a column can't sort or filter.
+- **Scheduled functions**: `schedule="0 2 * * *"` (cron, UTC) on such a read function computes it for
+  every object of its type (at most 100,000) on that schedule, as soon as it is published, and on
+  **Run now** (admins); one run at a time, in batches of 100 objects. Its values are stored in the
+  object model's database (`prooflix_function_value`, replaced by each run; a failed run keeps the
+  last ones) and its columns show them, so they load at once and a Studio table can sort by one. A
+  scheduled run reads with sensitive values masked, since its values are shown to everyone who sees
+  the type. The Functions page shows each one's last run (values stored, failures) and next run;
+  unpublishing drops its values.
+- **Audited**: saving, deleting, publishing and unpublishing a module, every applied action function and
+  every **Run now**.
 
-Not built: functions as computed properties in object sets and search, scheduled functions.
+Not built: filtering by a function's values, and function columns in exports.
 
 ## 19. Studio: no-code apps on the object model
 

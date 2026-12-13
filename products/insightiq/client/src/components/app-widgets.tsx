@@ -12,6 +12,7 @@ import { Button } from "@prooflix/ui/components/ui/button"
 import { Input } from "@prooflix/ui/components/ui/input"
 import { Skeleton } from "@prooflix/ui/components/ui/skeleton"
 import { show } from "@/components/ontology-ui"
+import { FnLabel, showFn, useFunctionColumns } from "@/components/function-columns"
 import { selectClass } from "@/components/set-filters"
 import { useAppAggregate, useAppTable, useAppValues } from "@/lib/api"
 import type {
@@ -112,9 +113,20 @@ function TableView({
   const page = useAppTable({ set, limit: size, offset, sort: sort.by, desc: sort.desc })
   const last = chainOf(set, byName).at(-1)
   const t = byName.get(page.data?.type ?? last ?? "")
-  const cols = tableColumns(t, widget.columns)
+  // function columns (fn:<name>): computed for this page's objects; scheduled ones are stored and can sort
+  const fnNames = widget.columns.filter((c) => c.startsWith("fn:")).map((c) => c.slice(3))
+  const keys = useMemo(() => (page.data?.objects ?? []).map((o) => String(o.pk)), [page.data])
+  const fc = useFunctionColumns("apps", t?.api_name, keys, fnNames)
+  const props = tableColumns(t, widget.columns)
+  type Col = { key: string; prop: (typeof props)[number] } | { key: string; fn: (typeof fc.shown)[number] }
+  const cols: Col[] = widget.columns.some((c) => c.startsWith("fn:"))
+    ? widget.columns.flatMap((c): Col[] => {
+        if (!c.startsWith("fn:")) return props.filter((p) => p.api_name === c).map((p) => ({ key: c, prop: p }))
+        return fc.shown.filter((f) => f.name === c.slice(3)).map((f) => ({ key: c, fn: f }))
+      })
+    : props.map((p) => ({ key: p.api_name, prop: p }))
   const sortBy = (by: string) => setSort((s) => (s.by === by ? { by, desc: !s.desc } : { by, desc: false }))
-  const head = (by: string, label: string) => (
+  const head = (by: string, label: ReactNode) => (
     <th key={by || "title"} className="bg-card sticky top-0 px-3 py-2 font-medium">
       <button type="button" className="hover:text-foreground flex items-center gap-1" onClick={() => sortBy(by)}>
         {label}
@@ -135,7 +147,21 @@ function TableView({
             <thead className="text-muted-foreground text-left text-xs">
               <tr>
                 {head("", t?.properties.find((p) => p.api_name === t.title)?.label || t?.title || "title")}
-                {cols.map((p) => head(p.api_name, p.label || p.api_name))}
+                {cols.map((c) =>
+                  "prop" in c ? (
+                    head(c.prop.api_name, c.prop.label || c.prop.api_name)
+                  ) : c.fn.schedule ? (
+                    head(c.key, <FnLabel f={c.fn} />)
+                  ) : (
+                    <th
+                      key={c.key}
+                      className="bg-card sticky top-0 px-3 py-2 font-medium"
+                      title={fc.errors[c.fn.name] ?? "Computed for the rows on screen: it can't sort"}
+                    >
+                      <FnLabel f={c.fn} />
+                    </th>
+                  ),
+                )}
               </tr>
             </thead>
             <tbody>
@@ -153,11 +179,25 @@ function TableView({
                       <span className="font-medium">{show(o.title)}</span>
                     )}
                   </td>
-                  {cols.map((p) => (
-                    <td key={p.api_name} className="px-3 py-1.5 tabular-nums">
-                      {show(o.properties[p.api_name])}
-                    </td>
-                  ))}
+                  {cols.map((c) =>
+                    "prop" in c ? (
+                      <td key={c.key} className="px-3 py-1.5 tabular-nums">
+                        {show(o.properties[c.prop.api_name])}
+                      </td>
+                    ) : (
+                      <td
+                        key={c.key}
+                        className={cn("px-3 py-1.5 tabular-nums", fc.loading && "opacity-60")}
+                        title={fc.errors[c.fn.name]}
+                      >
+                        {fc.values[String(o.pk)] && c.fn.name in fc.values[String(o.pk)]!
+                          ? showFn(fc.values[String(o.pk)]![c.fn.name])
+                          : fc.errors[c.fn.name]
+                            ? "⚠"
+                            : "…"}
+                      </td>
+                    ),
+                  )}
                 </tr>
               ))}
             </tbody>

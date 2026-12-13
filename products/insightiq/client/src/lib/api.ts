@@ -3,6 +3,7 @@ import { request } from "@prooflix/ui/app/request"
 
 import type {
   AppAggregate,
+  FunctionColumnValues,
   AppBucket,
   AppDef,
   AppMetric,
@@ -148,6 +149,13 @@ export const api = {
     request<{ version: number }>(`/ontology/functions/${enc(module)}/publish`, { method: "POST" }),
   unpublishFunction: (module: string) =>
     request<{ version: number }>(`/ontology/functions/${enc(module)}/publish`, { method: "DELETE" }),
+  runScheduledFunction: (name: string) =>
+    request<{ queued: boolean }>(`/ontology/functions/${enc(name)}/run`, { method: "POST" }),
+  /** the read functions a type's tables can show as columns (via: "objects" or the Studio tab's "apps") */
+  columnFunctions: (via: "objects" | "apps", type: string) =>
+    request<ObjectFunction[]>(`/ontology/${via}/column-functions?${new URLSearchParams({ type })}`),
+  functionColumnValues: (via: "objects" | "apps", body: { type: string; keys: string[]; functions: string[] }) =>
+    request<FunctionColumnValues>(`/ontology/${via}/function-values`, { method: "POST", ...json(body) }),
   objectFunctions: (type: string) =>
     request<ObjectFunction[]>(`/ontology/objects/functions?${new URLSearchParams({ type })}`),
   functionValues: (type: string, pk: string) =>
@@ -364,7 +372,34 @@ export const useMcpStatus = () => useQuery({ queryKey: ["mcp", "status"], queryF
 export const useMcpTokens = (everyone: boolean) =>
   useQuery({ queryKey: ["mcp", "tokens", everyone], queryFn: () => api.mcpTokens(everyone) })
 
-export const useFunctions = () => useQuery({ queryKey: ["ontology", "functions"], queryFn: api.functions })
+export const useFunctions = () =>
+  useQuery({
+    queryKey: ["ontology", "functions"],
+    queryFn: api.functions,
+    // while a scheduled function computes, its state is checked again every few seconds
+    refetchInterval: (q) =>
+      q.state.data?.modules.some((m) => Object.values(m.schedules ?? {}).some((s) => s.running)) ? 3000 : false,
+  })
+export const useColumnFunctions = (via: "objects" | "apps", type: string | undefined) =>
+  useQuery({
+    queryKey: ["ontology", via, "column-functions", type],
+    queryFn: () => api.columnFunctions(via, type!),
+    enabled: !!type,
+    staleTime: 60_000,
+  })
+/** Function columns' values for the objects on screen (none asked: no request) */
+export const useFunctionColumnValues = (
+  via: "objects" | "apps",
+  type: string | undefined,
+  keys: string[],
+  functions: string[],
+) =>
+  useQuery({
+    queryKey: ["ontology", via, "function-values", type, keys, functions],
+    queryFn: () => api.functionColumnValues(via, { type: type!, keys, functions }),
+    enabled: !!type && keys.length > 0 && functions.length > 0,
+    placeholderData: keepPreviousData,
+  })
 export const useObjectFunctions = (type: string) =>
   useQuery({ queryKey: ["ontology", "objects", "functions", type], queryFn: () => api.objectFunctions(type) })
 export const useFunctionValues = (type: string, pk: string, enabled: boolean) =>

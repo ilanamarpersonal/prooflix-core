@@ -2,7 +2,10 @@
 
 A function is marked with ``@function(...)`` (see ``functions_runner.py`` for what its code can
 use). **Read** functions compute a value from an object and its linked objects (shown on object
-pages, callable by AI Assist and MCP). **Action** functions compute edits (to any objects the user
+pages and as columns of object sets, search results and Studio tables, callable by AI Assist and
+MCP). A read function with a ``schedule`` (cron, UTC) is computed for every object of its type on
+that schedule and its values are stored (``function_schedule.py``): its column then shows the
+stored value at once, and Studio tables can sort by it. **Action** functions compute edits (to any objects the user
 sees), which the server checks and applies like an action's.
 
 - The server reads each function's settings from the source with ``ast``: it never imports or runs
@@ -47,6 +50,7 @@ TIME_LIMIT = 20  # seconds of wall time per run
 CPU_LIMIT = 15  # seconds of CPU per run
 MEMORY_LIMIT = 1024 * 1024 * 1024  # bytes (where the system enforces it)
 MAX_OUTPUT = 10_000  # characters of printout kept for a test run
+COLUMN_RETURNS = ("number", "string", "boolean")  # read functions that can be a column (and be scheduled)
 RUNNER = Path(__file__).with_name("functions_runner.py")
 
 
@@ -65,12 +69,13 @@ class FunctionDef:
     description: str = ""
     params: dict[str, str] = field(default_factory=dict)
     allowed: list[str] = field(default_factory=list)
+    schedule: str = ""  # cron (UTC): computed for every object of its type and stored
     line: int = 0
 
     def public(self) -> dict:
         return {"module": self.module, "name": self.name, "on": self.on, "kind": self.kind, "returns": self.returns,
                 "label": self.label or self.name.replace("_", " ").capitalize(), "description": self.description,
-                "params": self.params, "allowed": self.allowed, "line": self.line}
+                "params": self.params, "allowed": self.allowed, "schedule": self.schedule, "line": self.line}
 
 
 def sha(code: str) -> str:
@@ -135,12 +140,22 @@ def _definition(module: str, node: ast.FunctionDef, s: dict) -> FunctionDef:
     missing = [p for p in params if p not in args[len(need):] and not node.args.kwarg]
     if missing:
         raise FunctionError(f"params {', '.join(missing)} aren't arguments of the function")
-    for key in ("label", "description"):
+    for key in ("label", "description", "schedule"):
         if not isinstance(s.get(key, ""), str):
             raise FunctionError(f"{key} is text")
+    schedule = s.get("schedule", "").strip()
+    if schedule:
+        if kind != "read" or returns not in COLUMN_RETURNS:
+            raise FunctionError(f"only read functions that return {', '.join(COLUMN_RETURNS)} can have a schedule")
+        from .pipelines.cron import Cron, CronError
+
+        try:
+            schedule = Cron.parse(schedule).expression
+        except CronError as e:
+            raise FunctionError(f"schedule: {e}") from None
     return FunctionDef(module=module, name=node.name, on=on, kind=kind, returns=returns if kind == "read" else "",
                        label=s.get("label", "")[:100], description=s.get("description", "")[:1000],
-                       params=dict(params), allowed=list(allowed), line=node.lineno)
+                       params=dict(params), allowed=list(allowed), schedule=schedule, line=node.lineno)
 
 
 def workspace_modules(root: Path) -> dict[str, str]:

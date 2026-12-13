@@ -4,6 +4,10 @@
   published state of each, editing the files, test runs of the file as it is and publishing (admins).
 - ``/api/ontology/objects/...`` (Objects tab): the published functions a user can use, read
   functions' values on an object, and action functions (a preview of their edits, then apply).
+- Read functions as columns: ``/objects/function-values`` (and ``/apps/function-values`` for Studio)
+  gives their values for the objects on screen; a scheduled function's are its stored ones.
+- Scheduled functions (``function_schedule.py``): their last run and next one in the list, a run now
+  (``/functions/{name}/run``, admins), a run as soon as they are published.
 
 A function reads objects only through ``_Reader``, with the caller's access: types they see, row
 rules, edits laid over, sensitive values masked unless they may see them (always masked when AI
@@ -12,6 +16,7 @@ Assist or MCP calls it).
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections import defaultdict
@@ -20,7 +25,7 @@ from typing import Callable
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
-from .. import object_functions as fx, ontology
+from .. import function_schedule, object_functions as fx, ontology
 from ..ontology import CheckFailed, ObjectType, lit, object_view, q
 from ..ontology_store import StoreError
 from . import ontology as objects_api
@@ -241,6 +246,7 @@ def list_functions(request: Request) -> dict:
     state: new (never published), published, changed (the file differs from what runs) or removed."""
     files = fx.workspace_modules(objects_api._root(request))
     pub = published(request)
+    runs = _runs(request)
     modules = []
     for name in sorted(set(files) | set(pub)):
         code, p = files.get(name), pub.get(name)
@@ -251,9 +257,46 @@ def list_functions(request: Request) -> dict:
             "module": name, "path": f"{fx.FOLDER}/{name}.py", "state": state, "problems": problems,
             "functions": [f.public() for f in (defs if code is not None else p["functions"])],
             "published": {k: p[k] for k in ("version", "by", "at")} if p else None,
+            # the published scheduled functions: their last run and the next one
+            "schedules": {f.name: _schedule_state(request, f, runs.get(f.name))
+                          for f in (p["functions"] if p else []) if f.schedule},
         })
     return {"available": objects_api._store(request) is not None, "admin": _admin(request), "modules": modules,
             "folder": fx.FOLDER}
+
+
+def _runs(request: Request) -> dict[str, dict]:
+    store = objects_api._store(request)
+    if store is None:
+        return {}
+    try:
+        return store.function_runs(objects_api._workspace(request))
+    except StoreError as e:
+        log.warning("function runs can't be read: %s", e)
+        return {}
+
+
+def _schedule_state(request: Request, f: fx.FunctionDef, last: dict | None) -> dict:
+    running = request.app.state.fn_scheduler.is_running(request.app, f.name)
+    if last and last["state"] == "running" and not running:
+        last = {**last, "state": "interrupted"}  # the server stopped during it
+    nxt = function_schedule.next_run(f, last)
+    return {"schedule": f.schedule, "last": last, "running": running,
+            "next": nxt.isoformat(timespec="seconds") if nxt else None}
+
+
+@router.post("/functions/{name}/run")
+def run_scheduled_function(name: str, request: Request) -> dict:
+    """Compute a scheduled function for every object now (admins): queued, one run at a time."""
+    _need_admin(request, "run scheduled functions")
+    objects_api._need_store(request)
+    f, code = _published_def(request, name)
+    if not f.schedule:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"{name} has no schedule")
+    queued = request.app.state.fn_scheduler.request(request.app, f, code, objects_api._username(request))
+    if queued:
+        objects_api._audit(request, "function_run", f.on, detail={"function": f.name, "module": f.module})
+    return {"queued": queued}
 
 
 @router.get("/functions/{module}")
@@ -377,6 +420,10 @@ def publish_function(module: str, request: Request) -> dict:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
     objects_api._audit(request, "function_published", detail={"module": module, "version": version,
                                                                "functions": [f.name for f in defs]})
+    for f in defs:  # new code: scheduled functions' values are computed again now
+        if f.schedule:
+            f.module = module
+            request.app.state.fn_scheduler.request(request.app, f, code, objects_api._username(request))
     return {"module": module, "version": version}
 
 
@@ -385,7 +432,8 @@ def unpublish_function(module: str, request: Request) -> dict:
     """Stop running a module's functions (the file stays; admins only)."""
     _need_admin(request, "unpublish functions")
     store = objects_api._need_store(request)
-    if module not in published(request):
+    was = published(request).get(module)
+    if was is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"{module} isn't published")
     try:
         version = store.publish_function(objects_api._workspace(request), module, None, None,
@@ -393,6 +441,12 @@ def unpublish_function(module: str, request: Request) -> dict:
     except StoreError as e:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
     objects_api._audit(request, "function_unpublished", detail={"module": module, "version": version})
+    for f in was["functions"]:  # its stored values go with it
+        if f.schedule:
+            try:
+                store.drop_function_values(objects_api._workspace(request), f.name)
+            except StoreError as e:
+                log.warning("stored values of %s can't be dropped: %s", f.name, e)
     return {"module": module, "version": version}
 
 
@@ -455,3 +509,102 @@ def run_object_function(type: str, pk: str, name: str, body: FunctionRunIn, requ
         "function": f.name, "module": f.module, "params": body.params, "reason": body.reason.strip(),
         "objects": len(grouped), "edits": len(edits)})
     return {"edits": edits, "applied": True}
+
+
+# ------------------------------------------------------------ read functions as columns
+MAX_COLUMN_OBJECTS = 100
+MAX_COLUMNS = 8
+
+
+def column_functions(request: Request, type: str) -> list[fx.FunctionDef]:
+    """The published read functions on a type the user sees that can be a column (a number, text or yes/no)."""
+    t = objects_api._visible_type(request, type)
+    return [f for m in published(request).values() for f in m["functions"]
+            if f.on == t.api_name and f.kind == "read" and f.returns in fx.COLUMN_RETURNS]
+
+
+class ColumnValuesIn(BaseModel):
+    type: str = Field(pattern=ontology.TYPE_NAME)
+    keys: list[str] = Field(max_length=MAX_COLUMN_OBJECTS)
+    functions: list[str] = Field(min_length=1, max_length=MAX_COLUMNS)
+
+
+def column_values(request: Request, engine, body: ColumnValuesIn) -> dict:
+    """Read functions' values for the objects on screen: {values: {key: {function: value}}, errors: {function:
+    message}, stored: [function]}. A scheduled function gives its stored values (computed with sensitive values
+    masked); the others run now, with the user's access (one process per module for all the objects)."""
+    t = objects_api._visible_type(request, body.type)
+    fns = {f.name: f for f in column_functions(request, t.api_name)}
+    unknown = [n for n in body.functions if n not in fns]
+    if unknown:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            f"No published read function {', '.join(unknown)} on {t.api_name} to show as a column")
+    keys = list(dict.fromkeys(str(k) for k in body.keys))
+    values: dict[str, dict] = {k: {} for k in keys}
+    errors: dict[str, str] = {}
+    stored = [n for n in body.functions if fns[n].schedule]
+    live = [fns[n] for n in body.functions if not fns[n].schedule]
+    store = objects_api._store(request)
+    for name in stored:
+        if store is None:
+            errors[name] = "scheduled values need the object model's database"
+            continue
+        try:
+            got = store.function_values(objects_api._workspace(request), name, keys)
+        except StoreError as e:
+            errors[name] = str(e)
+            continue
+        for k, v in got.items():
+            values[k][name] = None if v is None else json.loads(v)
+    if live and keys:
+        r = reader(request, engine)
+        where = ", ".join(lit(k) for k in keys)
+        try:
+            cols, rows = r.query(f"SELECT * FROM ({object_view(t)}) AS v WHERE CAST({q(t.primary_key)} AS VARCHAR) "
+                                 f"IN ({where})")
+        except LookupError as e:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, f"The objects can't be read: {e}") from None
+        objs = r.objects(t, cols, rows)
+        codes = {n: m["code"] for n, m in published(request).items()}
+        by_module: dict[str, list[fx.FunctionDef]] = defaultdict(list)
+        for f in live:
+            by_module[f.module].append(f)
+        for module, group in by_module.items():
+            calls = [{"function": f.name, "kind": "read", "object": o} for o in objs for f in group]
+            try:
+                results, _ = fx.run(module, codes[module], calls, r.serve) if calls else ([], "")
+            except fx.FunctionError as e:
+                for f in group:
+                    errors[f.name] = str(e)
+                continue
+            for call, res in zip(calls, results):
+                name, key = call["function"], str(call["object"]["key"])
+                if "error" in res:
+                    errors.setdefault(name, f"{key}: {res['error']}")
+                else:
+                    values.setdefault(key, {})[name] = res.get("value")
+    return {"values": values, "errors": errors, "stored": stored}
+
+
+@router.get("/objects/column-functions")
+def object_column_functions(request: Request, type: str = Query(..., pattern=ontology.TYPE_NAME)) -> list[dict]:
+    """The read functions a type's tables can show as columns (Objects tab)."""
+    return [f.public() for f in column_functions(request, type)]
+
+
+@router.post("/objects/function-values")
+def object_column_values(body: ColumnValuesIn, request: Request, engine=Depends(objects_api._engine)) -> dict:
+    """Read functions' values for the objects on screen (object sets and search results)."""
+    return column_values(request, engine, body)
+
+
+@router.get("/apps/column-functions")
+def app_column_functions(request: Request, type: str = Query(..., pattern=ontology.TYPE_NAME)) -> list[dict]:
+    """The read functions a Studio table can show as columns (the Studio tab's own route)."""
+    return [f.public() for f in column_functions(request, type)]
+
+
+@router.post("/apps/function-values")
+def app_column_values(body: ColumnValuesIn, request: Request, engine=Depends(objects_api._engine)) -> dict:
+    """Read functions' values for a Studio table's page (the Studio tab's own route)."""
+    return column_values(request, engine, body)

@@ -122,6 +122,15 @@ class OntologyStore:
                     "CREATE TABLE IF NOT EXISTS prooflix_function_version (workspace TEXT NOT NULL, module TEXT NOT NULL, "
                     "version INTEGER NOT NULL, code TEXT, sha TEXT, published_by TEXT, published_at TEXT NOT NULL, "
                     "PRIMARY KEY (workspace, module, version))",
+                    # scheduled read functions' stored values (function_schedule.py), one per object
+                    "CREATE TABLE IF NOT EXISTS prooflix_function_value (workspace TEXT NOT NULL, function TEXT NOT NULL, "
+                    "object_type TEXT NOT NULL, pk TEXT NOT NULL, value TEXT, num DOUBLE PRECISION, "
+                    "PRIMARY KEY (workspace, function, pk))",
+                    f"CREATE TABLE IF NOT EXISTS prooflix_function_run (id {serial}, workspace TEXT NOT NULL, "
+                    "function TEXT NOT NULL, module TEXT NOT NULL, object_type TEXT NOT NULL, started TEXT NOT NULL, "
+                    "finished TEXT, state TEXT NOT NULL, objects INTEGER, errors INTEGER, detail TEXT, "
+                    "started_by TEXT)",
+                    "CREATE INDEX IF NOT EXISTS prooflix_function_run_fn ON prooflix_function_run (workspace, function, id)",
                 ):
                     cur.execute(stmt)
                 cur.execute("SELECT version FROM prooflix_schema")
@@ -410,6 +419,77 @@ class OntologyStore:
             rows = cur.fetchall()
         return {m: {"version": int(v), "code": c, "sha": h, "by": by, "at": at}
                 for m, v, c, h, by, at in rows if c is not None}
+
+    # ------------------------------------------------------------ scheduled functions' values and runs
+    def replace_function_values(self, workspace: str, function: str, object_type: str,
+                                rows: list[tuple[str, str | None, float | None]]) -> None:
+        """A run's values ([(pk, value as JSON, number or None)]) in place of the function's earlier ones."""
+        self._ensure()
+        with self._cursor() as cur:
+            cur.execute(self._sql("DELETE FROM prooflix_function_value WHERE workspace = ? AND function = ?"),
+                        (workspace, function))
+            sql = self._sql("INSERT INTO prooflix_function_value (workspace, function, object_type, pk, value, num) "
+                            "VALUES (?, ?, ?, ?, ?, ?)")
+            for i in range(0, len(rows), 1000):
+                cur.executemany(sql, [(workspace, function, object_type, pk, v, n) for pk, v, n in rows[i:i + 1000]])
+
+    def function_values(self, workspace: str, function: str, pks: list[str]) -> dict[str, str | None]:
+        """The stored values (as JSON) of these objects; objects without one are left out."""
+        if not pks:
+            return {}
+        self._ensure()
+        out: dict[str, str | None] = {}
+        with self._cursor() as cur:
+            for i in range(0, len(pks), 500):
+                part = pks[i:i + 500]
+                cur.execute(self._sql("SELECT pk, value FROM prooflix_function_value WHERE workspace = ? AND "
+                                      f"function = ? AND pk IN ({', '.join('?' for _ in part)})"),
+                            (workspace, function, *part))
+                out.update({str(pk): v for pk, v in cur.fetchall()})
+        return out
+
+    def all_function_values(self, workspace: str, function: str, limit: int) -> list[tuple[str, str | None, float | None]]:
+        """Every stored value of a function ([(pk, value as JSON, number)]), at most ``limit``."""
+        self._ensure()
+        with self._cursor() as cur:
+            cur.execute(self._sql("SELECT pk, value, num FROM prooflix_function_value WHERE workspace = ? AND "
+                                  f"function = ? LIMIT {int(limit)}"), (workspace, function))
+            return [(str(pk), v, None if n is None else float(n)) for pk, v, n in cur.fetchall()]
+
+    def drop_function_values(self, workspace: str, function: str) -> None:
+        self._ensure()
+        with self._cursor() as cur:
+            cur.execute(self._sql("DELETE FROM prooflix_function_value WHERE workspace = ? AND function = ?"),
+                        (workspace, function))
+
+    def start_function_run(self, workspace: str, function: str, module: str, object_type: str,
+                           by: str | None) -> int:
+        self._ensure()
+        with self._cursor() as cur:
+            cur.execute(self._sql("INSERT INTO prooflix_function_run (workspace, function, module, object_type, "
+                                  "started, state, started_by) VALUES (?, ?, ?, ?, ?, 'running', ?)"),
+                        (workspace, function, module, object_type, _now(), by))
+            cur.execute(self._sql("SELECT MAX(id) FROM prooflix_function_run WHERE workspace = ? AND function = ?"),
+                        (workspace, function))
+            return int(cur.fetchall()[0][0])
+
+    def finish_function_run(self, run_id: int, state: str, objects: int, errors: int, detail: str = "") -> None:
+        self._ensure()
+        with self._cursor() as cur:
+            cur.execute(self._sql("UPDATE prooflix_function_run SET finished = ?, state = ?, objects = ?, errors = ?, "
+                                  "detail = ? WHERE id = ?"), (_now(), state, objects, errors, detail[:2000], run_id))
+
+    def function_runs(self, workspace: str) -> dict[str, dict]:
+        """Each scheduled function's latest run: {function: {started, finished, state, objects, errors, detail, by}}."""
+        self._ensure()
+        with self._cursor() as cur:
+            cur.execute(self._sql(
+                "SELECT r.function, r.started, r.finished, r.state, r.objects, r.errors, r.detail, r.started_by "
+                "FROM prooflix_function_run r WHERE r.workspace = ? AND r.id = (SELECT MAX(id) FROM "
+                "prooflix_function_run s WHERE s.workspace = r.workspace AND s.function = r.function)"), (workspace,))
+            rows = cur.fetchall()
+        return {f: {"started": s, "finished": e, "state": st, "objects": o, "errors": er, "detail": d or "", "by": by}
+                for f, s, e, st, o, er, d, by in rows}
 
     def audit_log(self, workspace: str, limit: int = 200, event: str | None = None,
                   object_type: str | None = None, user: str | None = None) -> list[dict]:

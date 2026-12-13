@@ -30,6 +30,7 @@ from .ontology import FIELD_NAME, TYPE_NAME
 MAX_WIDGETS = 40
 MAX_COLUMNS = 12
 WIDGET_ID = r"^[a-z][a-z0-9_-]{0,31}$"
+COLUMN = r"^(fn:)?[a-z][A-Za-z0-9_]{0,63}$"  # a property, or fn:<a read function>
 # a property of the last step's type, or Type.property of a type an earlier step reached it from
 GROUP_BY = r"^([A-Z][A-Za-z0-9]{0,63}\.)?[a-z][A-Za-z0-9_]{0,63}$"
 CHART_KINDS = ("bar", "horizontal_bar", "line", "area", "pie", "donut")
@@ -59,8 +60,10 @@ class _Widget(BaseModel):
 class TableWidget(_Widget):
     kind: Literal["table"]
     set: ObjectSet
-    columns: list[Annotated[str, Field(pattern=FIELD_NAME)]] = Field(default=[], max_length=MAX_COLUMNS)
-    sort: str = Field("", pattern=r"^(|[a-z][A-Za-z0-9_]{0,63})$")  # a property of the last step, or the title
+    # properties of the last step's type, and read functions on it as fn:<name> (computed for the page shown)
+    columns: list[Annotated[str, Field(pattern=COLUMN)]] = Field(default=[], max_length=MAX_COLUMNS)
+    # a property of the last step, the title (empty), or fn:<name> of a scheduled function (its stored values)
+    sort: str = Field("", pattern=r"^(|(fn:)?[a-z][A-Za-z0-9_]{0,63})$")
     desc: bool = False
     page_size: int = Field(25, ge=5, le=100)
 

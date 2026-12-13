@@ -960,8 +960,11 @@ def run_app_table(body: AppRunIn, request: Request, engine: _Engine = Depends(_e
     last = stages[-1]
     t = visible[last["type"]]
     try:
-        sql = object_sets.page_sql(last, t, body.limit + 1, body.offset, body.sort, body.desc,
-                                   sensitive_ok=ontology.can_see_sensitive(_user(request), t))
+        if body.sort.startswith("fn:"):  # a scheduled function's stored values
+            sql = _function_sorted_page(request, engine, last, t, body)
+        else:
+            sql = object_sets.page_sql(last, t, body.limit + 1, body.offset, body.sort, body.desc,
+                                       sensitive_ok=ontology.can_see_sensitive(_user(request), t))
     except object_sets.SetError as e:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from None
     try:
@@ -973,6 +976,35 @@ def run_app_table(body: AppRunIn, request: Request, engine: _Engine = Depends(_e
     if _shows_sensitive(request, t, objects):
         _audit(request, "read_sensitive", t.api_name, detail={"set": s.model_dump(), "objects": len(objects)})
     return {"type": t.api_name, "objects": objects, "more": len(rows) > body.limit, "total": total}
+
+
+def _function_sorted_page(request: Request, engine: _Engine, stage: dict, t: ObjectType, body: "AppRunIn") -> str:
+    """A page sorted by a scheduled read function's stored values: they join the objects by key (objects without
+    a value last). Only scheduled functions sort: the others are computed for the page shown, after the query."""
+    from . import functions as functions_api
+    from ..function_schedule import MAX_OBJECTS
+
+    q = ontology.q
+
+    name = body.sort[3:]
+    f = next((x for x in functions_api.column_functions(request, t.api_name) if x.name == name), None)
+    if f is None or not f.schedule:
+        raise object_sets.SetError(f"{name} isn't a scheduled function on {t.api_name}: only those can sort")
+    store = _need_store(request)
+    try:
+        rows = store.all_function_values(_workspace(request), name, MAX_OBJECTS)
+    except StoreError as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
+    key = "num" if f.returns in ("number", "boolean") else "value"
+    engine.conn.register("prooflix_fn_sort", pa.table({
+        "pk": pa.array([r[0] for r in rows], pa.string()),
+        "value": pa.array([r[1] for r in rows], pa.string()),
+        "num": pa.array([r[2] for r in rows], pa.float64()),
+    }))
+    order = f"s.{key} {'DESC' if body.desc else 'ASC'} NULLS LAST, r.{q(t.title)} NULLS LAST, r.{q(t.primary_key)}"
+    return (f"SELECT r.* FROM ({stage['sql']}) AS r LEFT JOIN prooflix_fn_sort AS s "
+            f"ON CAST(r.{q(t.primary_key)} AS VARCHAR) = s.pk ORDER BY {order} "
+            f"LIMIT {int(body.limit) + 1} OFFSET {int(body.offset)}")
 
 
 class AppAggregateIn(BaseModel):
