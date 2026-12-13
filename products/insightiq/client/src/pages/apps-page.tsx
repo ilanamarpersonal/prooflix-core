@@ -229,6 +229,26 @@ const bottom = (widgets: AppWidget[]) => Math.max(0, ...widgets.map((w) => w.lay
 
 const isSetWidget = (w: AppWidget): w is AppSetWidget => w.kind === "table" || w.kind === "metric" || w.kind === "chart"
 
+/**
+ * A table, number or chart joins the targets of the app's filters on a type its objects reach, when it is added
+ * or its objects change to reach that type (``before``: its objects until now): a filter added earlier narrows
+ * it too. A filter it already fitted keeps the targets its builder chose.
+ */
+function linkFilters(
+  widgets: AppWidget[],
+  w: AppSetWidget,
+  before: AppSetWidget["set"] | null,
+  byName: Map<string, PublishedType>,
+): AppWidget[] {
+  const now = chainOf(w.set, byName)
+  const then = before ? chainOf(before, byName) : []
+  return widgets.map((f) =>
+    f.kind === "filter" && now.includes(f.type) && !then.includes(f.type) && !f.targets.includes(w.id)
+      ? { ...f, targets: [...f.targets, w.id] }
+      : f,
+  )
+}
+
 /** What a chart can group by: the last step's properties, then those of the types the earlier steps reached */
 function groupChoices(set: AppSetWidget["set"], byName: Map<string, PublishedType>) {
   const chain = chainOf(set, byName)
@@ -340,11 +360,24 @@ export function AppEditorPage() {
       const t = byName.get(widget.type)
       widget.property = t?.properties.find((p) => p.api_name !== t.primary_key && !p.sensitive)?.api_name ?? ""
     }
-    setDef({ widgets: [...def.widgets, widget] })
+    const all = [...def.widgets, widget]
+    setDef({ widgets: isSetWidget(widget) ? linkFilters(all, widget, null, byName) : all })
     setSelected(wid)
   }
   const update = (wid: string, patch: Partial<AppWidget>) =>
-    setDef((d) => d && { widgets: d.widgets.map((w) => (w.id === wid ? ({ ...w, ...patch } as AppWidget) : w)) })
+    setDef((d) => {
+      if (!d) return d
+      const before = d.widgets.find((w) => w.id === wid)
+      const after = before && ({ ...before, ...patch } as AppWidget)
+      const widgets = d.widgets.map((w) => (w.id === wid && after ? after : w))
+      // new objects for a table, number or chart: the filters of a type it now has narrow it too
+      return {
+        widgets:
+          after && isSetWidget(after) && "set" in patch
+            ? linkFilters(widgets, after, (before as AppSetWidget).set, byName)
+            : widgets,
+      }
+    })
   const removeWidget = (wid: string) => {
     setDef(
       (d) =>
