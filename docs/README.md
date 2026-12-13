@@ -33,6 +33,7 @@ Current capabilities:
 | [deployment.md](deployment.md) | Docker image, Helm chart, Terraform and the local kind workflow |
 | [ingestion-flows-design.md](ingestion-flows-design.md) | Design of ingestion flows (phase 1, the server, built): an Ingestion job of ordered steps that ingest tables, run workspace code or run a pipeline with parameters, and its GUI |
 | [insightiq-ontology-design.md](insightiq-ontology-design.md) | Product design of InsightIQ's Object Model, an ontology (phase A built): objects from bronze, silver or gold tables, the guided wizard, Explore and AI Assist, with mockups |
+| [insightiq-vs-palantir-ontology.md](insightiq-vs-palantir-ontology.md) | InsightIQ's Object Model compared with Palantir Foundry's Ontology: what's the same, where they differ, the gaps ([Hebrew](insightiq-vs-palantir-ontology.he.md)) |
 
 Diagrams are written in [Mermaid](https://mermaid.js.org/), which GitHub and
 VS Code (with the *Markdown Preview Mermaid Support* extension) render directly.
