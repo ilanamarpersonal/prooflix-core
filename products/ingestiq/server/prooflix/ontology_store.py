@@ -577,6 +577,26 @@ class OntologyStore:
                                ("prooflix_automation", "id")):
                 cur.execute(self._sql(f"DELETE FROM {table} WHERE workspace = ? AND {col} = ?"), (workspace, aid))
 
+    def delete_automation_runs(self, workspace: str, aid: int, ids: list[int] | None) -> int:
+        """Delete its checks (``ids``, or all with None), never one still running; how many went. With none of its
+        finished checks left, its next check starts again (a baseline, a first digest), so its members go too."""
+        self._ensure()
+        with self._cursor() as cur:
+            where, args = "workspace = ? AND automation = ? AND state <> 'running'", [workspace, aid]
+            if ids is not None:
+                if not ids:
+                    return 0
+                where += f" AND id IN ({', '.join('?' for _ in ids)})"
+                args += [int(i) for i in ids]
+            cur.execute(self._sql(f"DELETE FROM prooflix_automation_run WHERE {where}"), tuple(args))
+            gone = cur.rowcount or 0
+            cur.execute(self._sql("SELECT count(*) FROM prooflix_automation_run WHERE workspace = ? AND automation = ? "
+                                  "AND state IN ('baseline', 'done', 'partial')"), (workspace, aid))
+            if not int(cur.fetchall()[0][0]):
+                cur.execute(self._sql("DELETE FROM prooflix_automation_member WHERE workspace = ? AND automation = ?"),
+                            (workspace, aid))
+            return gone
+
     def automation_members(self, workspace: str, aid: int) -> set[str] | None:
         """The objects in its set at its last check; None before its first check (or after a reset)."""
         self._ensure()
@@ -633,8 +653,9 @@ class OntologyStore:
                 "detail": detail or "", "objects": kept if isinstance(kept, list) else [], "by": by,
                 "digest": digest}
 
-    def automation_runs(self, workspace: str, aid: int | None = None, limit: int = 20) -> list[dict]:
-        """Checks, newest first: one automation's last ``limit``, or (no ``aid``) each one's latest."""
+    def automation_runs(self, workspace: str, aid: int | None = None, limit: int = 20, offset: int = 0) -> list[dict]:
+        """Checks, newest first: one automation's ``limit`` after the newest ``offset``, or (no ``aid``) each
+        one's latest."""
         self._ensure()
         with self._cursor() as cur:
             if aid is None:
@@ -644,8 +665,17 @@ class OntologyStore:
                     "AND s.automation = r.automation)"), (workspace,))
             else:
                 cur.execute(self._sql(f"SELECT {self._RUN_COLS} FROM prooflix_automation_run r WHERE r.workspace = ? "
-                                      f"AND r.automation = ? ORDER BY r.id DESC LIMIT {int(limit)}"), (workspace, aid))
+                                      f"AND r.automation = ? ORDER BY r.id DESC LIMIT {int(limit)} "
+                                      f"OFFSET {int(offset)}"), (workspace, aid))
             return [self._run_row(r) for r in cur.fetchall()]
+
+    def count_automation_runs(self, workspace: str, aid: int) -> int:
+        """How many checks one automation has had."""
+        self._ensure()
+        with self._cursor() as cur:
+            cur.execute(self._sql("SELECT COUNT(*) FROM prooflix_automation_run "
+                                  "WHERE workspace = ? AND automation = ?"), (workspace, aid))
+            return int(cur.fetchone()[0])
 
     def audit_log(self, workspace: str, limit: int = 200, event: str | None = None,
                   object_type: str | None = None, user: str | None = None) -> list[dict]:

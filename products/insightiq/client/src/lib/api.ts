@@ -5,6 +5,7 @@ import type {
   MetricRun,
   AppAggregate,
   Automation,
+  AutomationRun,
   AutomationChannel,
   AutomationDef,
   FunctionColumnValues,
@@ -192,6 +193,10 @@ export const api = {
       "/ontology/automations",
     ),
   automation: (id: number) => request<Automation>(`/ontology/automations/${id}`),
+  automationRuns: (id: number, offset: number, limit: number) =>
+    request<{ runs: AutomationRun[]; total: number }>(
+      `/ontology/automations/${id}/runs?offset=${offset}&limit=${limit}`,
+    ),
   saveAutomation: (
     id: number | null,
     body: { name: string; description: string; enabled: boolean; automation: AutomationDef },
@@ -201,6 +206,8 @@ export const api = {
       ...json(body),
     }),
   deleteAutomation: (id: number) => request<void>(`/ontology/automations/${id}`, { method: "DELETE" }),
+  deleteAutomationRuns: (id: number, which: { ids: number[] } | { all: true }) =>
+    request<{ deleted: number }>(`/ontology/automations/${id}/runs/delete`, { method: "POST", ...json(which) }),
   checkAutomation: (id: number) =>
     request<{ queued: boolean }>(`/ontology/automations/${id}/check`, { method: "POST" }),
   appTypes: () => request<PublishedType[]>("/ontology/apps/types"),
@@ -294,6 +301,14 @@ export const useAutomation = (id: number | null) =>
     enabled: id !== null,
     // a check runs: every 2 s; the guard is on: every 10 s, so new checks show up on their own (only while visible)
     refetchInterval: (q) => (q.state.data?.running ? 2000 : q.state.data?.enabled ? 10_000 : false),
+  })
+/** A guard's checks, a page at a time; the first page follows new checks while the guard is on (only while visible) */
+export const useAutomationRuns = (id: number, page: number, size: number, live: boolean) =>
+  useQuery({
+    queryKey: ["ontology", "automations", id, "runs", page, size],
+    queryFn: () => api.automationRuns(id, (page - 1) * size, size),
+    placeholderData: keepPreviousData,
+    refetchInterval: live && page === 1 ? 10_000 : false,
   })
 export const useObjectTypes = () => useQuery({ queryKey: ["ontology", "objects", "types"], queryFn: api.objectTypes })
 export const useSearch = (q: string, type?: string) =>

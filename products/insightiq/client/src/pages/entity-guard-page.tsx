@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router"
 import { useQueryClient } from "@tanstack/react-query"
 import {
@@ -12,6 +12,7 @@ import {
   Plus,
   RefreshCw,
   Save,
+  Settings,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -26,13 +27,23 @@ import { Badge } from "@prooflix/ui/components/ui/badge"
 import { Button } from "@prooflix/ui/components/ui/button"
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@prooflix/ui/components/ui/card"
 import { Input } from "@prooflix/ui/components/ui/input"
+import { Pager } from "@prooflix/ui/components/pager"
 import { Skeleton } from "@prooflix/ui/components/ui/skeleton"
+import type { Pagination } from "@prooflix/ui/lib/use-pagination"
 import { Switch } from "@prooflix/ui/components/ui/switch"
 import { Textarea } from "@prooflix/ui/components/ui/textarea"
 import { chainOf } from "@/components/app-widgets"
 import { show } from "@/components/ontology-ui"
 import { selectClass } from "@/components/set-filters"
-import { api, useAutomation, useAutomations, useFunctions, useObjectFunctions, useObjectTypes } from "@/lib/api"
+import {
+  api,
+  useAutomation,
+  useAutomationRuns,
+  useAutomations,
+  useFunctions,
+  useObjectFunctions,
+  useObjectTypes,
+} from "@/lib/api"
 import type {
   Automation,
   AutomationChannel,
@@ -183,12 +194,15 @@ export function EntityGuardPage() {
                       </td>
                       {list.data?.admin && <td className="text-muted-foreground py-2 pr-3">{a.owner ?? "—"}</td>}
                       <td className="py-2 text-right whitespace-nowrap">
-                        <Link
-                          to={`/entity-guard/${a.id}/settings`}
-                          className="text-muted-foreground text-xs hover:underline"
-                        >
-                          Settings
-                        </Link>
+                        <Button asChild variant="ghost" size="icon" className="text-muted-foreground size-7">
+                          <Link
+                            to={`/entity-guard/${a.id}/settings`}
+                            aria-label={`Settings of ${a.name}`}
+                            title="Settings"
+                          >
+                            <Settings />
+                          </Link>
+                        </Button>
                       </td>
                     </tr>
                   ))}
@@ -313,8 +327,8 @@ export function GuardPage({ view }: { view: "settings" | "checks" }) {
                   )}
                 >
                   {label}
-                  {v === "checks" && a.runs && a.runs.length > 0 && (
-                    <span className="text-muted-foreground ml-1.5 text-xs">{a.runs.length}</span>
+                  {v === "checks" && !!a.run_count && (
+                    <span className="text-muted-foreground ml-1.5 text-xs">{a.run_count.toLocaleString()}</span>
                   )}
                 </Link>
               ))}
@@ -323,7 +337,9 @@ export function GuardPage({ view }: { view: "settings" | "checks" }) {
               <Editor key={a.id} automation={a} channels={list.data!.channels} onSaved={() => one.refetch()} />
             ) : (
               <Runs
-                runs={a.runs ?? []}
+                id={a.id}
+                latest={a.last?.id ?? null}
+                live={a.enabled}
                 digest={a.automation.trigger.kind === "digest"}
                 onRefresh={() => one.refetch()}
               />
@@ -380,14 +396,46 @@ function DigestView({ d }: { d: DigestResult }) {
 }
 
 function Runs({
-  runs,
+  id,
+  latest,
+  live,
   digest,
   onRefresh,
 }: {
-  runs: AutomationRun[]
+  id: number
+  /** the guard's newest check: a new one (or one that finished) reloads the page shown */
+  latest: number | null
+  live: boolean
   digest: boolean
   onRefresh: () => Promise<unknown>
 }) {
+  const [page, setPage] = useState(1)
+  const [size, setSize] = useState(25)
+  const list = useAutomationRuns(id, page, size, live)
+  const runs = list.data?.runs ?? []
+  const total = list.data?.total ?? 0
+  const pageCount = Math.max(1, Math.ceil(total / size))
+  const { refetch } = list
+  useEffect(() => {
+    if (latest !== null) void refetch()
+  }, [latest, refetch])
+  useEffect(() => {
+    if (page > pageCount) setPage(pageCount)
+  }, [page, pageCount])
+  const pagination: Pagination<AutomationRun> = {
+    items: runs,
+    page,
+    pageSize: size,
+    pageCount,
+    total,
+    from: runs.length ? (page - 1) * size + 1 : 0,
+    to: (page - 1) * size + runs.length,
+    setPage: (p) => setPage(Math.min(Math.max(1, p), pageCount)),
+    setPageSize: (n) => {
+      setSize(n)
+      setPage(1)
+    },
+  }
   // a click spins the icon for at least a moment (a quick reply would show nothing), then says when it was updated;
   // the list's own polling refreshes it silently
   const [refreshing, setRefreshing] = useState(false)
@@ -395,17 +443,75 @@ function Runs({
   const refresh = async () => {
     setRefreshing(true)
     try {
-      await Promise.all([onRefresh(), new Promise((r) => setTimeout(r, 600))])
+      await Promise.all([onRefresh(), refetch(), new Promise((r) => setTimeout(r, 600))])
       setUpdated(new Date())
     } finally {
       setRefreshing(false)
     }
   }
+  const fit = useFitToWindow<HTMLDivElement>()
+  // ticked checks (on any page); a running one can't be ticked
+  const [ticked, setTicked] = useState<Set<number>>(new Set())
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState<unknown>(null)
+  const done = runs.filter((r) => r.state !== "running")
+  const allTicked = done.length > 0 && done.every((r) => ticked.has(r.id))
+  const tick = (ids: number[], on: boolean) =>
+    setTicked((was) => {
+      const next = new Set(was)
+      for (const i of ids) {
+        if (on) next.add(i)
+        else next.delete(i)
+      }
+      return next
+    })
+  const startsAgain = digest
+    ? "its next digest is a first one again, with that day's values"
+    : "its next check takes note of the objects in the set again, without firing"
+  const remove = async (all: boolean) => {
+    const n = all ? total : ticked.size
+    const message = all
+      ? `Delete all ${n.toLocaleString()} checks of this guard? Then ${startsAgain}. This can't be undone.`
+      : `Delete ${n.toLocaleString()} ${n === 1 ? "check" : "checks"}? If no other check is left, ${startsAgain}. This can't be undone.`
+    if (!window.confirm(message)) return
+    setDeleting(true)
+    setDeleteError(null)
+    try {
+      await api.deleteAutomationRuns(id, all ? { all: true } : { ids: [...ticked] })
+      setTicked(new Set())
+      await Promise.all([onRefresh(), refetch()])
+    } catch (e) {
+      setDeleteError(e)
+    } finally {
+      setDeleting(false)
+    }
+  }
   return (
-    <Card>
+    <Card ref={fit.ref} style={fit.style} className="min-h-0">
       <CardHeader>
         <CardTitle className="text-sm">Checks</CardTitle>
         <CardAction className="flex items-center gap-2">
+          {ticked.size > 0 && (
+            <>
+              <Button variant="ghost" size="sm" onClick={() => setTicked(new Set())}>
+                Clear
+              </Button>
+              <Button variant="destructive" size="sm" loading={deleting} onClick={() => void remove(false)}>
+                <Trash2 /> Delete {ticked.size.toLocaleString()}
+              </Button>
+            </>
+          )}
+          {ticked.size === 0 && total > 0 && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-muted-foreground hover:text-destructive"
+              loading={deleting}
+              onClick={() => void remove(true)}
+            >
+              <Trash2 /> Delete all
+            </Button>
+          )}
           {updated && !refreshing && (
             <span className="text-muted-foreground text-xs" aria-live="polite">
               Updated {updated.toLocaleTimeString()}
@@ -426,64 +532,125 @@ function Runs({
         </CardAction>
         <p className="text-muted-foreground text-xs">
           {digest
-            ? "The last 20 digests. Each compares with the one before it; the first shows today's values. A digest is sent when something stands out (or always, if set)."
-            : "The last 20. The first check (and the first after its objects change) takes note of the objects already in the set; from then on, objects new in the set have entered it."}
+            ? "Its digests, newest first. Each compares with the one before it; the first shows today's values. A digest is sent when something stands out (or always, if set)."
+            : "Its checks, newest first. The first check (and the first after its objects change) takes note of the objects already in the set; from then on, objects new in the set have entered it."}
         </p>
       </CardHeader>
-      <CardContent className="overflow-x-auto">
-        {runs.length === 0 ? (
-          <p className="text-muted-foreground text-sm">Not checked yet.</p>
-        ) : (
-          <table className="w-full text-sm">
-            <thead className="text-muted-foreground text-left text-xs">
-              <tr>
-                <th className="pr-3 pb-2 font-medium">When</th>
-                <th className="pr-3 pb-2 font-medium">Result</th>
-                <th className="pr-3 pb-2 text-right font-medium">In the set</th>
-                {!digest && <th className="pr-3 pb-2 text-right font-medium">Entered</th>}
-                {!digest && <th className="pr-3 pb-2 text-right font-medium">Acted on</th>}
-                <th className="min-w-56 pb-2 font-medium">Details</th>
-              </tr>
-            </thead>
-            <tbody>
-              {runs.map((r) => (
-                <tr key={r.id} className="border-t align-top">
-                  <td className="py-2 pr-3 whitespace-nowrap">{formatDateTime(r.started)}</td>
-                  <td className="py-2 pr-3">
-                    <StateBadge run={r} />
-                  </td>
-                  <td className="py-2 pr-3 text-right tabular-nums">{r.members?.toLocaleString() ?? "—"}</td>
-                  {!digest && <td className="py-2 pr-3 text-right tabular-nums">{r.entered.toLocaleString()}</td>}
-                  {!digest && (
-                    <td className="py-2 pr-3 text-right tabular-nums">
-                      {r.acted.toLocaleString()}
-                      {r.errors > 0 && <span className="text-destructive"> · {r.errors} failed</span>}
-                    </td>
-                  )}
-                  <td className="text-muted-foreground py-2 text-xs">
-                    {r.digest ? <DigestView d={r.digest} /> : null}
-                    {r.objects.length > 0 && (
-                      <div className="text-foreground">
-                        {r.objects.slice(0, 8).map((o, i) => (
-                          <span key={o.key}>
-                            {i > 0 && ", "}
-                            {show(o.title ?? o.key)}
-                          </span>
-                        ))}
-                        {r.entered > 8 && ` and ${(r.entered - 8).toLocaleString()} more`}
-                      </div>
-                    )}
-                    {!r.digest && r.detail}
-                    {r.digest && r.errors > 0 && <p className="text-destructive">{r.detail}</p>}
-                  </td>
+      <CardContent className="flex min-h-0 flex-1 flex-col gap-2">
+        {list.error && <ErrorAlert title="The checks can't be read" error={list.error} />}
+        {!!deleteError && <ErrorAlert title="The checks can't be deleted" error={deleteError} />}
+        <div className="min-h-0 flex-1 overflow-auto">
+          {!list.data && !list.error ? (
+            <Skeleton className="h-24" />
+          ) : runs.length === 0 ? (
+            <p className="text-muted-foreground text-sm">Not checked yet.</p>
+          ) : (
+            <table className="w-full text-sm">
+              <thead className="text-muted-foreground bg-card sticky top-0 z-10 text-left text-xs">
+                <tr>
+                  <th className="w-8 pr-2 pb-2">
+                    <input
+                      type="checkbox"
+                      className="accent-violet-600"
+                      aria-label="Tick every check on this page"
+                      title="Tick every check on this page"
+                      checked={allTicked}
+                      disabled={done.length === 0}
+                      onChange={(e) =>
+                        tick(
+                          done.map((r) => r.id),
+                          e.target.checked,
+                        )
+                      }
+                    />
+                  </th>
+                  <th className="pr-3 pb-2 font-medium">When</th>
+                  <th className="pr-3 pb-2 font-medium">Result</th>
+                  <th className="pr-3 pb-2 text-right font-medium">In the set</th>
+                  {!digest && <th className="pr-3 pb-2 text-right font-medium">Entered</th>}
+                  {!digest && <th className="pr-3 pb-2 text-right font-medium">Acted on</th>}
+                  <th className="min-w-56 pb-2 font-medium">Details</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
+              </thead>
+              <tbody>
+                {runs.map((r) => (
+                  <tr key={r.id} className={cn("border-t align-top", ticked.has(r.id) && "bg-violet-500/5")}>
+                    <td className="py-2.5 pr-2">
+                      <input
+                        type="checkbox"
+                        className="accent-violet-600"
+                        aria-label={`Tick the check of ${formatDateTime(r.started)}`}
+                        checked={ticked.has(r.id)}
+                        disabled={r.state === "running"}
+                        title={r.state === "running" ? "It's still running" : undefined}
+                        onChange={(e) => tick([r.id], e.target.checked)}
+                      />
+                    </td>
+                    <td className="py-2 pr-3 whitespace-nowrap">{formatDateTime(r.started)}</td>
+                    <td className="py-2 pr-3">
+                      <StateBadge run={r} />
+                    </td>
+                    <td className="py-2 pr-3 text-right tabular-nums">{r.members?.toLocaleString() ?? "—"}</td>
+                    {!digest && <td className="py-2 pr-3 text-right tabular-nums">{r.entered.toLocaleString()}</td>}
+                    {!digest && (
+                      <td className="py-2 pr-3 text-right tabular-nums">
+                        {r.acted.toLocaleString()}
+                        {r.errors > 0 && <span className="text-destructive"> · {r.errors} failed</span>}
+                      </td>
+                    )}
+                    <td className="text-muted-foreground py-2 text-xs">
+                      {r.digest ? <DigestView d={r.digest} /> : null}
+                      {r.objects.length > 0 && (
+                        <div className="text-foreground">
+                          {r.objects.slice(0, 8).map((o, i) => (
+                            <span key={o.key}>
+                              {i > 0 && ", "}
+                              {show(o.title ?? o.key)}
+                            </span>
+                          ))}
+                          {r.entered > 8 && ` and ${(r.entered - 8).toLocaleString()} more`}
+                        </div>
+                      )}
+                      {!r.digest && r.detail}
+                      {r.digest && r.errors > 0 && <p className="text-destructive">{r.detail}</p>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+        <Pager pagination={pagination} label="checks" />
       </CardContent>
     </Card>
   )
+}
+
+/**
+ * Keeps a card within the window: its height ends at the window's bottom edge (less the page's padding), so the
+ * page itself doesn't scroll and the card's own list does. On short windows (or small screens) it isn't limited.
+ */
+function useFitToWindow<T extends HTMLElement>(bottom = 24, min = 320) {
+  const ref = useRef<T>(null)
+  const [height, setHeight] = useState<number | null>(null)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const measure = () => {
+      const top = el.getBoundingClientRect().top + window.scrollY
+      const room = window.innerHeight - top - bottom
+      setHeight(room >= min ? room : null)
+    }
+    measure()
+    window.addEventListener("resize", measure)
+    const seen = new ResizeObserver(measure) // what is above it can change height (an error, the header wrapping)
+    if (el.parentElement) seen.observe(el.parentElement)
+    return () => {
+      window.removeEventListener("resize", measure)
+      seen.disconnect()
+    }
+  }, [bottom, min])
+  return { ref, style: height ? { maxHeight: height } : undefined }
 }
 
 function blank(type: string): AutomationDef {

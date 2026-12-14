@@ -77,6 +77,20 @@ def test_objects_entering_a_set_notify_and_get_an_action(client):  # noqa: F811
 
     runs = c.get(f"/api/ontology/automations/{freeze}").json()["runs"]
     assert [r["state"] for r in runs] == ["done", "done", "done", "baseline"]
+    # its checks a page at a time, newest first, with how many there are
+    page = c.get(f"/api/ontology/automations/{freeze}/runs?offset=1&limit=2").json()
+    assert c.get(f"/api/ontology/automations/{freeze}").json()["run_count"] == 4
+    assert page["total"] == 4 and [r["id"] for r in page["runs"]] == [r["id"] for r in runs[1:3]]
+    assert c.get(f"/api/ontology/automations/{freeze}/runs?limit=101").status_code == 422
+
+    # its checks can be deleted: some (it carries on), or all (its next check starts again: a baseline)
+    url = f"/api/ontology/automations/{freeze}"
+    assert c.post(f"{url}/runs/delete", json={}).status_code == 422
+    assert c.post(f"{url}/runs/delete", json={"ids": [runs[1]["id"]]}).json() == {"deleted": 1}
+    assert [r["id"] for r in c.get(f"{url}/runs").json()["runs"]] == [runs[0]["id"]] + [r["id"] for r in runs[2:]]
+    assert c.post(f"{url}/runs/delete", json={"all": True}).json() == {"deleted": 3}
+    assert c.get(url).json()["run_count"] == 0
+    assert _check(c, freeze)["state"] == "baseline"
 
     # a changed set starts again from what is in it now
     body = c.get(f"/api/ontology/automations/{freeze}").json()
@@ -92,6 +106,8 @@ def test_objects_entering_a_set_notify_and_get_an_action(client):  # noqa: F811
     mine = _make(c, "Boss watch", FROZEN, notify={})
     _login(c, "olga")
     assert c.get(f"/api/ontology/automations/{mine}").status_code == 404
+    assert c.get(f"/api/ontology/automations/{mine}/runs").status_code == 404
+    assert c.post(f"/api/ontology/automations/{mine}/runs/delete", json={"all": True}).status_code == 404
     assert c.delete(f"/api/ontology/automations/{mine}").status_code == 404
     _login(c, "dana")  # the Objects tab only
     assert c.get("/api/ontology/automations").status_code == 403

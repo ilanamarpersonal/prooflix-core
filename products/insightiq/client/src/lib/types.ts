@@ -639,6 +639,8 @@ export interface Automation {
   running: boolean
   /** one automation: its last 20 checks */
   runs?: AutomationRun[]
+  /** how many checks it has had (one automation read alone) */
+  run_count?: number
 }
 
 export interface AutomationChannel {

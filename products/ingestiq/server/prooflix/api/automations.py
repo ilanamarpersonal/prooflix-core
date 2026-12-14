@@ -7,7 +7,7 @@ and the action with the owner's access now; each check checks them again.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, ValidationError
 
 from .. import object_automations as oa, object_sets, ontology
@@ -117,10 +117,26 @@ def list_automations(request: Request) -> dict:
 
 @router.get("/{aid}")
 def get_automation(aid: int, request: Request) -> dict:
-    """One automation with its last 20 checks."""
+    """One automation with its last 20 checks and how many it has had."""
     a = _get(request, aid)
-    runs = objects_api._need_store(request).automation_runs(objects_api._workspace(request), aid, 20)
-    return {**_public(request, a, runs[0] if runs else None), "runs": runs}
+    store, ws = objects_api._need_store(request), objects_api._workspace(request)
+    try:
+        runs, count = store.automation_runs(ws, aid, 20), store.count_automation_runs(ws, aid)
+    except StoreError as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
+    return {**_public(request, a, runs[0] if runs else None), "runs": runs, "run_count": count}
+
+
+@router.get("/{aid}/runs")
+def automation_runs(aid: int, request: Request, offset: int = Query(0, ge=0),
+                    limit: int = Query(25, ge=1, le=100)) -> dict:
+    """One automation's checks, newest first, a page at a time, with how many there are."""
+    _get(request, aid)  # yours, or any for an admin
+    store, ws = objects_api._need_store(request), objects_api._workspace(request)
+    try:
+        return {"runs": store.automation_runs(ws, aid, limit, offset), "total": store.count_automation_runs(ws, aid)}
+    except StoreError as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -170,6 +186,30 @@ def delete_automation(aid: int, request: Request) -> None:
     except StoreError as e:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
     objects_api._audit(request, "automation_deleted", detail={"automation": aid, "name": a["name"]})
+
+
+class RunsDeleteIn(BaseModel):
+    """Checks to delete: their ids, or ``all``."""
+
+    ids: list[int] = Field(default_factory=list, max_length=500)
+    all: bool = False
+
+
+@router.post("/{aid}/runs/delete")
+def delete_runs(aid: int, body: RunsDeleteIn, request: Request) -> dict:
+    """Delete some or all of its checks (owner or admin); a running one stays. With no finished check left, its
+    next check starts again from what is in its set then."""
+    a = _get(request, aid)
+    if not body.all and not body.ids:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Choose the checks to delete")
+    try:
+        gone = objects_api._need_store(request).delete_automation_runs(
+            objects_api._workspace(request), aid, None if body.all else body.ids)
+    except StoreError as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
+    objects_api._audit(request, "automation_checks_deleted",
+                       detail={"automation": aid, "name": a["name"], "checks": gone, "all": body.all})
+    return {"deleted": gone}
 
 
 @router.post("/{aid}/check")
