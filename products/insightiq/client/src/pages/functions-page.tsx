@@ -112,7 +112,7 @@ export function FunctionsPage() {
           </CardContent>
         </Card>
       ) : (
-        <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[16rem_minmax(0,1fr)]">
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-4 @3xl/main:grid-cols-[16rem_minmax(0,1fr)]">
           <nav className="grid content-start gap-1" aria-label="Function modules">
             {modules.map((m) => (
               <button

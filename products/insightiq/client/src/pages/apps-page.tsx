@@ -49,6 +49,7 @@ import type {
   SavedApp,
 } from "@/lib/types"
 import { cn, formatDateTime } from "@/lib/utils"
+import { ObjectAssistPanel } from "@/components/object-assist-panel"
 
 const DB_NEEDED =
   "Apps are saved in the object model's database: set PROOFLIX_DATABASE_URL in Settings & Management → System."
@@ -81,6 +82,7 @@ export function AppsPage() {
   const apps = useApps()
   return (
     <div>
+      <ObjectAssistPanel />
       <PageHeader
         title="Studio"
         description="Pages built without code on your objects: tables, numbers, charts, filters and notes on a grid you arrange. Everyone who opens an app sees the data their own access allows."
@@ -95,7 +97,7 @@ export function AppsPage() {
       {apps.error && <ErrorAlert title="The apps can't be read" error={apps.error} />}
       {apps.data?.available === false && <p className="text-muted-foreground text-sm">{DB_NEEDED}</p>}
       {!apps.data && !apps.error && (
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="grid gap-4 @xl/main:grid-cols-2 @5xl/main:grid-cols-3">
           <Skeleton className="h-32" />
           <Skeleton className="h-32" />
         </div>
@@ -111,7 +113,7 @@ export function AppsPage() {
           </Button>
         </div>
       )}
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+      <div className="grid gap-4 @xl/main:grid-cols-2 @5xl/main:grid-cols-3">
         {apps.data?.apps.map((a) => (
           <AppCard key={a.id} app={a} />
         ))}
@@ -130,7 +132,7 @@ function AppCard({ app: a }: { app: SavedApp }) {
   })
   const types = [...new Set(a.app.widgets.flatMap((w) => ("set" in w ? [w.set.type] : [])))].slice(0, 4)
   return (
-    <Link to={`/studio/${a.id}`} className={cn("group", remove.isPending && "pointer-events-none opacity-50")}>
+    <Link to={`/studio/${a.id}`} className={cn("group min-w-0", remove.isPending && "pointer-events-none opacity-50")}>
       <Card className="h-full transition-shadow group-hover:shadow-md">
         <CardContent className="grid gap-3">
           <div className="flex items-start gap-3">
@@ -171,7 +173,7 @@ function AppCard({ app: a }: { app: SavedApp }) {
             )}
           </div>
           {remove.error && <ErrorAlert title="The app can't be deleted" error={remove.error} />}
-          <div className="text-muted-foreground flex items-center gap-2 text-xs">
+          <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">
             <span className="flex -space-x-1.5">
               {types.map((t) => (
                 <TypeAvatar key={t} name={t} size="sm" />
@@ -197,6 +199,7 @@ export function AppViewPage() {
   const canOpen = useCanOpenObjects()
   return (
     <div>
+      <ObjectAssistPanel />
       <PageHeader
         title={app.data?.name ?? "App"}
         description={app.data?.description || undefined}
@@ -250,7 +253,7 @@ function linkFilters(
 }
 
 /** What a chart can group by: the last step's properties, then those of the types the earlier steps reached */
-function groupChoices(set: AppSetWidget["set"], byName: Map<string, PublishedType>) {
+export function groupChoices(set: AppSetWidget["set"], byName: Map<string, PublishedType>) {
   const chain = chainOf(set, byName)
   const out: { value: string; label: string; date: boolean }[] = []
   chain.forEach((name, i) => {
@@ -430,7 +433,7 @@ export function AppEditorPage() {
       ) : (
         <div className="grid gap-4">
           <Card>
-            <CardContent className="grid gap-3 sm:grid-cols-[1fr_1.5fr_auto]">
+            <CardContent className="grid gap-3 @xl/main:grid-cols-[1fr_1.5fr_auto]">
               <Input
                 placeholder="App name"
                 aria-label="App name"
@@ -491,7 +494,7 @@ export function AppEditorPage() {
               No object types to build on yet: publish one in the Object Model first.
             </p>
           )}
-          <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
+          <div className="grid items-start gap-4 @3xl/main:grid-cols-[minmax(0,1fr)_20rem]">
             <div
               className="rounded-xl bg-[radial-gradient(var(--border)_1px,transparent_1px)] p-2"
               style={{ backgroundSize: `${ROW_HEIGHT / 2}px ${ROW_HEIGHT / 2}px` }}
@@ -508,7 +511,7 @@ export function AppEditorPage() {
                 canOpen={canOpen}
               />
             </div>
-            <Card className="lg:sticky lg:top-4">
+            <Card className="@3xl/main:sticky @3xl/main:top-4">
               <CardContent className="grid gap-4">
                 {widget ? (
                   <>
@@ -853,6 +856,7 @@ function MeasureSettings({
     if (same) return onChange({ set: next })
     onChange({
       set: next,
+      measure: "",
       metric: "count",
       property: "",
       ...(widget.kind === "chart"
@@ -863,26 +867,47 @@ function MeasureSettings({
   return (
     <>
       <SetPicker set={widget.set} types={types} byName={byName} onChange={setSet} />
-      <Field label="Measure" hint={measureLabel(widget, byName)}>
+      <Field
+        label="Measure"
+        hint={
+          widget.measure
+            ? last?.metrics?.find((m) => m.api_name === widget.measure)?.description || measureLabel(widget, byName)
+            : measureLabel(widget, byName)
+        }
+      >
         <select
           className={selectClass}
-          value={widget.metric}
+          value={widget.measure ? `m:${widget.measure}` : widget.metric}
           onChange={(e) => {
-            const metric = e.target.value as AppMetric
+            const v = e.target.value
+            if (v.startsWith("m:")) return onChange({ measure: v.slice(2), metric: "count", property: "" })
+            const metric = v as AppMetric
             onChange({
+              measure: "",
               metric,
               property: metric === "count" ? "" : widget.property || measurable[0]?.api_name || "",
             })
           }}
         >
-          {METRICS.map((m) => (
-            <option key={m.value} value={m.value} disabled={m.value !== "count" && measurable.length === 0}>
-              {m.label}
-            </option>
-          ))}
+          {!!last?.metrics?.length && (
+            <optgroup label={`Metrics of ${last.api_name}`}>
+              {last.metrics.map((m) => (
+                <option key={m.api_name} value={`m:${m.api_name}`}>
+                  {m.label || m.api_name}
+                </option>
+              ))}
+            </optgroup>
+          )}
+          <optgroup label="Measure directly">
+            {METRICS.map((m) => (
+              <option key={m.value} value={m.value} disabled={m.value !== "count" && measurable.length === 0}>
+                {m.label}
+              </option>
+            ))}
+          </optgroup>
         </select>
       </Field>
-      {widget.metric !== "count" && (
+      {!widget.measure && widget.metric !== "count" && (
         <Field label="Property" hint="Numeric properties of the objects shown; sensitive ones can't be measured.">
           <select
             className={selectClass}

@@ -82,7 +82,7 @@ export function CheckList({
       </p>
     )
   return (
-    <ul className={cn("grid gap-2", !oneColumn && "sm:grid-cols-2", loading && "opacity-60")}>
+    <ul className={cn("grid gap-2", !oneColumn && "@xl/main:grid-cols-2", loading && "opacity-60")}>
       {checks.map((c, i) => (
         <li key={i} className="flex items-start gap-2 text-sm">
           <CheckIcon check={c} />

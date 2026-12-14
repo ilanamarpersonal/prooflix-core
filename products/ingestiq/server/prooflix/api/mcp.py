@@ -239,7 +239,7 @@ def _call(request: Request, engine, token: dict | None, name: str, args: dict) -
         if not types:
             raise ToolError(objects_api.NO_AI_TYPES)
         try:
-            value = tools[name](dict(args))
+            value, _ = object_assist.take_source(tools[name](dict(args)))  # the query: for InsightIQ's panel
         except (KeyError, TypeError, ValueError) as e:
             raise ToolError(f"bad arguments for {name}: {e}") from None
         if name == "propose_action":

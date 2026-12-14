@@ -1,24 +1,50 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react"
-import { Check, Loader2, RotateCcw, SendHorizontal, ShieldCheck, Sparkles, Square, Wrench, X } from "lucide-react"
-import { Link } from "react-router"
+import {
+  Check,
+  ChevronRight,
+  LayoutDashboard,
+  ListTree,
+  Loader2,
+  RotateCcw,
+  SendHorizontal,
+  ShieldCheck,
+  Sparkles,
+  Square,
+  Wrench,
+  X,
+} from "lucide-react"
+import { Link, useNavigate } from "react-router"
 import { useQueryClient } from "@tanstack/react-query"
 
 import { AiAssistHeader, AiAssistSlot, useAiAssistDock } from "@prooflix/ui/ai-assist/dock"
 import { AiAssistIcon } from "@prooflix/ui/ai-assist/icon"
+import { useAuthStatus } from "@prooflix/ui/auth/api"
 import { DataChart } from "@prooflix/ui/app/data-chart"
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { productHref } from "@prooflix/ui/lib/products"
 import { Button } from "@prooflix/ui/components/ui/button"
 import { Card } from "@prooflix/ui/components/ui/card"
 import { Textarea } from "@prooflix/ui/components/ui/textarea"
+import { groupSet, measuredSet } from "@/components/app-widgets"
 import { api, useAssist, useObjectTypes } from "@/lib/api"
-import type { AssistChart, AssistProposal, PublishedType } from "@/lib/types"
+import type {
+  AppChartKind,
+  AppWidget,
+  AssistChart,
+  AssistProposal,
+  AssistQuery,
+  AssistSource,
+  ObjectSetDef,
+  PublishedType,
+  SetFilter,
+} from "@/lib/types"
 
 interface Turn {
   question: string
   answer: string
   proposals: (AssistProposal & { state?: "applied" | "dismissed" | "failed"; error?: string })[]
   charts: AssistChart[]
+  sources: AssistSource[]
   model: string
   calls: number
 }
@@ -38,21 +64,43 @@ const store = {
   },
 }
 
-/** `[[Customer:10442|Dana Cohen]]` in an answer becomes a link to that object */
-const OBJECT_REF = /\[\[([A-Za-z][A-Za-z0-9_]*):([^|\]]+)\|([^\]]+)\]\]/g
+/**
+ * `[[Customer:10442|Dana Cohen]]` in an answer becomes a link to that object; `[Q1]`, a source the answer cites,
+ * opens the objects behind that number
+ */
+const OBJECT_REF = /\[\[([A-Za-z][A-Za-z0-9_]*):([^|\]]+)\|([^\]]+)\]\]|\[(Q\d{1,2})\]/g
 
 /** **bold** in a line of an answer */
 function Bold({ text }: { text: string }) {
   return text.split(/\*\*(.+?)\*\*/g).map((s, i) => (i % 2 ? <strong key={i}>{s}</strong> : s))
 }
 
-/** One line of an answer: bold and object links */
-function Inline({ text }: { text: string }) {
+/** One line of an answer: bold, object links and cited sources */
+function Inline({ text, onCite }: { text: string; onCite?: (id: string) => void }) {
   const parts: React.ReactNode[] = []
   let last = 0
   for (const m of text.matchAll(OBJECT_REF)) {
     parts.push(<Bold key={`t${m.index}`} text={text.slice(last, m.index)} />)
-    const [, type, key, label] = m
+    const [, type, key, label, source] = m
+    if (source) {
+      parts.push(
+        onCite ? (
+          <button
+            key={m.index}
+            type="button"
+            onClick={() => onCite(source)}
+            title={`See the objects behind this number (${source})`}
+            className="mx-0.5 inline-flex h-4 items-center rounded bg-violet-500/15 px-1 align-[1px] text-[10px] font-semibold text-violet-700 hover:bg-violet-500/25 dark:text-violet-300"
+          >
+            {source}
+          </button>
+        ) : (
+          <span key={m.index}>[{source}]</span>
+        ),
+      )
+      last = m.index + m[0].length
+      continue
+    }
     parts.push(
       <Link
         key={m.index}
@@ -69,7 +117,7 @@ function Inline({ text }: { text: string }) {
 }
 
 /** An answer: paragraphs and "- " bullet lists, with bold and object links (Claude writes light Markdown) */
-function AnswerText({ text }: { text: string }) {
+function AnswerText({ text, onCite }: { text: string; onCite?: (id: string) => void }) {
   const blocks: React.ReactNode[] = []
   let items: string[] = []
   let para: string[] = []
@@ -77,7 +125,7 @@ function AnswerText({ text }: { text: string }) {
     if (para.length)
       blocks.push(
         <p key={blocks.length} className="whitespace-pre-wrap">
-          <Inline text={para.join("\n")} />
+          <Inline text={para.join("\n")} onCite={onCite} />
         </p>,
       )
     if (items.length)
@@ -85,7 +133,7 @@ function AnswerText({ text }: { text: string }) {
         <ul key={blocks.length} className="list-disc space-y-0.5 pl-5">
           {items.map((it, i) => (
             <li key={i}>
-              <Inline text={it} />
+              <Inline text={it} onCite={onCite} />
             </li>
           ))}
         </ul>,
@@ -108,8 +156,81 @@ function AnswerText({ text }: { text: string }) {
   return <div className="grid gap-2">{blocks}</div>
 }
 
+const OP_WORDS: Record<SetFilter["op"], string> = {
+  eq: "is",
+  ne: "is not",
+  contains: "contains",
+  gt: ">",
+  gte: "≥",
+  lt: "<",
+  lte: "≤",
+  in: "is one of",
+  is_null: "is empty",
+  not_null: "has a value",
+}
+
+/** Filters in words: "balance > 20000 and city is Haifa" */
+export const filterWords = (fs: SetFilter[]) =>
+  fs
+    .map((f) =>
+      f.op === "is_null" || f.op === "not_null"
+        ? `${f.property} ${OP_WORDS[f.op]}`
+        : `${f.property} ${OP_WORDS[f.op]} ${Array.isArray(f.value) ? f.value.join(", ") : String(f.value ?? "")}`,
+    )
+    .join(" and ")
+
+/** An object set in words: "Customer where city is Haifa → accounts where balance > 20000" */
+export function setWords(set: ObjectSetDef) {
+  const head = set.filters.length ? `${set.type} where ${filterWords(set.filters)}` : `every ${set.type}`
+  return [
+    head,
+    ...set.steps.map((s) => (s.filters.length ? `${s.link} where ${filterWords(s.filters)}` : s.link)),
+  ].join(" → ")
+}
+
+/** What a query measured, in words: "sum of balance per Customer.city" */
+function measureWords(q: AssistQuery) {
+  const what =
+    q.label || q.measure || (q.metric && q.metric !== "count" ? `${q.metric} of ${q.property}` : `count of ${q.type}`)
+  const per = q.group_by ? ` per ${q.group_by}${q.bucket && q.bucket !== "none" ? ` (${q.bucket})` : ""}` : ""
+  const split = q.split_by ? `, split by ${q.split_by}` : ""
+  return `${what}${per}${split}`
+}
+
+const STUDIO_KIND: Record<string, AppChartKind> = {
+  bar: "bar",
+  stacked_bar: "bar",
+  horizontal_bar: "horizontal_bar",
+  line: "line",
+  area: "area",
+  pie: "pie",
+  donut: "donut",
+}
+
+/** A chart AI Assist drew, as a Studio widget: a chart per group, or a number for one total */
+function studioWidget(c: AssistChart, q: AssistQuery): AppWidget {
+  const base = {
+    id: "w1",
+    title: c.title || measureWords(q),
+    set: q.set,
+    measure: q.measure ?? "",
+    metric: q.measure ? ("count" as const) : (q.metric ?? "count"),
+    property: q.measure ? "" : (q.property ?? ""),
+  }
+  if (!q.group_by) return { ...base, kind: "metric", layout: { x: 0, y: 0, w: 4, h: 3 } }
+  return {
+    ...base,
+    kind: "chart",
+    layout: { x: 0, y: 0, w: 8, h: 8 },
+    chart: STUDIO_KIND[c.kind ?? "bar"] ?? "bar",
+    group_by: q.group_by,
+    bucket: q.bucket ?? "none",
+    limit: Math.max(5, Math.min(50, c.labels.length + (c.more ?? 0))),
+  }
+}
+
 /**
- * AI Assist on the Objects screens: questions about objects, answered by Claude with tools that read the
+ * AI Assist on InsightIQ's screens (Objects, Object sets, Object Model, Studio, Entity Guard): questions about objects, answered by Claude with tools that read the
  * Object API as the signed-in user. Only types an admin opened to AI Assist are used, sensitive values are
  * never sent, and actions are only proposed: the user applies them here.
  */
@@ -160,6 +281,33 @@ export function ObjectAssistPanel({ context, object }: { context?: string; objec
   const suggestions = dataSuggestions(open, object)
   const ask = useAssist()
   const qc = useQueryClient()
+  const navigate = useNavigate()
+  const auth = useAuthStatus()
+  const byName = new Map((types.data ?? []).map((t) => [t.api_name, t]))
+  // Save to Studio: for users with the Studio tab
+  const canStudio = !!auth.data && (!auth.data.enabled || !!auth.data.user?.visible_tabs.includes("apps"))
+  const seeObjects = (set: ObjectSetDef) => navigate("/objects/sets", { state: { set } })
+  const openSource = (q: AssistQuery) => seeObjects(measuredSet(q.set, q.measure, byName))
+  const [saving, setSaving] = useState<string | null>(null)
+  const [saveError, setSaveError] = useState<{ id: string; error: string } | null>(null)
+  const saveToStudio = async (c: AssistChart, q: AssistQuery, question: string) => {
+    setSaving(c.id)
+    setSaveError(null)
+    try {
+      const app = await api.createApp({
+        name: (c.title || measureWords(q)).slice(0, 100),
+        description: `From AI Assist: ${question}`.slice(0, 500),
+        shared: false,
+        app: { widgets: [studioWidget(c, q)] },
+      })
+      void qc.invalidateQueries({ queryKey: ["ontology", "apps"] })
+      navigate(`/studio/${app.id}/edit`)
+    } catch (e) {
+      setSaveError({ id: c.id, error: e instanceof Error ? e.message : String(e) })
+    } finally {
+      setSaving(null)
+    }
+  }
   const history = useSyncExternalStore(store.subscribe, store.get)
   const [question, setQuestion] = useState("")
   const end = useRef<HTMLDivElement>(null)
@@ -207,6 +355,7 @@ export function ObjectAssistPanel({ context, object }: { context?: string; objec
               answer: r.answer,
               proposals: r.proposals,
               charts: r.charts ?? [],
+              sources: r.sources ?? [],
               model: r.model,
               calls: r.tool_calls,
             },
@@ -316,10 +465,87 @@ export function ObjectAssistPanel({ context, object }: { context?: string; objec
                 {history.map((t, i) => (
                   <div key={i} className="grid gap-2">
                     <p className="bg-muted justify-self-end rounded-lg px-3 py-2 whitespace-pre-wrap">{t.question}</p>
-                    <AnswerText text={t.answer} />
-                    {t.charts.map((c) => (
-                      <DataChart key={c.id} data={c} />
-                    ))}
+                    <AnswerText
+                      text={t.answer}
+                      onCite={(id) => {
+                        const src = t.sources.find((x) => x.id === id)
+                        if (src) openSource(src)
+                      }}
+                    />
+                    {t.charts.map((c) => {
+                      const q = c.query
+                      return (
+                        <div key={c.id} className="grid gap-1.5">
+                          <DataChart
+                            data={c}
+                            onSelect={
+                              q &&
+                              ((label) =>
+                                seeObjects(
+                                  groupSet(
+                                    { ...q, bucket: q.bucket ?? "none", group_by: q.group_by ?? "" },
+                                    q.set,
+                                    label,
+                                    byName,
+                                  ),
+                                ))
+                            }
+                          />
+                          {q && (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => openSource(q)}>
+                                <ListTree /> See the objects
+                              </Button>
+                              {canStudio && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-7 text-xs"
+                                  loading={saving === c.id}
+                                  onClick={() => void saveToStudio(c, q, t.question)}
+                                >
+                                  <LayoutDashboard /> Save to Studio
+                                </Button>
+                              )}
+                              <span className="text-muted-foreground text-xs">Click a bar for its objects.</span>
+                            </div>
+                          )}
+                          {saveError?.id === c.id && <p className="text-destructive text-xs">{saveError.error}</p>}
+                        </div>
+                      )
+                    })}
+                    {t.sources.length > 0 && (
+                      <details className="group rounded-md border px-2.5 py-1.5 text-xs">
+                        <summary className="text-muted-foreground flex cursor-pointer list-none items-center gap-1.5 select-none">
+                          <ChevronRight className="size-3.5 transition-transform group-open:rotate-90" />
+                          How this was found: {t.sources.length} {t.sources.length === 1 ? "query" : "queries"}
+                        </summary>
+                        <ul className="mt-2 grid gap-2" aria-label="Sources">
+                          {t.sources.map((src) => (
+                            <li key={src.id} className="flex items-start gap-2">
+                              <span className="mt-0.5 rounded bg-violet-500/15 px-1 text-[10px] font-semibold text-violet-700 dark:text-violet-300">
+                                {src.id}
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <p className="break-words">{setWords(src.set)}</p>
+                                <p className="text-muted-foreground">
+                                  {src.kind === "set"
+                                    ? `${(src.count ?? 0).toLocaleString()} ${src.type} ${src.count === 1 ? "object" : "objects"}`
+                                    : measureWords(src)}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => openSource(src)}
+                                className="text-primary shrink-0 hover:underline"
+                              >
+                                See the objects
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
                     {t.proposals.map((p) => (
                       <Card key={p.id} className="gap-2 px-3 py-2.5" aria-label={`Proposed action ${p.label}`}>
                         <div className="flex items-center gap-2">

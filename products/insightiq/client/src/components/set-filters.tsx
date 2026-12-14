@@ -25,7 +25,8 @@ export function Filters({
   filters,
   onChange,
 }: {
-  type?: PublishedType
+  /** a published type, or a draft's (a metric's filters: its sensitive properties are left out) */
+  type?: Pick<PublishedType, "api_name" | "plural" | "properties"> & { sees_sensitive?: boolean }
   filters: SetFilter[]
   onChange: (f: SetFilter[]) => void
 }) {

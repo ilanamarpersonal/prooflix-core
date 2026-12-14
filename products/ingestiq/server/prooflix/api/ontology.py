@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -317,6 +318,29 @@ def check(body: CheckIn, request: Request, engine: _Engine = Depends(_engine)) -
         return ontology.check(t, engine.run, engine.tables, _published(_root(request)), tuple(body.steps))
     except CheckFailed as e:
         raise _fail(e, "The checks couldn't run") from None
+
+
+class MetricRunIn(BaseModel):
+    type: dict  # the (draft) type, with the metric as it is being edited
+    metric: str = Field(min_length=1, max_length=64)
+
+
+@router.post("/metrics/run")
+def run_metric(body: MetricRunIn, request: Request, engine: _Engine = Depends(_engine)) -> dict:
+    """The wizard's **Run** on one metric: its value over every object now, and how long it took."""
+    t = _parse(body.type)
+    started = time.monotonic()
+    try:
+        value = ontology.metric_value(t, body.metric, engine.run)
+    except KeyError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"{t.api_name} has no metric {body.metric}") from None
+    except object_sets.SetError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from None
+    except CheckFailed as e:
+        raise _fail(e, f"{body.metric} couldn't run") from None
+    m = next(x for x in t.metrics if x.api_name == body.metric)
+    return {"metric": body.metric, "value": None if value is None else float(value),
+            "shown": ontology.show_metric(m, value), "seconds": round(time.monotonic() - started, 2)}
 
 
 @router.get("/principals")
@@ -1009,6 +1033,7 @@ def _function_sorted_page(request: Request, engine: _Engine, stage: dict, t: Obj
 
 class AppAggregateIn(BaseModel):
     set: dict
+    measure: str = Field("", max_length=64)  # a metric of the last step's type, in place of metric and property
     metric: str = "count"
     property: str = Field("", max_length=64)
     group_by: str = Field("", max_length=130)
@@ -1027,17 +1052,24 @@ def app_aggregate(body: AppAggregateIn, request: Request, engine: _Engine = Depe
     try:
         sql = object_sets.aggregate_sql(stages, [visible[st["type"]] for st in stages], group_by=body.group_by,
                                         bucket=body.bucket, split_by="", metric=body.metric, prop=body.property,
-                                        order=body.order, limit=body.limit)
+                                        order=body.order, limit=body.limit, measure=body.measure)
+        m = object_sets.metric_of(t, body.measure) if body.measure else None
     except object_sets.SetError as e:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from None
     try:
         rows = engine.run(sql)
     except CheckFailed as e:
         raise _fail(e, "The values can't load") from None
-    unit = next((p.unit for p in t.properties if p.api_name == body.property), "") if body.property else ""
-    return {"type": t.api_name, "metric": body.metric, "property": body.property, "unit": unit or "",
-            "groups_total": int(rows[0][3]) if rows else 0,
-            "rows": [{"group": str(g), "value": None if v is None else round(float(v), 2)} for g, _, v, _ in rows]}
+    if m is not None:  # a metric says how it is shown; a ratio keeps its precision (12.5% is 0.125)
+        unit, digits = m.unit, 6 if m.agg == "ratio" or m.format == "percent" else 4
+        shown = {"label": m.label or m.api_name, "format": m.format, "decimals": m.decimals}
+    else:
+        unit = next((p.unit for p in t.properties if p.api_name == body.property), "") if body.property else ""
+        digits, shown = 2, None
+    return {"type": t.api_name, "metric": body.metric, "property": body.property, "measure": body.measure,
+            "unit": unit or "", "shown": shown, "groups_total": int(rows[0][3]) if rows else 0,
+            "rows": [{"group": str(g), "value": None if v is None else round(float(v), digits)}
+                     for g, _, v, _ in rows]}
 
 
 class AppValuesIn(BaseModel):
@@ -1311,6 +1343,8 @@ def object_tools(request: Request, engine: _Engine) -> tuple[dict[str, ObjectTyp
                         for a in t.actions if ontology.can_run(me, a)],
             "functions": [{"name": f.name, "label": f.label, "description": f.description, "returns": f.returns}
                           for f, _ in fns.get(n, [])],
+            "metrics": [{"name": m.api_name, "label": m.label, "description": m.description, "agg": m.agg,
+                         "format": m.format, "unit": m.unit} for m in t.metrics],
         } for n, t in types.items()]}
 
     def call_function(i: dict) -> dict:
@@ -1380,7 +1414,9 @@ def object_tools(request: Request, engine: _Engine) -> tuple[dict[str, ObjectTyp
                  for st in stages]
         t = types[stages[-1]["type"]]
         cols, rows = query(object_sets.page_sql(stages[-1], t, limit(i.get("limit")), 0))
-        return {"steps": steps, "objects": rows_to_objects(t, cols, rows)}
+        # the query, for the user to open (object_assist.take_source): the set and how many objects it holds
+        source = {"kind": "set", "set": s.model_dump(mode="json"), "type": t.api_name, "count": steps[-1]["count"]}
+        return {"steps": steps, "objects": rows_to_objects(t, cols, rows), "_source": source}
 
     results: dict[str, dict] = {}  # aggregate_objects' results this request, for show_chart
 
@@ -1395,27 +1431,39 @@ def object_tools(request: Request, engine: _Engine) -> tuple[dict[str, ObjectTyp
             sql = object_sets.aggregate_sql(
                 stages, [types[st["type"]] for st in stages], group_by=i.get("group_by") or "", bucket=i.get("bucket") or "none",
                 split_by=i.get("split_by") or "", metric=i.get("metric") or "count", prop=i.get("property") or "",
-                order=i.get("order") or "value_desc", limit=i.get("limit") or 20)
+                order=i.get("order") or "value_desc", limit=i.get("limit") or 20, measure=i.get("measure") or "")
+            named = object_sets.metric_of(t, i["measure"]) if i.get("measure") else None
         except (TypeError, ValueError) as e:  # a wrong kind of value (a limit that isn't a number)
             if isinstance(e, (ValidationError, object_sets.SetError)):
                 raise ToolError(ontology.errors(e) if isinstance(e, ValidationError) else str(e)) from None
             raise ToolError(f"bad arguments: {e}") from None
-            raise ToolError(ontology.errors(e) if isinstance(e, ValidationError) else str(e)) from None
         missing = [x for x in object_sets.link_tables(s, types) if x not in engine.tables]
         if missing:
             raise ToolError(f"{', '.join(missing)} isn't built yet")
         _, rows = query(sql)
         metric, prop = i.get("metric") or "count", i.get("property") or ""
         unit = next((p.unit for p in t.properties if p.api_name == prop), "") if prop else ""
+        if named is not None:  # a metric: its name, and a percent as people read it
+            metric, prop, unit = named.api_name, "", "%" if named.format == "percent" else named.unit
+            scale = 100 if named.format == "percent" else 1
+        else:
+            scale = 1
         result = {
             "result_id": f"r{len(results) + 1}", "type": t.api_name, "group_by": i.get("group_by") or "",
             "bucket": i.get("bucket") or "none", "split_by": i.get("split_by") or "", "metric": metric,
             "property": prop, "unit": unit, "groups_total": int(rows[0][3]) if rows else 0,
+            **({"label": named.label or named.api_name} if named is not None else {}),
             "rows": [{"group": str(g), **({"split": str(sp)} if i.get("split_by") else {}),
-                      "value": None if v is None else round(float(v), 2)} for g, sp, v, _ in rows],
+                      "value": None if v is None else round(float(v) * scale, 2)} for g, sp, v, _ in rows],
         }
-        results[result["result_id"]] = result
-        return result
+        # the query behind it: the set and what it measures per group, so the user can check it against the objects
+        # and save it as a Studio chart (object_assist.take_source; show_chart passes it on)
+        source = {"kind": "aggregate", "set": s.model_dump(mode="json"), "type": t.api_name,
+                  "measure": named.api_name if named is not None else "", "metric": i.get("metric") or "count",
+                  "property": i.get("property") or "", "group_by": result["group_by"], "bucket": result["bucket"],
+                  "split_by": result["split_by"], "label": result.get("label", "")}
+        results[result["result_id"]] = {**result, "query": source}
+        return {**result, "_source": source}
 
     def show_chart(i: dict) -> dict:
         r = results.get(str(i.get("result_id", "")))
@@ -1431,7 +1479,7 @@ def object_tools(request: Request, engine: _Engine) -> tuple[dict[str, ObjectTyp
         cell = {(x["group"], x.get("split", "")): x["value"] for x in r["rows"]}
         fill = 0 if r["metric"] in ("count", "sum") else None
         what = r["type"] if r["metric"] == "count" else r["property"]
-        series = [{"name": n or f"{r['metric']} of {what}", "values": [cell.get((g, n), fill) for g in labels]}
+        series = [{"name": n or r.get("label") or f"{r['metric']} of {what}", "values": [cell.get((g, n), fill) for g in labels]}
                   for n in names]
         if kind in ("pie", "donut"):
             if len(series) > 1:
@@ -1443,7 +1491,7 @@ def object_tools(request: Request, engine: _Engine) -> tuple[dict[str, ObjectTyp
         return {"kind": kind, "title": str(i.get("title") or "").strip()[:120], "labels": labels, "series": series,
                 "metric": r["metric"], "property": r["property"], "unit": r["unit"], "type": r["type"],
                 "group_by": r["group_by"], "split_by": r["split_by"],
-                "more": max(0, r["groups_total"] - len(labels))}
+                "more": max(0, r["groups_total"] - len(labels)), "query": r["query"]}
 
     def propose_action(i: dict) -> dict:
         t = typ(i["type"])

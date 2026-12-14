@@ -16,35 +16,13 @@ filtered on).
 
 from __future__ import annotations
 
-from typing import Any, Literal
-
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 
 from . import ontology
-from .ontology import FIELD_NAME, TYPE_NAME, ObjectType, lit, object_view, q
+from .ontology import FIELD_NAME, TYPE_NAME, Filter, Metric, ObjectType, lit, object_view, q
 
 MAX_STEPS = 4
 OPS = ("eq", "ne", "contains", "gt", "gte", "lt", "lte", "in", "is_null", "not_null")
-
-
-class Filter(BaseModel):
-    property: str = Field(pattern=FIELD_NAME)
-    op: Literal["eq", "ne", "contains", "gt", "gte", "lt", "lte", "in", "is_null", "not_null"] = "eq"
-    value: Any = None
-
-    @field_validator("value")
-    @classmethod
-    def _value(cls, v):
-        if isinstance(v, list):
-            if len(v) > 1000:
-                raise ValueError("at most 1000 values")
-            return [str(x) for x in v]
-        if v is None or isinstance(v, (int, float, bool)):
-            return v
-        text = str(v)
-        if len(text) > 1000:
-            raise ValueError("a value is limited to 1000 characters")
-        return text
 
 
 class Step(BaseModel):
@@ -202,13 +180,42 @@ def _joined(stages: list[dict], back_to: int) -> str:
     return sql
 
 
+def measure_sql(t: ObjectType, m: Metric, alias: str) -> str:
+    """A metric of ``t`` as one aggregate expression over ``alias``'s rows: its filters become a FILTER clause
+    (``count(*) FILTER (WHERE status = 'frozen')``), a ratio divides its two metrics (no value over 0)."""
+    if m.agg == "ratio":
+        by = {x.api_name: x for x in t.metrics}
+        num, den = by.get(m.numerator or ""), by.get(m.denominator or "")
+        if num is None or den is None:
+            raise SetError(f"{t.api_name}.{m.api_name}: its numerator and denominator must be metrics of {t.api_name}")
+        return f"(CAST({measure_sql(t, num, alias)} AS DOUBLE) / NULLIF({measure_sql(t, den, alias)}, 0))"
+    where = _where(t, m.filters, alias, None, sensitive_ok=False)
+    col = f"{alias}.{q(m.property)}" if m.property else ""
+    if m.property and m.property not in {p.api_name for p in t.properties}:
+        raise SetError(f"{t.api_name} has no property {m.property} (metric {m.api_name})")
+    if m.property and t.prop(m.property).sensitive:
+        raise SetError(f"{t.api_name}.{m.property} is sensitive: a metric can't measure it")
+    agg = ("count(*)" if m.agg == "count" else f"count(DISTINCT {col})" if m.agg == "count_distinct"
+           else f"{m.agg}(TRY_CAST({col} AS DOUBLE))")
+    return agg + (f" FILTER (WHERE {' AND '.join(where)})" if where else "")
+
+
+def metric_of(t: ObjectType, name: str) -> Metric:
+    m = next((x for x in t.metrics if x.api_name == name), None)
+    if m is None:
+        raise SetError(f"{t.api_name} has no metric {name}")
+    return m
+
+
 def aggregate_sql(stages: list[dict], stage_types: list[ObjectType], *, group_by: str, bucket: str, split_by: str,
-                  metric: str, prop: str, order: str, limit: int, sensitive_ok: bool = False) -> str:
+                  metric: str, prop: str, order: str, limit: int, sensitive_ok: bool = False,
+                  measure: str = "") -> str:
     """One row per group (and split): ``g``, ``s``, ``v`` and ``groups_total`` (the groups before the limit),
     over the last step's objects. ``group_by`` and ``split_by`` name a property of the last step's type, or
     ``Type.property`` of a type an earlier step reached them from (each object then joins its own: an account
     grouped by its customer's city). The top ``limit`` groups by value (time buckets: in time order), the top
-    MAX_SPLITS splits. SetError when a property doesn't exist or is sensitive."""
+    MAX_SPLITS splits. ``measure``: a metric of the last step's type (``Metric``) in place of ``metric`` and
+    ``prop``. SetError when a property or metric doesn't exist or is sensitive."""
     last = len(stages) - 1
 
     def ref(name: str, role: str, own_only: bool = False) -> tuple[int, str] | None:
@@ -231,6 +238,9 @@ def aggregate_sql(stages: list[dict], stage_types: list[ObjectType], *, group_by
             raise SetError(f"{t.api_name}.{prop_name} is sensitive: it can't be grouped or summed")
         return at, prop_name
 
+    named = metric_of(stage_types[last], measure) if measure else None
+    if named:
+        metric, prop = "count", ""
     if metric not in METRICS:
         raise SetError(f"metric must be one of {', '.join(METRICS)}")
     if bucket not in BUCKETS:
@@ -243,7 +253,10 @@ def aggregate_sql(stages: list[dict], stage_types: list[ObjectType], *, group_by
     back_to = min([last] + [x[0] for x in (gr, sr) if x])
     g = _label(f"r{gr[0]}", gr[1], bucket) if gr else lit("All")
     s = _label(f"r{sr[0]}", sr[1], "none") if sr else "NULL"
-    v = "count(*)" if metric == "count" else f"{metric}(TRY_CAST(r{last}.{q(pr[1])} AS DOUBLE))"
+    if named:
+        v = measure_sql(stage_types[last], named, f"r{last}")
+    else:
+        v = "count(*)" if metric == "count" else f"{metric}(TRY_CAST(r{last}.{q(pr[1])} AS DOUBLE))"
     limit = max(1, min(int(limit or 20), MAX_GROUPS))
     if bucket != "none" or order == "label":
         by = "g"

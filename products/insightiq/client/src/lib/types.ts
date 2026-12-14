@@ -62,6 +62,34 @@ export interface Action {
   require_reason?: boolean
 }
 
+export type MetricAgg = "count" | "count_distinct" | "sum" | "avg" | "min" | "max" | "ratio"
+
+/**
+ * A named business measure over a type's objects: a count, or a property's distinct count, sum, average, minimum or
+ * maximum, of the objects that pass its filters; or a ratio of two of its metrics. Studio's numbers and charts use it.
+ */
+export interface Metric {
+  api_name: string
+  label?: string
+  description?: string
+  agg: MetricAgg
+  property?: string | null
+  filters?: SetFilter[]
+  numerator?: string | null
+  denominator?: string | null
+  format?: "number" | "currency" | "percent"
+  decimals?: number
+  unit?: string
+}
+
+/** One metric run now: its value, as people read it, and how long it took */
+export interface MetricRun {
+  metric: string
+  value: number | null
+  shown: string
+  seconds: number
+}
+
 export interface ObjectType {
   api_name: string
   plural?: string
@@ -74,6 +102,7 @@ export interface ObjectType {
   links: Link[]
   access?: Access
   actions?: Action[]
+  metrics?: Metric[]
   /** Fast search: an OpenSearch index of its objects */
   index?: boolean
   /** Open to AI Assist: its objects' values (never sensitive ones) can go to Claude; an admin turns it on */
@@ -89,7 +118,7 @@ export interface SourceTable {
 }
 
 export interface Check {
-  step: "source" | "identity" | "properties" | "links" | "actions" | "access"
+  step: "source" | "identity" | "properties" | "links" | "actions" | "metrics" | "access"
   name: string
   status: "ok" | "fail" | "info"
   severity: "block" | "warn" | "info"
@@ -277,17 +306,41 @@ export interface AssistProposal {
 /** A chart AI Assist drew from an aggregate of the objects (the numbers come from the server, not the model) */
 export interface AssistChart extends ChartData {
   id: string
-  metric: "count" | "sum" | "avg" | "min" | "max"
+  metric: string
   property: string
   type: string
   group_by: string
   split_by: string
+  /** the query behind it: open a group's objects, or save it as a Studio chart */
+  query?: AssistQuery
+}
+
+/** A query AI Assist ran: an object set (and what it measured per group) */
+export interface AssistQuery {
+  kind: "set" | "aggregate"
+  set: ObjectSetDef
+  type: string
+  /** a set: how many objects its last step holds */
+  count?: number
+  measure?: string
+  metric?: AppMetric
+  property?: string
+  group_by?: string
+  bucket?: AppBucket
+  split_by?: string
+  label?: string
+}
+
+/** One of an answer's sources: an answer cites it as [Q1] after a number taken from it */
+export interface AssistSource extends AssistQuery {
+  id: string
 }
 
 export interface AssistReply {
   answer: string
   proposals: AssistProposal[]
   charts?: AssistChart[]
+  sources?: AssistSource[]
   tool_calls: number
   model: string
 }
@@ -436,6 +489,8 @@ export type AppChartKind = "bar" | "horizontal_bar" | "line" | "area" | "pie" | 
 /** What a number or a chart measures over its set's last step: a count, or a property's sum, avg, min or max */
 interface AppMeasure {
   set: ObjectSetDef
+  /** one of the last step's type's metrics, in place of metric and property */
+  measure?: string
   metric: AppMetric
   /** the property summed (averaged…); empty for a count */
   property: string
@@ -485,7 +540,10 @@ export interface AppAggregate {
   type: string
   metric: AppMetric
   property: string
+  measure?: string
   unit: string
+  /** a metric's name and how it is shown (a percent is a ratio times 100) */
+  shown: { label: string; format: "number" | "currency" | "percent"; decimals: number } | null
   /** the groups before the limit */
   groups_total: number
   rows: { group: string; value: number | null }[]
@@ -498,9 +556,53 @@ export interface AppTablePage {
   total: number
 }
 
-/** An automation: when objects enter a set, notify channels and/or run an action on each (as its owner) */
+/** What an insight digest measures, and what counts as standing out */
+export interface GuardDigest {
+  /** metrics of the set's last type; "" is the count of objects */
+  measures: string[]
+  /** a property of the last type, or Type.property of an earlier step's; "" for totals only */
+  segment_by: string
+  /** a change worth telling, in percent */
+  threshold: number
+  /** send even when nothing stands out */
+  always: boolean
+  /** AI Assist writes the summary (types open to AI Assist) */
+  ai_summary: boolean
+}
+
+/** One digest: its values, and what stood out against the last one, each with the objects behind it */
+export interface DigestResult {
+  at: string
+  type: string
+  members: number
+  segment_by: string
+  values: Record<
+    string,
+    { label: string; total: number | null; shown: string; segments: Record<string, number | null> }
+  >
+  findings: {
+    measure: string
+    label: string
+    kind: "up" | "down" | "new" | "gone" | "outlier"
+    segment: string | null
+    before: number | null
+    now: number | null
+    score: number
+    text: string
+    set: ObjectSetDef
+  }[]
+  headline: string
+  summary: string
+  previous: string | null
+  sent: boolean
+}
+
+/**
+ * An automation: when objects enter a set, notify channels and/or run an action on each (as its owner); or an
+ * insight digest of metrics over a set, sent to channels
+ */
 export interface AutomationDef {
-  trigger: { kind: "enters_set"; set: ObjectSetDef; schedule: string }
+  trigger: { kind: "enters_set" | "digest"; set: ObjectSetDef; schedule: string; digest?: GuardDigest | null }
   notify: { channels: string[]; severity: "info" | "warning" | "critical"; message: string } | null
   action: { kind: "action" | "function"; name: string; values: Record<string, unknown>; reason: string } | null
 }
@@ -519,6 +621,8 @@ export interface AutomationRun {
   /** the objects that entered (the first 100), titles masked */
   objects: { key: string; title: unknown }[]
   by: string | null
+  /** an insight digest's check */
+  digest?: DigestResult | null
 }
 
 export interface Automation {

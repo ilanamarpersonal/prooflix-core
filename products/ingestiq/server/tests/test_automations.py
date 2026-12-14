@@ -150,3 +150,114 @@ def test_a_new_enabled_automation_is_checked_at_once(client):  # noqa: F811
         time.sleep(0.05)
     assert a["last"]["state"] == "baseline" and a["next"]
     assert c.post(f"/api/ontology/automations/{aid}/check").json() == {"queued": True}
+
+
+def test_an_insight_digest_tells_what_stands_out(client, monkeypatch):  # noqa: F811
+    """A digest measures metrics in total and per segment, compares with the last one, and sends what stands out
+    (with AI Assist's summary for a type open to it: only the aggregates go to Claude)."""
+    from prooflix import object_assist
+    from tests.test_functions import ACCOUNT
+
+    c = client
+    _login(c, "boss")
+    got = c.get("/api/ontology/types/Account").json()
+    t = {**got["type"], "ai": True, "metrics": [
+        {"api_name": "total_balance", "label": "Total balance", "agg": "sum", "property": "balance", "unit": "ILS"},
+        {"api_name": "avg_balance", "label": "Average balance", "agg": "avg", "property": "balance"}]}
+    assert c.post("/api/ontology/publish", json={"type": t, "modified": got["modified"]}).status_code == 200
+    assert ACCOUNT["api_name"] == "Account"
+    sent = []
+    c.app.state.alerts.sender = lambda ch, ev: sent.append(ev)
+    c.app.state.alert_store.save_channel("ops", "webhook", "Ops", {"url": "https://example.invalid/hook"})
+    told = []
+    monkeypatch.setattr(object_assist, "write_digest",
+                        lambda s, name, dg: told.append(dg) or "Owner 1's balance doubled.")
+
+    def make(**digest):
+        body = {"name": "Daily balances", "enabled": False, "automation": {
+            "trigger": {"kind": "digest", "set": {"type": "Account"}, "schedule": "0 7 * * *",
+                        "digest": {"measures": ["", "total_balance"], "segment_by": "owner_id", **digest}},
+            "notify": {"channels": ["ops"], "severity": "info"}}}
+        return c.post("/api/ontology/automations", json=body)
+
+    # what a digest may be
+    assert make(measures=["nope"]).status_code == 422
+    assert make(segment_by="nope").status_code == 422
+    r = c.post("/api/ontology/automations", json={"name": "x", "enabled": False, "automation": {
+        "trigger": {"kind": "digest", "set": {"type": "Account"}, "digest": {"measures": [""]}},
+        "notify": {}, "action": {"name": "freeze", "values": {"status": "frozen"}}}})
+    assert r.status_code == 422 and "runs no action" in r.text
+    r = make()
+    assert r.status_code == 201, r.text
+    aid = r.json()["id"]
+
+    # the first digest: today's values, always sent
+    first = _check(c, aid)
+    assert first["state"] == "done" and first["members"] == 3 and "First digest" in first["detail"]
+    dg = first["digest"]
+    assert dg["values"]["total_balance"]["shown"] == "30,100 ILS" and dg["findings"] == [] and dg["sent"]
+    assert dg["values"]["objects"]["segments"] == {"1": 2.0, "2": 1.0}
+    assert dg["summary"] == "Owner 1's balance doubled." and told[0]["members"] == 3
+    event = c.app.state.alert_store.history()[0]
+    assert event["line"].startswith("Daily balances: First digest") and event["fields"]["Summary"]
+    assert "Total balance: 30,100 ILS" in event["fields"]["Now"]
+
+    # owner 1's balance doubles: the total and that segment stand out, with the objects behind each
+    _accounts(c, [100.0, 50000.0, 5000.0])
+    second = _check(c, aid)["digest"]
+    texts = [f["text"] for f in second["findings"]]
+    assert "Total balance up: 30,100 ILS → 55,100 ILS (+83%)" in texts
+    assert "Total balance up in owner id 1: 25,100 ILS → 50,100 ILS (+100%)" in texts
+    seg = next(f for f in second["findings"] if f["segment"] == "1")
+    assert seg["set"] == {"type": "Account", "steps": [],
+                          "filters": [{"property": "owner_id", "op": "in", "value": ["1"]}]}
+    assert second["headline"] == "2 things stand out" and second["previous"] == dg["at"]
+    assert c.app.state.alert_store.history()[0]["fields"]["Stands out"].startswith("• Total balance up")
+
+    # nothing moved: nothing sent
+    before = len(c.app.state.alert_store.history())
+    quiet = _check(c, aid)
+    assert quiet["digest"]["headline"] == "Nothing stands out" and not quiet["digest"]["sent"]
+    assert len(c.app.state.alert_store.history()) == before
+
+    # the checks keep each digest; a new threshold keeps the history, new measures start over
+    runs = c.get(f"/api/ontology/automations/{aid}").json()["runs"]
+    assert [bool(x["digest"]) for x in runs] == [True, True, True]
+    body = c.get(f"/api/ontology/automations/{aid}").json()
+    d = body["automation"]
+    d["trigger"]["digest"]["threshold"] = 50
+    assert c.put(f"/api/ontology/automations/{aid}", json={"name": body["name"], "enabled": False,
+                                                           "automation": d}).status_code == 200
+    assert "First digest" not in _check(c, aid)["detail"]
+    d["trigger"]["digest"]["measures"] = ["avg_balance"]
+    assert c.put(f"/api/ontology/automations/{aid}", json={"name": body["name"], "enabled": False,
+                                                           "automation": d}).status_code == 200
+    assert "First digest" in _check(c, aid)["detail"]
+
+
+def test_a_digest_finds_outlier_segments():
+    """An average far from the other segments' stands out without any history."""
+    from prooflix import ontology
+
+    t = ontology.ObjectType.model_validate({
+        "api_name": "Account", "source": {"table": "t.s.a"}, "primary_key": "id", "title": "id",
+        "properties": [{"api_name": "id", "column": "id"}, {"api_name": "branch", "column": "branch"},
+                       {"api_name": "balance", "column": "balance"}],
+        "metrics": [{"api_name": "avg_balance", "label": "Average balance", "agg": "avg", "property": "balance"}]})
+    rows = {"total": [("All", None, 100.0, 1)],
+            "seg": [(b, None, v, 6) for b, v in (("A", 100.0), ("B", 101.0), ("C", 99.0), ("D", 100.0),
+                                                  ("E", 102.0), ("F", 300.0))]}
+
+    class Engine:
+        def query(self, sql):
+            if "groups_total" not in sql:  # how many objects
+                return ["n"], [(6,)]
+            return ["g", "s", "v", "n"], rows["total" if "'All'" in sql else "seg"]
+
+    from prooflix.object_sets import ObjectSet, compile as compile_set
+
+    s = ObjectSet.model_validate({"type": "Account"})
+    stages = compile_set(s, {"Account": t}, None)
+    dg = oa.digest(Engine(), s, stages, [t], oa.Digest(measures=["avg_balance"], segment_by="branch"), None)
+    assert [(f["kind"], f["segment"]) for f in dg["findings"]] == [("outlier", "F")]
+    assert "far above the others" in dg["findings"][0]["text"]

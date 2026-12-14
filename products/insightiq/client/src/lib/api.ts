@@ -2,6 +2,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { request } from "@prooflix/ui/app/request"
 
 import type {
+  MetricRun,
   AppAggregate,
   Automation,
   AutomationChannel,
@@ -60,6 +61,9 @@ export const api = {
       ...json({ type, modified }),
     }),
   deleteDraft: (name: string) => request<void>(`/ontology/drafts/${enc(name)}`, { method: "DELETE" }),
+  /** the wizard's Run on one metric: its value over every object now (the type as it is being edited) */
+  runMetric: (type: ObjectType, metric: string) =>
+    request<MetricRun>("/ontology/metrics/run", { method: "POST", ...json({ type, metric }) }),
   check: (type: ObjectType, steps?: string[]) =>
     request<CheckResult>("/ontology/check", { method: "POST", ...json(steps ? { type, steps } : { type }) }),
   preview: (type: ObjectType, limit = 5, asUser?: string) =>
@@ -288,7 +292,8 @@ export const useAutomation = (id: number | null) =>
     queryKey: ["ontology", "automations", id],
     queryFn: () => api.automation(id!),
     enabled: id !== null,
-    refetchInterval: (q) => (q.state.data?.running ? 2000 : false),
+    // a check runs: every 2 s; the guard is on: every 10 s, so new checks show up on their own (only while visible)
+    refetchInterval: (q) => (q.state.data?.running ? 2000 : q.state.data?.enabled ? 10_000 : false),
   })
 export const useObjectTypes = () => useQuery({ queryKey: ["ontology", "objects", "types"], queryFn: api.objectTypes })
 export const useSearch = (q: string, type?: string) =>
@@ -357,6 +362,7 @@ export const useAppTable = (body: { set: ObjectSetDef; limit: number; offset: nu
 /** What a number or a chart asks for: one row, or one per group of group_by */
 export interface AppAggregateIn {
   set: ObjectSetDef
+  measure?: string
   metric: AppMetric
   property: string
   group_by?: string

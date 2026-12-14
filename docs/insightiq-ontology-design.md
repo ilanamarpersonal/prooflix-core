@@ -478,7 +478,17 @@ Not built: filters on actions' edited values, graph analytics beyond what the co
   error (`ai_tool`) is in the audit log; one question gets at most 8 requests to Claude, 24 tool calls
   and 25 objects per call. Object values are given to Claude as data, never instructions.
 
-Not built: aggregates beyond counts.
+**Answers you can check**: every `run_object_set` and `aggregate_objects` result is a numbered source (Q1, Q2…, at
+most 12): Claude gets the id, the user gets the query (the object set and what it measured per group; taken out of
+the result before Claude or an MCP client sees it, `object_assist.take_source`). Answers cite them after a number,
+`59 accounts [Q1]`: the panel draws each as a chip that opens the objects behind the number in Object sets (with a
+metric's filters), and lists the queries under the answer (**How this was found**). A chart carries its query too:
+clicking a bar opens that group's objects, **See the objects** all of them, and **Save to Studio** (users with the
+Studio tab) makes a private Studio app with that chart (a number when it has no groups) and opens it in the editor.
+Charts are still drawn only when asked for.
+
+Aggregates beyond counts: `aggregate_objects` takes a property's sum, average, minimum or maximum, or one of the
+type's metrics (`measure`, §21).
 
 ## 17. Phase E: the MCP server
 
@@ -560,8 +570,11 @@ Not built: filtering by a function's values, and function columns in exports.
   (types, row rules, links, masking); sensitive properties can't sort or fill a filter's list. The routes
   belong to the `apps` tab alone, so a user can be given apps without the Objects tab.
 
-Not built yet: object details and linked objects of a selected row, metric tiles and charts, action
-buttons, filter values kept in the address.
+- **Metrics and drill-down** (§21): a number or a chart can use one of its type's metrics. Clicking a number, a bar
+  (point, slice) or a row of a chart's table opens a side panel with the objects behind it, and **Open as an object
+  set**.
+
+Not built yet: object details and linked objects of a selected row, action buttons, filter values kept in the address.
 
 ## 20. Entity Guard (automations)
 
@@ -587,7 +600,60 @@ buttons, filter values kept in the address.
   (`automation_saved`, `automation_deleted`, `automation_fired`). Checks run one at a time on a worker
   thread (`object_automations.py`), started with the server's scheduler.
 
+- **Insight digest** (trigger `digest`): on its schedule (daily at 07:00 UTC by default) the guard measures up to 5
+  metrics of its set's type (§21; or the count of objects) over the set, in total and per segment (a property, or
+  `Type.property` of an earlier step: the 50 largest), and compares them with its last digest, kept with that
+  check (`prooflix_automation_run.objects`). Statistics, not the LLM, pick what stands out: a total or segment that
+  moved by at least the threshold (20% by default; a segment of a count or sum weighed by its part of the total's
+  move, so tiny segments don't), a segment that appeared or went, and for averages, ratios, minimums and maximums a
+  segment far from the others (|z| ≥ 2). At most 8 findings, the largest first, each with the object set behind it
+  (the segment and the metric's filters), which the guard's Checks screen opens in Object sets. **AI Assist** writes
+  two or three sentences about them when the type is open to AI Assist and AI Assist is set up: only the digest's
+  aggregates go to Claude (`object_assist.write_digest`), never objects; without it the digest is the statistics'
+  lines. It goes to the guard's channels: the first digest always (today's values), later ones when something
+  stands out, or always when asked. A digest runs no action. Changing its set, metrics or segment starts again from
+  today's values; a new threshold or schedule doesn't.
+
 Not built: other triggers (a number crossing a threshold, an action applied, objects leaving a set), a
 check right after an edit (the next scheduled check sees it), webhooks into Prooflix, writeback to
 outside systems.
 
+## 21. Metrics
+
+A **metric** is a business measure with a name, defined once on its object type so every number agrees: Studio's
+numbers and charts and AI Assist use it. It lives in the type's file (`metrics:`) and is edited in the wizard's
+**Metrics** step, after Actions.
+
+```yaml
+metrics:
+  - api_name: total_balance
+    label: Total balance
+    agg: sum            # count, count_distinct, sum, avg, min, max or ratio
+    property: balance   # none for a count or a ratio
+    format: currency    # number, currency or percent
+    unit: ILS
+  - api_name: big
+    label: Big accounts
+    agg: count
+    filters: [{property: balance, op: gt, value: 20000}]   # only the objects that pass
+  - api_name: big_share
+    label: Big share
+    agg: ratio
+    numerator: big       # two other metrics of the type, not ratios
+    denominator: accounts
+    format: percent      # shown times 100
+    decimals: 1
+```
+
+- **Checked**: names unique; a ratio divides two other non-ratio metrics; a count has no property, the others need
+  one; properties exist and aren't sensitive (a metric shows its value to everyone with the type). The wizard's
+  checks run each metric over every object and show its value, so a wrong formula shows before it is published.
+- **SQL** (`object_sets.measure_sql`): `count(*)`, `count(DISTINCT col)` or `agg(TRY_CAST(col AS DOUBLE))`, with
+  `FILTER (WHERE …)` for its filters; a ratio is `numerator / NULLIF(denominator, 0)`. It runs over the set's last
+  step, per group when a chart groups, with the viewer's access.
+- **Studio**: a number's or a chart's **Measure** lists the metrics of its last step's type, before the direct
+  measures. A percent shows times 100 with its decimals; a unit follows the value.
+- **Drill-down**: a number opens the objects its metric measures (its filters added to the set; a ratio: its
+  numerator's), a chart's group adds the group's value too (`in` the value, `is empty` for "(empty)", a date
+  group's range for day…year) on the step it groups by. **Open as an object set** opens that set in Object sets.
+- **AI Assist**: `list_object_types` lists each type's metrics, and `aggregate_objects` takes `measure`.

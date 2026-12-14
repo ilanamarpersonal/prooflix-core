@@ -1,15 +1,20 @@
-import { useEffect, useState } from "react"
+import { Fragment, useEffect, useState } from "react"
 import { Link as RouterLink, useNavigate, useParams, useSearchParams } from "react-router"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ArrowLeft,
   ArrowRight,
   Boxes,
+  ChartColumn,
   Check as CheckMark,
+  CircleCheck,
+  CircleX,
   Eye,
   Zap,
   Loader2,
   Lock,
+  Pencil,
+  Play,
   Plus,
   Rocket,
   Save,
@@ -24,7 +29,7 @@ import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { PageHeader } from "@prooflix/ui/app/page-header"
 import { Badge } from "@prooflix/ui/components/ui/badge"
 import { Button } from "@prooflix/ui/components/ui/button"
-import { Card, CardContent, CardHeader, CardTitle } from "@prooflix/ui/components/ui/card"
+import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@prooflix/ui/components/ui/card"
 import { Input } from "@prooflix/ui/components/ui/input"
 import { Skeleton } from "@prooflix/ui/components/ui/skeleton"
 import { Textarea } from "@prooflix/ui/components/ui/textarea"
@@ -41,6 +46,7 @@ import {
   useDebounced,
   warnings,
 } from "@/components/ontology-ui"
+import { Filters } from "@/components/set-filters"
 import {
   api,
   ApiError,
@@ -52,12 +58,16 @@ import {
   usePublish,
   useSources,
 } from "@/lib/api"
+import { metricWords, shownAs } from "@/lib/metric-words"
 import type {
   Action,
   Cardinality,
   CheckResult,
   Layer,
   Link,
+  Metric,
+  MetricAgg,
+  MetricRun,
   ObjectType,
   Principal,
   Property,
@@ -72,11 +82,12 @@ const STEPS = [
   { id: "properties", label: "Properties" },
   { id: "links", label: "Links" },
   { id: "actions", label: "Actions" },
+  { id: "metrics", label: "Metrics" },
   { id: "access", label: "Access" },
   { id: "review", label: "Review & publish" },
 ] as const
 type StepId = (typeof STEPS)[number]["id"]
-const ALL_CHECKS = ["source", "identity", "properties", "links", "actions", "access"]
+const ALL_CHECKS = ["source", "identity", "properties", "links", "actions", "metrics", "access"]
 const TYPES: PropType[] = ["auto", "string", "integer", "number", "decimal", "boolean", "date", "timestamp"]
 const selectClass =
   "border-input bg-background h-9 w-full rounded-md border px-2 text-sm shadow-xs outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
@@ -140,7 +151,9 @@ export function OntologyWizardPage() {
 
   const update = (fn: (d: ObjectType) => ObjectType) => setDef((d) => (d ? fn(structuredClone(d)) : d))
 
-  const saveDraft = async (): Promise<boolean> => {
+  // ``next``: a definition to save in place of the one shown (the Metrics step saves one metric at once)
+  const saveDraft = async (next: ObjectType | null = def): Promise<boolean> => {
+    const def = next
     if (!def) return false
     setSaving(true)
     setSaveError(null)
@@ -230,6 +243,18 @@ export function OntologyWizardPage() {
       )}
       {def && stepId === "actions" && (
         <ActionsStep def={def} update={update} result={checks.data} checking={checks.isFetching} />
+      )}
+      {def && stepId === "metrics" && (
+        <MetricsStep
+          def={def}
+          update={update}
+          result={checks.data}
+          checking={checks.isFetching}
+          persist={(next) => {
+            setDef(next)
+            return saveDraft(next)
+          }}
+        />
       )}
       {def && stepId === "access" && (
         <AccessStep def={def} update={update} result={checks.data} checking={checks.isFetching} />
@@ -390,7 +415,7 @@ function PreviewCard({ def, asUser }: { def: ObjectType; asUser?: string }) {
   const obj = preview.data?.objects[0]
   if (asUser && preview.data && !preview.data.visible)
     return (
-      <Card className="h-fit lg:sticky lg:top-4">
+      <Card className="h-fit @3xl/main:sticky @3xl/main:top-4">
         <CardContent className="grid justify-items-center gap-2 py-10 text-center">
           <Lock className="text-muted-foreground size-8" />
           <div className="font-semibold">
@@ -401,7 +426,7 @@ function PreviewCard({ def, asUser }: { def: ObjectType; asUser?: string }) {
       </Card>
     )
   return (
-    <Card className="h-fit lg:sticky lg:top-4">
+    <Card className="h-fit @3xl/main:sticky @3xl/main:top-4">
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-sm">
           Preview object {preview.isFetching && <Loader2 className="text-muted-foreground size-4 animate-spin" />}
@@ -468,7 +493,7 @@ function SourceStep({
   const chosen = sources.data?.find((s) => s.table === def?.source.table)
   const preview = usePreview(def)
   return (
-    <div className="grid gap-4 lg:grid-cols-[1fr_22rem]">
+    <div className="grid gap-4 @3xl/main:grid-cols-[1fr_22rem]">
       <div className="grid content-start gap-4">
         <div className="flex flex-wrap gap-2">
           <div className="relative min-w-48 flex-1">
@@ -614,10 +639,10 @@ function IdentityStep({ def, update, result, checking }: StepProps) {
   const stats = result?.stats
   const needRules = (stats?.before?.duplicate_keys ?? 0) > 0
   return (
-    <div className="grid gap-4 lg:grid-cols-[1fr_22rem]">
+    <div className="grid gap-4 @3xl/main:grid-cols-[1fr_22rem]">
       <div className="grid content-start gap-4">
         <Card>
-          <CardContent className="grid gap-4 sm:grid-cols-2">
+          <CardContent className="grid gap-4 @xl/main:grid-cols-2">
             <Field label="Name" hint="A capital letter, then letters and digits: Customer, BankAccount">
               <Input
                 value={def.api_name}
@@ -627,7 +652,7 @@ function IdentityStep({ def, update, result, checking }: StepProps) {
             <Field label="Plural">
               <Input value={def.plural ?? ""} onChange={(e) => update((d) => ({ ...d, plural: e.target.value }))} />
             </Field>
-            <div className="sm:col-span-2">
+            <div className="@xl/main:col-span-2">
               <Field label="Description" hint="What one object is. AI Assist reads it.">
                 <Input
                   value={def.description ?? ""}
@@ -674,7 +699,7 @@ function IdentityStep({ def, update, result, checking }: StepProps) {
               </span>
             </CardTitle>
           </CardHeader>
-          <CardContent className="grid gap-4 sm:grid-cols-2">
+          <CardContent className="grid gap-4 @xl/main:grid-cols-2">
             <Field label="Filter" hint="One condition on the table's columns, e.g. _op <> 'D' or is_current">
               <Input
                 className="font-mono"
@@ -769,7 +794,7 @@ function RuleNumbers({
   return (
     <div>
       <div className="text-muted-foreground mb-2 text-xs font-semibold tracking-wide uppercase">What the rules do</div>
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 @2xl/main:grid-cols-4">
         {cards.map(([label, k]) => {
           const bad = (k === "duplicate_keys" || k === "empty_keys") && after[k] > 0
           const good = (k === "duplicate_keys" || k === "empty_keys") && after[k] === 0
@@ -943,7 +968,7 @@ function PropertiesStep({ def, update, result, checking }: StepProps) {
           )}
         </CardContent>
       </Card>
-      <div className="grid gap-4 lg:grid-cols-[1fr_22rem]">
+      <div className="grid gap-4 @3xl/main:grid-cols-[1fr_22rem]">
         <ChecksCard checks={checks} checking={checking} />
         <PreviewCard def={def} />
       </div>
@@ -985,7 +1010,7 @@ function LinksStep({ def, update, result, checking }: StepProps) {
       return d
     })
   return (
-    <div className="grid gap-4 lg:grid-cols-[1fr_22rem]">
+    <div className="grid gap-4 @3xl/main:grid-cols-[1fr_22rem]">
       <div className="grid content-start gap-4">
         {suggested.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-violet-400/60 bg-violet-500/5 p-3 text-sm">
@@ -1018,7 +1043,7 @@ function LinksStep({ def, update, result, checking }: StepProps) {
           return (
             <Card key={i} className="border-violet-500/40">
               <CardContent className="grid gap-4">
-                <div className="grid gap-3 sm:grid-cols-3">
+                <div className="grid gap-3 @xl/main:grid-cols-3">
                   <Field label="From">
                     <Input value={def.api_name} disabled />
                   </Field>
@@ -1252,7 +1277,7 @@ function ReviewStep({
   const warns = warnings(checks)
   const sign = { "+": "bg-status-succeeded", "~": "bg-status-cancelled", "−": "bg-status-failed" }
   return (
-    <div className="grid gap-4 lg:grid-cols-[1fr_1fr_20rem]">
+    <div className="grid gap-4 @3xl/main:grid-cols-[1fr_1fr_20rem]">
       <Card className="h-fit">
         <CardHeader>
           <CardTitle className="text-sm">Changes</CardTitle>
@@ -1471,7 +1496,7 @@ function ActionsStep({ def, update, result, checking }: StepProps) {
   }
   const db = status.data?.database
   return (
-    <div className="grid gap-4 lg:grid-cols-[1fr_22rem]">
+    <div className="grid gap-4 @3xl/main:grid-cols-[1fr_22rem]">
       <div className="grid content-start gap-4">
         {db && !db.ok && (
           <div className="border-status-cancelled/50 bg-status-cancelled/10 rounded-lg border p-3 text-sm">
@@ -1492,7 +1517,7 @@ function ActionsStep({ def, update, result, checking }: StepProps) {
         {actions.map((a, i) => (
           <Card key={i} className="border-violet-500/40">
             <CardContent className="grid gap-4">
-              <div className="grid gap-3 sm:grid-cols-3">
+              <div className="grid gap-3 @xl/main:grid-cols-3">
                 <Field label="Label">
                   <Input value={a.label ?? ""} onChange={(e) => setAction(i, { label: e.target.value })} />
                 </Field>
@@ -1512,7 +1537,7 @@ function ActionsStep({ def, update, result, checking }: StepProps) {
                     <Trash2 /> Remove action
                   </Button>
                 </div>
-                <div className="sm:col-span-3">
+                <div className="@xl/main:col-span-3">
                   <Field label="Description">
                     <Input
                       value={a.description ?? ""}
@@ -1525,7 +1550,10 @@ function ActionsStep({ def, update, result, checking }: StepProps) {
               <div className="grid gap-2">
                 <span className="text-sm font-medium">It sets</span>
                 {a.parameters.map((x, j) => (
-                  <div key={j} className="bg-muted/40 grid gap-2 rounded-lg p-2 sm:grid-cols-[12rem_1fr_auto_auto]">
+                  <div
+                    key={j}
+                    className="bg-muted/40 grid gap-2 rounded-lg p-2 @xl/main:grid-cols-[12rem_1fr_auto_auto]"
+                  >
                     <select
                       className={selectClass}
                       value={x.property}
@@ -1616,6 +1644,568 @@ function ActionsStep({ def, update, result, checking }: StepProps) {
   )
 }
 
+// ------------------------------------------------------------ metrics
+const AGGS: { agg: MetricAgg; label: string }[] = [
+  { agg: "count", label: "Count of objects" },
+  { agg: "count_distinct", label: "Distinct values of" },
+  { agg: "sum", label: "Sum of" },
+  { agg: "avg", label: "Average of" },
+  { agg: "min", label: "Minimum of" },
+  { agg: "max", label: "Maximum of" },
+  { agg: "ratio", label: "Ratio of two metrics" },
+]
+const NUMERIC = new Set(["integer", "number", "decimal", "auto"])
+
+/** One metric's settings, edited on a copy: the Metrics step saves it with its own Save button. */
+function MetricForm({
+  def,
+  m,
+  set,
+  others,
+  open,
+  numbers,
+}: {
+  def: ObjectType
+  m: Metric
+  set: (patch: Partial<Metric>) => void
+  others: Metric[]
+  open: ObjectType["properties"]
+  numbers: ObjectType["properties"]
+}) {
+  const props = m.agg === "count_distinct" ? open : numbers
+  return (
+    <div className="grid gap-4">
+      <div className="grid gap-3 @xl/main:grid-cols-2">
+        <Field label="Label">
+          <Input value={m.label ?? ""} onChange={(e) => set({ label: e.target.value })} />
+        </Field>
+        <Field label="Name">
+          <Input
+            className="font-mono"
+            value={m.api_name}
+            onChange={(e) => set({ api_name: fieldName(e.target.value) })}
+          />
+        </Field>
+        <div className="@xl/main:col-span-2">
+          <Field label="Description">
+            <Input
+              value={m.description ?? ""}
+              placeholder="What it means for the business"
+              onChange={(e) => set({ description: e.target.value })}
+            />
+          </Field>
+        </div>
+      </div>
+      <div className="grid gap-3 @xl/main:grid-cols-[14rem_1fr]">
+        <Field label="Measure">
+          <select
+            className={selectClass}
+            value={m.agg}
+            onChange={(e) => {
+              const agg = e.target.value as MetricAgg
+              const list = agg === "count_distinct" ? open : numbers
+              set({
+                agg,
+                property:
+                  agg === "count" || agg === "ratio"
+                    ? null
+                    : list.some((p) => p.api_name === m.property)
+                      ? m.property
+                      : (list[0]?.api_name ?? null),
+                filters: agg === "ratio" ? [] : m.filters,
+                numerator: agg === "ratio" ? (others[0]?.api_name ?? null) : null,
+                denominator: agg === "ratio" ? (others[1]?.api_name ?? others[0]?.api_name ?? null) : null,
+                format: agg === "ratio" ? "percent" : m.format === "percent" ? "number" : m.format,
+              })
+            }}
+          >
+            {AGGS.map((a) => (
+              <option key={a.agg} value={a.agg}>
+                {a.label}
+              </option>
+            ))}
+          </select>
+        </Field>
+        {m.agg === "ratio" ? (
+          <div className="flex flex-wrap items-end gap-2">
+            {(["numerator", "denominator"] as const).map((side, k) => (
+              <div key={side} className="flex items-end gap-2">
+                {k === 1 && <span className="text-muted-foreground pb-2">÷</span>}
+                <Field label={side === "numerator" ? "Numerator" : "Denominator"}>
+                  <select
+                    className={selectClass}
+                    value={m[side] ?? ""}
+                    onChange={(e) => set({ [side]: e.target.value })}
+                  >
+                    <option value="" disabled>
+                      Choose a metric
+                    </option>
+                    {others.map((x) => (
+                      <option key={x.api_name} value={x.api_name}>
+                        {x.label || x.api_name}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              </div>
+            ))}
+            {others.length < 2 && (
+              <p className="text-muted-foreground pb-2 text-xs">Save two count or sum metrics first.</p>
+            )}
+          </div>
+        ) : m.agg !== "count" ? (
+          <Field label="Property">
+            <select
+              className={selectClass}
+              value={m.property ?? ""}
+              onChange={(e) => set({ property: e.target.value })}
+            >
+              {props.map((p) => (
+                <option key={p.api_name}>{p.api_name}</option>
+              ))}
+            </select>
+          </Field>
+        ) : (
+          <div />
+        )}
+      </div>
+      {m.agg !== "ratio" && (
+        <div className="grid gap-1.5">
+          <span className="text-sm font-medium">Only the objects</span>
+          {(m.filters ?? []).length === 0 && (
+            <span className="text-muted-foreground text-xs">Every object counts.</span>
+          )}
+          <Filters
+            type={{ ...def, properties: open, plural: def.plural ?? "" }}
+            filters={m.filters ?? []}
+            onChange={(filters) => set({ filters })}
+          />
+        </div>
+      )}
+      <div className="grid gap-3 @xl/main:grid-cols-3">
+        <Field label="Shown as">
+          <select
+            className={selectClass}
+            value={m.format ?? "number"}
+            onChange={(e) => set({ format: e.target.value as Metric["format"] })}
+          >
+            <option value="number">a number</option>
+            <option value="currency">an amount of money</option>
+            <option value="percent">a percent (a ratio × 100)</option>
+          </select>
+        </Field>
+        <Field label="Decimals">
+          <select
+            className={selectClass}
+            value={m.decimals ?? 0}
+            onChange={(e) => set({ decimals: Number(e.target.value) })}
+          >
+            {[0, 1, 2, 3, 4].map((n) => (
+              <option key={n}>{n}</option>
+            ))}
+          </select>
+        </Field>
+        {m.format !== "percent" && (
+          <Field label="Unit">
+            <Input
+              value={m.unit ?? ""}
+              maxLength={12}
+              onChange={(e) => set({ unit: e.target.value })}
+              suggestion={m.format === "currency" ? "ILS" : undefined}
+            />
+          </Field>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** A metric's Run: running, its value (with how long it took and when), or why it couldn't run. */
+function RunResult({ run }: { run: { running?: boolean; result?: MetricRun; at?: Date; error?: string } | null }) {
+  if (!run) return null
+  if (run.running) return <span className="text-muted-foreground text-xs">Running…</span>
+  if (run.error) return <span className="text-destructive text-xs">{run.error}</span>
+  if (!run.result) return null
+  return (
+    <span className="inline-grid justify-items-end">
+      <span className="font-medium tabular-nums">{run.result.shown}</span>
+      <span className="text-muted-foreground text-xs">
+        ran {run.at?.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })} · took{" "}
+        {run.result.seconds < 0.01 ? "under 0.01" : run.result.seconds} s
+      </span>
+    </span>
+  )
+}
+
+/**
+ * The Metrics step: the type's metrics as a list (formula, how it shows, its value over every object). Add opens a
+ * new metric's form; Edit opens one's form under its row; each form has its own Save (into the type's draft, which
+ * then saves itself) and Cancel. Delete removes a metric after a confirmation.
+ */
+function MetricsStep({
+  def,
+  result,
+  checking,
+  persist,
+}: StepProps & { persist: (next: ObjectType) => Promise<boolean> }) {
+  const metrics = def.metrics ?? []
+  const checks = result?.checks.filter((c) => c.step === "metrics") ?? []
+  const byName = new Map(checks.map((c) => [c.name, c]))
+  // a metric measures or filters on properties people may see: never sensitive ones
+  const open = def.properties.filter((p) => !p.sensitive)
+  const numbers = open.filter((p) => NUMERIC.has(p.type ?? "auto") && p.api_name !== def.primary_key)
+  // the metric being edited: a copy, saved into the draft only with its Save button (index null: a new one)
+  const [editing, setEditing] = useState<{ index: number | null; m: Metric } | null>(null)
+  // Run: a metric's value now. Kept per metric with the definition it ran with, shown while that is unchanged
+  // ("form": the one being edited, before it is saved)
+  const [runs, setRuns] = useState<
+    Record<string, { sig: string; running?: boolean; result?: MetricRun; at?: Date; error?: string }>
+  >({})
+  const runOne = async (key: string, type: ObjectType, m: Metric) => {
+    const sig = JSON.stringify(m)
+    setRuns((x) => ({ ...x, [key]: { sig, running: true } }))
+    try {
+      const result = await api.runMetric(type, m.api_name)
+      setRuns((x) => ({ ...x, [key]: { sig, result, at: new Date() } }))
+    } catch (e) {
+      setRuns((x) => ({ ...x, [key]: { sig, error: e instanceof Error ? e.message : String(e) } }))
+    }
+  }
+  const runOf = (key: string, m: Metric) => {
+    const r = runs[key]
+    return r && r.sig === JSON.stringify(m) ? r : null
+  }
+  const [runningAll, setRunningAll] = useState(false)
+  const runAll = async () => {
+    setRunningAll(true)
+    for (const m of metrics) await runOne(m.api_name, def, m)
+    setRunningAll(false)
+  }
+  const runForm = () => {
+    if (!editing || problem) return
+    const list = [...metrics]
+    if (editing.index === null) list.push(editing.m)
+    else list[editing.index] = editing.m
+    void runOne("form", { ...def, metrics: list }, editing.m)
+  }
+  const original = editing && editing.index !== null ? metrics[editing.index] : null
+  const dirty = !!editing && (editing.index === null || JSON.stringify(original) !== JSON.stringify(editing.m))
+  const unique = (base: string) => {
+    let name = base
+    for (let n = 2; metrics.some((m) => m.api_name === name); n++) name = `${base}_${n}`
+    return name
+  }
+  const plural = (def.plural || `${def.api_name}s`).toLowerCase()
+  const leave = () => !dirty || window.confirm("Discard the changes to this metric?")
+  const start = (index: number | null, m: Metric) => {
+    if (!leave()) return
+    setEditing({ index, m: structuredClone(m) })
+  }
+  const others = (self: number | null) => metrics.filter((x, j) => j !== self && x.agg !== "ratio")
+  const problem = (() => {
+    if (!editing) return null
+    const m = editing.m
+    if (!m.api_name) return "Give it a name"
+    if (metrics.some((x, j) => j !== editing.index && x.api_name === m.api_name)) return `${m.api_name} is taken`
+    if (m.agg === "ratio" && (!m.numerator || !m.denominator)) return "Choose its numerator and denominator"
+    if (m.agg !== "count" && m.agg !== "ratio" && !m.property) return "Choose a property"
+    return null
+  })()
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const write = async (next: ObjectType) => {
+    setBusy(true)
+    setFailed(false)
+    const ok = await persist(next)
+    setBusy(false)
+    setFailed(!ok)
+    return ok
+  }
+  const save = async () => {
+    if (!editing || problem) return
+    const { index, m } = editing
+    const renamed = original && original.api_name !== m.api_name ? original.api_name : null
+    const next = ((d: ObjectType) => {
+      let list = [...(d.metrics ?? [])]
+      if (index === null) list.push(m)
+      else list[index] = m
+      // ratios over a renamed metric follow it
+      if (renamed)
+        list = list.map((x) => ({
+          ...x,
+          numerator: x.numerator === renamed ? m.api_name : x.numerator,
+          denominator: x.denominator === renamed ? m.api_name : x.denominator,
+        }))
+      return { ...d, metrics: list }
+    })(structuredClone(def))
+    if (await write(next)) setEditing(null)
+  }
+  const remove = (i: number) => {
+    const m = metrics[i]!
+    const users = metrics.filter((x) => x.numerator === m.api_name || x.denominator === m.api_name)
+    const note = users.length
+      ? `\n\n${users.map((x) => x.label || x.api_name).join(", ")} divide${users.length === 1 ? "s" : ""} by it or into it, and must be changed too.`
+      : ""
+    if (
+      !window.confirm(
+        `Delete the metric “${m.label || m.api_name}”?${note}\n\nIt goes from Studio and AI Assist when the type is published.`,
+      )
+    )
+      return
+    void write({ ...def, metrics: metrics.filter((_, j) => j !== i) })
+    if (editing?.index === i) setEditing(null)
+    else if (editing?.index != null && editing.index > i) setEditing({ ...editing, index: editing.index - 1 })
+  }
+  const form = (self: number | null) =>
+    editing && (
+      <div className="grid gap-4">
+        <MetricForm
+          def={def}
+          m={editing.m}
+          set={(patch) => setEditing((e) => e && { ...e, m: { ...e.m, ...patch } })}
+          others={others(self)}
+          open={open}
+          numbers={numbers}
+        />
+        <div className="flex flex-wrap items-center gap-2">
+          <Button disabled={!dirty || !!problem} loading={busy} onClick={() => void save()}>
+            <Save /> {self === null ? "Add metric" : "Save metric"}
+          </Button>
+          <Button
+            variant="outline"
+            disabled={!!problem}
+            loading={!!runOf("form", editing.m)?.running}
+            title="Its value over every object, as it is now (before it is saved)"
+            onClick={runForm}
+          >
+            <Play /> Run
+          </Button>
+          <Button variant="ghost" onClick={() => setEditing(null)}>
+            Cancel
+          </Button>
+          <RunResult run={runOf("form", editing.m)} />
+          <span className="text-muted-foreground text-xs">
+            {problem ?? (dirty ? "Unsaved changes" : "No changes")} · saved into the type&apos;s draft; publish the type
+            to use it
+          </span>
+        </div>
+      </div>
+    )
+  return (
+    <div className="grid gap-4 @5xl/main:grid-cols-[1fr_18rem]">
+      <div className="grid min-w-0 content-start gap-4">
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-sm">
+              Metrics of {def.api_name} {checking && <Loader2 className="text-muted-foreground size-4 animate-spin" />}
+            </CardTitle>
+            <p className="text-muted-foreground text-xs">
+              Each one&apos;s value is over every {def.api_name}. Edit or delete one from its row; add one below.
+            </p>
+            <CardAction className="flex flex-wrap gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={metrics.length === 0}
+                loading={runningAll}
+                title="Run every metric now, one after another"
+                onClick={() => void runAll()}
+              >
+                <Play /> Run all
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  start(null, {
+                    api_name: unique(fieldName(plural) || "objects"),
+                    label: `${def.plural || def.api_name}`,
+                    agg: "count",
+                    filters: [],
+                  })
+                }
+              >
+                <Plus /> Count
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={numbers.length === 0}
+                onClick={() => {
+                  const p = numbers[0]!
+                  start(null, {
+                    api_name: unique(`total_${p.api_name}`),
+                    label: `Total ${p.label || p.api_name.replace(/_/g, " ")}`,
+                    agg: "sum",
+                    property: p.api_name,
+                    filters: [],
+                    unit: p.unit ?? "",
+                  })
+                }}
+              >
+                <Plus /> Sum
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={others(null).length < 2}
+                title={others(null).length < 2 ? "Save two count or sum metrics first" : undefined}
+                onClick={() => {
+                  const base = others(null)
+                  start(null, {
+                    api_name: unique(`${base[1]!.api_name}_share`),
+                    label: `${base[1]!.label || base[1]!.api_name} share`,
+                    agg: "ratio",
+                    numerator: base[1]!.api_name,
+                    denominator: base[0]!.api_name,
+                    format: "percent",
+                    decimals: 1,
+                  })
+                }}
+              >
+                <Plus /> Ratio
+              </Button>
+            </CardAction>
+          </CardHeader>
+          <CardContent className="grid gap-4">
+            {failed && (
+              <p className="text-destructive text-sm">
+                The draft wasn&apos;t saved: see the message at the top of the page, then try again.
+              </p>
+            )}
+            {editing?.index === null && (
+              <div className="rounded-lg border border-violet-500/40 p-4">
+                <div className="mb-3 text-sm font-medium">New metric</div>
+                {form(null)}
+              </div>
+            )}
+            {metrics.length === 0 ? (
+              editing?.index !== null && (
+                <p className="text-muted-foreground py-6 text-center text-sm">
+                  No metrics yet. A metric is a business measure with a name, defined once: <i>Total balance</i> (the
+                  sum of <b>balance</b>), <i>Frozen accounts</i> (a count where <b>status</b> is frozen) or{" "}
+                  <i>Frozen share</i> (one divided by another). Studio&apos;s numbers and charts, AI Assist and Entity
+                  Guard&apos;s digests use it, so everyone gets the same number. Add one with the buttons above.
+                </p>
+              )
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="text-muted-foreground text-left text-xs">
+                    <tr className="border-b">
+                      <th className="w-6 py-2" />
+                      <th className="py-2 pr-4 font-medium">Metric</th>
+                      <th className="py-2 pr-4 font-medium">Formula</th>
+                      <th className="py-2 pr-4 font-medium">Shown as</th>
+                      <th className="py-2 pr-4 text-right font-medium">Value</th>
+                      <th className="w-28 py-2" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {metrics.map((m, i) => {
+                      const c = byName.get(`Metric ${m.label || m.api_name}`)
+                      const value = c?.status === "ok" ? c.detail.replace(/^over every [^:]*: /, "") : null
+                      const active = editing?.index === i
+                      return (
+                        <Fragment key={`${m.api_name}.${i}`}>
+                          <tr className={cn("border-b align-top", active && "bg-violet-500/5")}>
+                            <td className="py-2">
+                              {!c ? (
+                                <Loader2 className="text-muted-foreground size-4 animate-spin" />
+                              ) : c.status === "ok" ? (
+                                <CircleCheck className="size-4 text-emerald-600" />
+                              ) : (
+                                <CircleX className="text-destructive size-4" />
+                              )}
+                            </td>
+                            <td className="py-2 pr-4">
+                              <div className="font-medium">{m.label || m.api_name}</div>
+                              <div className="text-muted-foreground font-mono text-xs">{m.api_name}</div>
+                            </td>
+                            <td className="py-2 pr-4">{metricWords(m, def.api_name)}</td>
+                            <td className="text-muted-foreground py-2 pr-4">{shownAs(m)}</td>
+                            <td className="py-2 pr-4 text-right tabular-nums">
+                              {runOf(m.api_name, m) ? (
+                                <RunResult run={runOf(m.api_name, m)} />
+                              ) : (
+                                (value ?? <span className="text-destructive text-xs">{c?.detail}</span>)
+                              )}
+                            </td>
+                            <td className="py-1 text-right whitespace-nowrap">
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="size-8"
+                                title="Run: its value over every object now"
+                                aria-label={`Run ${m.label || m.api_name}`}
+                                disabled={!!runOf(m.api_name, m)?.running}
+                                onClick={() => void runOne(m.api_name, def, m)}
+                              >
+                                {runOf(m.api_name, m)?.running ? <Loader2 className="animate-spin" /> : <Play />}
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="size-8"
+                                title="Edit"
+                                aria-label={`Edit ${m.label || m.api_name}`}
+                                onClick={() => (active ? leave() && setEditing(null) : start(i, m))}
+                              >
+                                <Pencil />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="text-muted-foreground hover:text-destructive size-8"
+                                title="Delete"
+                                aria-label={`Delete ${m.label || m.api_name}`}
+                                onClick={() => remove(i)}
+                              >
+                                <Trash2 />
+                              </Button>
+                            </td>
+                          </tr>
+                          {active && (
+                            <tr className="border-b">
+                              <td colSpan={6} className="bg-violet-500/5 px-3 py-4">
+                                {form(i)}
+                              </td>
+                            </tr>
+                          )}
+                        </Fragment>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+      <Card className="content-start">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-sm">
+            <ChartColumn className="size-4 text-violet-500" /> Where metrics are used
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="text-muted-foreground grid gap-2 text-sm">
+          <p>
+            <b>Studio</b>: a number or a chart can show a metric over any set of {def.plural || def.api_name}, narrowed
+            by the app&apos;s filters, and per group.
+          </p>
+          <p>
+            <b>AI Assist</b> answers with it when asked for it by name; <b>Entity Guard</b>&apos;s digests watch it.
+          </p>
+          <p>
+            <b>Value</b> is each metric over every object, so a wrong formula shows before it is published. A saved
+            metric goes into the type&apos;s draft; it is used once the type is published.
+          </p>
+        </CardContent>
+      </Card>
+    </div>
+  )
+}
+
 // ------------------------------------------------------------ ⑥ access
 function AccessStep({ def, update, result, checking }: StepProps) {
   const principals = usePrincipals()
@@ -1628,7 +2218,7 @@ function AccessStep({ def, update, result, checking }: StepProps) {
   const setAccess = (patch: Partial<NonNullable<ObjectType["access"]>>) =>
     update((d) => ({ ...d, access: { ...(d.access ?? { view: [], sensitive: [] }), ...patch } }))
   return (
-    <div className="grid gap-4 lg:grid-cols-[1fr_22rem]">
+    <div className="grid gap-4 @3xl/main:grid-cols-[1fr_22rem]">
       <div className="grid content-start gap-4">
         <Card>
           <CardHeader>
@@ -1777,7 +2367,7 @@ function LinkStorageFields({
         </select>
       </Field>
       {storage === "table" && (
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="grid gap-3 @xl/main:grid-cols-3">
           <Field label="Link table">
             <select
               className={selectClass}

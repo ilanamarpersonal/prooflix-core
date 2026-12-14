@@ -1,13 +1,30 @@
 import { useEffect, useMemo, useState } from "react"
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router"
 import { useQueryClient } from "@tanstack/react-query"
-import { Bell, Check, Clock, Loader2, Play, Plus, Save, ShieldCheck, Trash2, Zap } from "lucide-react"
+import {
+  Bell,
+  Check,
+  ChartColumn,
+  Clock,
+  ListTree,
+  Loader2,
+  Play,
+  Plus,
+  RefreshCw,
+  Save,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  TrendingDown,
+  TrendingUp,
+  Zap,
+} from "lucide-react"
 
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { PageHeader } from "@prooflix/ui/app/page-header"
 import { Badge } from "@prooflix/ui/components/ui/badge"
 import { Button } from "@prooflix/ui/components/ui/button"
-import { Card, CardContent, CardHeader, CardTitle } from "@prooflix/ui/components/ui/card"
+import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@prooflix/ui/components/ui/card"
 import { Input } from "@prooflix/ui/components/ui/input"
 import { Skeleton } from "@prooflix/ui/components/ui/skeleton"
 import { Switch } from "@prooflix/ui/components/ui/switch"
@@ -16,11 +33,22 @@ import { chainOf } from "@/components/app-widgets"
 import { show } from "@/components/ontology-ui"
 import { selectClass } from "@/components/set-filters"
 import { api, useAutomation, useAutomations, useFunctions, useObjectFunctions, useObjectTypes } from "@/lib/api"
-import type { Automation, AutomationChannel, AutomationDef, AutomationRun, PublishedType } from "@/lib/types"
+import type {
+  Automation,
+  AutomationChannel,
+  AutomationDef,
+  AutomationRun,
+  DigestResult,
+  GuardDigest,
+  ObjectSetDef,
+  PublishedType,
+} from "@/lib/types"
 import { cn, formatDateTime } from "@/lib/utils"
-import { SetPicker } from "@/pages/apps-page"
+import { groupChoices, SetPicker } from "@/pages/apps-page"
+import { ObjectAssistPanel } from "@/components/object-assist-panel"
 
 const DEFAULT_SCHEDULE = "*/5 * * * *"
+const DIGEST_SCHEDULE = "0 7 * * *" // every day at 07:00 UTC
 
 const STATE: Record<AutomationRun["state"], { label: string; className: string }> = {
   running: { label: "checking", className: "border-violet-500/40 text-violet-700 dark:text-violet-300" },
@@ -43,7 +71,7 @@ function StateBadge({ run }: { run: AutomationRun | null }) {
 }
 
 const INTRO =
-  "When objects enter an object set (a pipeline changed their data, or an action edited them), notify a channel and/or run an action on each of them. A guard runs as its owner, with the owner's access, and every check is recorded."
+  "When objects enter an object set (a pipeline changed their data, or an action edited them), notify a channel and/or run an action on each of them; or send an insight digest of your metrics, telling what stands out. A guard runs as its owner, with the owner's access, and every check is recorded."
 
 /** The list's checks: the guards, or why there are none (no database, an error). */
 function useGuards() {
@@ -71,6 +99,7 @@ export function EntityGuardPage() {
   const guards = list.data?.automations ?? []
   return (
     <div>
+      <ObjectAssistPanel />
       <PageHeader
         title="Entity Guard"
         description={INTRO}
@@ -97,6 +126,11 @@ export function EntityGuardPage() {
               <p>
                 For them it can <strong>notify</strong> a channel (email, Slack, Teams, a webhook: set up by an admin in
                 Settings & Management → Notifications) and <strong>run an action</strong> on each one, as you.
+              </p>
+              <p>
+                Or it sends an <strong>insight digest</strong>: every day (or on your schedule) it measures metrics of
+                the object model, in total and per segment, and tells what changed or stands out, in a few sentences AI
+                Assist writes.
               </p>
               <Button className="justify-self-start" onClick={() => navigate("/entity-guard/new")}>
                 <Plus /> New guard
@@ -129,6 +163,11 @@ export function EntityGuardPage() {
                             className={cn("size-4 shrink-0", a.enabled ? "text-emerald-600" : "text-muted-foreground")}
                           />
                           {a.name}
+                          {a.automation.trigger.kind === "digest" && (
+                            <Badge variant="outline" className="text-[10px] font-normal">
+                              digest
+                            </Badge>
+                          )}
                           {a.running && <Loader2 className="size-3.5 animate-spin" />}
                         </Link>
                         {a.description && <p className="text-muted-foreground pl-6 text-xs">{a.description}</p>}
@@ -220,6 +259,7 @@ export function GuardPage({ view }: { view: "settings" | "checks" }) {
   }
   return (
     <div>
+      <ObjectAssistPanel />
       <PageHeader
         title={a?.name ?? "Guard"}
         description={a?.description || undefined}
@@ -282,7 +322,11 @@ export function GuardPage({ view }: { view: "settings" | "checks" }) {
             {view === "settings" ? (
               <Editor key={a.id} automation={a} channels={list.data!.channels} onSaved={() => one.refetch()} />
             ) : (
-              <Runs runs={a.runs ?? []} />
+              <Runs
+                runs={a.runs ?? []}
+                digest={a.automation.trigger.kind === "digest"}
+                onRefresh={() => one.refetch()}
+              />
             )}
           </div>
         ))}
@@ -290,14 +334,100 @@ export function GuardPage({ view }: { view: "settings" | "checks" }) {
   )
 }
 
-function Runs({ runs }: { runs: AutomationRun[] }) {
+/** One insight digest: its summary, what stood out (each opening the objects behind it) and today's values */
+function DigestView({ d }: { d: DigestResult }) {
+  const navigate = useNavigate()
+  const open = (set: ObjectSetDef) => navigate("/objects/sets", { state: { set } })
+  return (
+    <div className="text-foreground grid gap-2">
+      <p className="font-medium">
+        {d.headline}
+        {!d.sent && <span className="text-muted-foreground font-normal"> · not sent</span>}
+      </p>
+      {d.summary && (
+        <p className="flex gap-1.5 rounded-md bg-violet-500/5 px-2 py-1.5">
+          <Sparkles className="mt-0.5 size-3.5 shrink-0 text-violet-500" /> {d.summary}
+        </p>
+      )}
+      {d.findings.length > 0 && (
+        <ul className="grid gap-1">
+          {d.findings.map((f, i) => (
+            <li key={i} className="flex items-start gap-1.5">
+              {f.kind === "down" || f.kind === "gone" ? (
+                <TrendingDown className="mt-0.5 size-3.5 shrink-0 text-amber-600" />
+              ) : (
+                <TrendingUp className="mt-0.5 size-3.5 shrink-0 text-violet-600" />
+              )}
+              <span className="flex-1">{f.text}</span>
+              <button
+                type="button"
+                className="text-primary inline-flex shrink-0 items-center gap-1 hover:underline"
+                onClick={() => open(f.set)}
+              >
+                <ListTree className="size-3" /> objects
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="text-muted-foreground">
+        {Object.values(d.values)
+          .map((v) => `${v.label}: ${v.shown}`)
+          .join(" · ")}
+      </p>
+    </div>
+  )
+}
+
+function Runs({
+  runs,
+  digest,
+  onRefresh,
+}: {
+  runs: AutomationRun[]
+  digest: boolean
+  onRefresh: () => Promise<unknown>
+}) {
+  // a click spins the icon for at least a moment (a quick reply would show nothing), then says when it was updated;
+  // the list's own polling refreshes it silently
+  const [refreshing, setRefreshing] = useState(false)
+  const [updated, setUpdated] = useState<Date | null>(null)
+  const refresh = async () => {
+    setRefreshing(true)
+    try {
+      await Promise.all([onRefresh(), new Promise((r) => setTimeout(r, 600))])
+      setUpdated(new Date())
+    } finally {
+      setRefreshing(false)
+    }
+  }
   return (
     <Card>
       <CardHeader>
         <CardTitle className="text-sm">Checks</CardTitle>
+        <CardAction className="flex items-center gap-2">
+          {updated && !refreshing && (
+            <span className="text-muted-foreground text-xs" aria-live="polite">
+              Updated {updated.toLocaleTimeString()}
+            </span>
+          )}
+          <Button
+            variant="outline"
+            size="icon"
+            className="size-8 active:scale-95"
+            title="Refresh the list"
+            aria-label="Refresh the list"
+            aria-busy={refreshing}
+            disabled={refreshing}
+            onClick={() => void refresh()}
+          >
+            <RefreshCw className={refreshing ? "animate-spin" : undefined} />
+          </Button>
+        </CardAction>
         <p className="text-muted-foreground text-xs">
-          The last 20. The first check (and the first after its objects change) takes note of the objects already in the
-          set; from then on, objects new in the set have entered it.
+          {digest
+            ? "The last 20 digests. Each compares with the one before it; the first shows today's values. A digest is sent when something stands out (or always, if set)."
+            : "The last 20. The first check (and the first after its objects change) takes note of the objects already in the set; from then on, objects new in the set have entered it."}
         </p>
       </CardHeader>
       <CardContent className="overflow-x-auto">
@@ -310,8 +440,8 @@ function Runs({ runs }: { runs: AutomationRun[] }) {
                 <th className="pr-3 pb-2 font-medium">When</th>
                 <th className="pr-3 pb-2 font-medium">Result</th>
                 <th className="pr-3 pb-2 text-right font-medium">In the set</th>
-                <th className="pr-3 pb-2 text-right font-medium">Entered</th>
-                <th className="pr-3 pb-2 text-right font-medium">Acted on</th>
+                {!digest && <th className="pr-3 pb-2 text-right font-medium">Entered</th>}
+                {!digest && <th className="pr-3 pb-2 text-right font-medium">Acted on</th>}
                 <th className="min-w-56 pb-2 font-medium">Details</th>
               </tr>
             </thead>
@@ -323,12 +453,15 @@ function Runs({ runs }: { runs: AutomationRun[] }) {
                     <StateBadge run={r} />
                   </td>
                   <td className="py-2 pr-3 text-right tabular-nums">{r.members?.toLocaleString() ?? "—"}</td>
-                  <td className="py-2 pr-3 text-right tabular-nums">{r.entered.toLocaleString()}</td>
-                  <td className="py-2 pr-3 text-right tabular-nums">
-                    {r.acted.toLocaleString()}
-                    {r.errors > 0 && <span className="text-destructive"> · {r.errors} failed</span>}
-                  </td>
+                  {!digest && <td className="py-2 pr-3 text-right tabular-nums">{r.entered.toLocaleString()}</td>}
+                  {!digest && (
+                    <td className="py-2 pr-3 text-right tabular-nums">
+                      {r.acted.toLocaleString()}
+                      {r.errors > 0 && <span className="text-destructive"> · {r.errors} failed</span>}
+                    </td>
+                  )}
                   <td className="text-muted-foreground py-2 text-xs">
+                    {r.digest ? <DigestView d={r.digest} /> : null}
                     {r.objects.length > 0 && (
                       <div className="text-foreground">
                         {r.objects.slice(0, 8).map((o, i) => (
@@ -340,7 +473,8 @@ function Runs({ runs }: { runs: AutomationRun[] }) {
                         {r.entered > 8 && ` and ${(r.entered - 8).toLocaleString()} more`}
                       </div>
                     )}
-                    {r.detail}
+                    {!r.digest && r.detail}
+                    {r.digest && r.errors > 0 && <p className="text-destructive">{r.detail}</p>}
                   </td>
                 </tr>
               ))}
@@ -389,6 +523,18 @@ function Editor({
   )
   const [savedAt, setSavedAt] = useState<Date | null>(null)
   const dirty = !automation || snapshot(name, description, enabled, def) !== baseline
+  // why it can't be saved yet, said next to the button (null: it can)
+  const missing = !def
+    ? null
+    : !name.trim()
+      ? "Give it a name (at the top)."
+      : def.trigger.kind === "digest" && !def.trigger.digest?.measures.filter(Boolean).length
+        ? "Tick at least one metric."
+        : !def.notify && !def.action
+          ? "Choose what it does: notify, run an action, or both."
+          : def.action && !def.action.name
+            ? "Choose the action to run."
+            : null
   useEffect(() => {
     if (!def && all[0]) setDef(blank(all[0].api_name))
   }, [def, all])
@@ -421,7 +567,7 @@ function Editor({
         <CardTitle className="text-sm">{automation ? "Settings" : "New guard"}</CardTitle>
       </CardHeader>
       <CardContent className="grid gap-5">
-        <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+        <div className="grid gap-3 @xl/main:grid-cols-[minmax(0,1fr)_auto]">
           <Field label="Name">
             <Input value={name} maxLength={100} onChange={(e) => setName(e.target.value)} suggestion="Big accounts" />
           </Field>
@@ -433,7 +579,58 @@ function Editor({
           <Input value={description} maxLength={1000} onChange={(e) => setDescription(e.target.value)} />
         </Field>
 
-        <Section icon={<Zap className="size-4 text-violet-500" />} title="When objects enter">
+        <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Kind of guard">
+          {(
+            [
+              ["enters_set", "When objects enter a set", <Zap key="z" />],
+              ["digest", "Insight digest", <ChartColumn key="c" />],
+            ] as const
+          ).map(([kind, label, icon]) => (
+            <Button
+              key={kind}
+              role="radio"
+              aria-checked={def.trigger.kind === kind}
+              variant={def.trigger.kind === kind ? "default" : "outline"}
+              size="sm"
+              onClick={() => {
+                if (def.trigger.kind === kind) return
+                setDef(
+                  kind === "digest"
+                    ? {
+                        trigger: {
+                          ...def.trigger,
+                          kind,
+                          schedule: DIGEST_SCHEDULE,
+                          digest: {
+                            measures: [last?.metrics?.[0]?.api_name ?? ""],
+                            segment_by: "",
+                            threshold: 20,
+                            always: false,
+                            ai_summary: true,
+                          },
+                        },
+                        notify: def.notify ?? { channels: [], severity: "info", message: "" },
+                        action: null,
+                      }
+                    : { ...def, trigger: { ...def.trigger, kind, schedule: DEFAULT_SCHEDULE, digest: null } },
+                )
+              }}
+            >
+              {icon} {label}
+            </Button>
+          ))}
+        </div>
+
+        <Section
+          icon={
+            def.trigger.kind === "digest" ? (
+              <ChartColumn className="size-4 text-violet-500" />
+            ) : (
+              <Zap className="size-4 text-violet-500" />
+            )
+          }
+          title={def.trigger.kind === "digest" ? "A digest of" : "When objects enter"}
+        >
           {all.length === 0 ? (
             <p className="text-muted-foreground text-sm">Publish an object type first.</p>
           ) : (
@@ -444,18 +641,44 @@ function Editor({
               onChange={(set) => {
                 const lastBefore = chainOf(def.trigger.set, byName).at(-1)
                 const lastAfter = chainOf(set, byName).at(-1)
-                // another type at the end: its action no longer applies
+                const same = lastBefore === lastAfter
+                // another type at the end: its action and its metrics no longer apply
+                const dg = def.trigger.digest
                 setDef({
                   ...def,
-                  trigger: { ...def.trigger, set },
-                  action: lastBefore === lastAfter ? def.action : null,
+                  trigger: {
+                    ...def.trigger,
+                    set,
+                    digest:
+                      dg && !same
+                        ? {
+                            ...dg,
+                            measures: [byName.get(lastAfter ?? "")?.metrics?.[0]?.api_name ?? ""],
+                            segment_by: "",
+                          }
+                        : dg,
+                  },
+                  action: same ? def.action : null,
                 })
               }}
             />
           )}
+          {def.trigger.kind === "digest" && def.trigger.digest && last && (
+            <DigestSettings
+              type={last}
+              set={def.trigger.set}
+              byName={byName}
+              value={def.trigger.digest}
+              onChange={(digest) => setDef({ ...def, trigger: { ...def.trigger, digest } })}
+            />
+          )}
           <Field
-            label="Check"
-            hint="A cron schedule (UTC): */5 * * * * is every 5 minutes, 0 * * * * every hour. An object that enters and leaves between two checks isn't seen."
+            label={def.trigger.kind === "digest" ? "Send" : "Check"}
+            hint={
+              def.trigger.kind === "digest"
+                ? "A cron schedule (UTC): 0 7 * * * is every day at 07:00, 0 7 * * 1 every Monday. Each digest compares with the last one."
+                : "A cron schedule (UTC): */5 * * * * is every 5 minutes, 0 * * * * every hour. An object that enters and leaves between two checks isn't seen."
+            }
           >
             <Input
               className="font-mono"
@@ -467,35 +690,42 @@ function Editor({
 
         <Section
           icon={<Bell className="size-4 text-violet-500" />}
-          title="Notify"
+          title={def.trigger.kind === "digest" ? "Send it to" : "Notify"}
           on={!!def.notify}
-          onToggle={(on) => setDef({ ...def, notify: on ? { channels: [], severity: "warning", message: "" } : null })}
-        >
-          {def.notify && (
-            <NotifySettings value={def.notify} channels={channels} onChange={(notify) => setDef({ ...def, notify })} />
-          )}
-        </Section>
-
-        <Section
-          icon={<Play className="size-4 text-violet-500" />}
-          title="Run an action on each object"
-          on={!!def.action}
-          onToggle={(on) =>
-            setDef({ ...def, action: on ? { kind: "action", name: "", values: {}, reason: "" } : null })
+          onToggle={
+            def.trigger.kind === "digest"
+              ? undefined // a digest is sent: always on
+              : (on) => setDef({ ...def, notify: on ? { channels: [], severity: "warning", message: "" } : null })
           }
         >
-          {def.action && last && (
-            <ActionSettings type={last} value={def.action} onChange={(action) => setDef({ ...def, action })} />
+          {def.notify && (
+            <NotifySettings
+              value={def.notify}
+              channels={channels}
+              digest={def.trigger.kind === "digest"}
+              onChange={(notify) => setDef({ ...def, notify })}
+            />
           )}
         </Section>
 
-        {!!error && <ErrorAlert title="It can't be saved" error={error} />}
-        <div className="flex items-center gap-2">
-          <Button
-            loading={saving}
-            disabled={!dirty || !name.trim() || (!def.notify && !def.action) || (!!def.action && !def.action.name)}
-            onClick={save}
+        {def.trigger.kind !== "digest" && (
+          <Section
+            icon={<Play className="size-4 text-violet-500" />}
+            title="Run an action on each object"
+            on={!!def.action}
+            onToggle={(on) =>
+              setDef({ ...def, action: on ? { kind: "action", name: "", values: {}, reason: "" } : null })
+            }
           >
+            {def.action && last && (
+              <ActionSettings type={last} value={def.action} onChange={(action) => setDef({ ...def, action })} />
+            )}
+          </Section>
+        )}
+
+        {!!error && <ErrorAlert title="It can't be saved" error={error} />}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button loading={saving} disabled={!dirty || !!missing} onClick={save}>
             {automation && !dirty ? <Check /> : <Save />} {!automation ? "Create guard" : dirty ? "Save" : "Saved"}
           </Button>
           {onCancel && (
@@ -508,15 +738,114 @@ function Editor({
               Saved at {savedAt.toLocaleTimeString()}.
             </span>
           )}
-          {automation && dirty && <span className="text-xs text-amber-700 dark:text-amber-300">Unsaved changes.</span>}
+          {automation && dirty && !missing && (
+            <span className="text-xs text-amber-700 dark:text-amber-300">Unsaved changes.</span>
+          )}
+          {dirty && missing && <span className="text-xs text-amber-700 dark:text-amber-300">{missing}</span>}
           <span className="text-muted-foreground text-xs">
-            {automation
-              ? "Changing which objects it follows starts again from the objects in the set now."
-              : "Its first check takes note of the objects already in the set: only those that enter later fire it."}
+            {def.trigger.kind === "digest"
+              ? automation
+                ? "Changing its objects, metrics or segments starts again from today's values."
+                : "Its first digest is sent at once with today's values; later ones tell what changed. Check now is on its page once it's created."
+              : automation
+                ? "Changing which objects it follows starts again from the objects in the set now."
+                : "Its first check takes note of the objects already in the set: only those that enter later fire it. Check now is on its page once it's created."}
           </span>
         </div>
       </CardContent>
     </Card>
+  )
+}
+
+/** An insight digest's settings: its metrics, its segments and what counts as standing out */
+function DigestSettings({
+  type,
+  set,
+  byName,
+  value,
+  onChange,
+}: {
+  type: PublishedType
+  set: ObjectSetDef
+  byName: Map<string, PublishedType>
+  value: GuardDigest
+  onChange: (d: GuardDigest) => void
+}) {
+  const options = [
+    { name: "", label: `Count of ${type.plural || type.api_name}`, hint: "" },
+    ...(type.metrics ?? []).map((m) => ({ name: m.api_name, label: m.label || m.api_name, hint: m.description ?? "" })),
+  ]
+  const segments = groupChoices(set, byName).filter((g) => !g.date)
+  const toggle = (name: string, on: boolean) =>
+    onChange({ ...value, measures: on ? [...value.measures, name] : value.measures.filter((x) => x !== name) })
+  return (
+    <div className="grid gap-3">
+      <div className="grid gap-1.5 text-sm">
+        <span className="font-medium">Metrics</span>
+        <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+          {options.map((o) => (
+            <label key={o.name || "count"} className="flex items-center gap-1.5" title={o.hint}>
+              <input
+                type="checkbox"
+                className="accent-violet-600"
+                checked={value.measures.includes(o.name)}
+                disabled={!value.measures.includes(o.name) && value.measures.length >= 5}
+                onChange={(e) => toggle(o.name, e.target.checked)}
+              />
+              {o.label}
+            </label>
+          ))}
+        </div>
+        <span className="text-muted-foreground text-xs">
+          Up to 5. {type.api_name}&apos;s metrics are defined in the Object Model wizard&apos;s Metrics step
+          {!(type.metrics ?? []).length && <> (it has none yet)</>}.
+        </span>
+      </div>
+      <div className="grid gap-3 @xl/main:grid-cols-2">
+        <Field label="Per segment" hint="Changes and outliers are looked for in each segment too, as well as in total.">
+          <select
+            className={selectClass}
+            value={value.segment_by}
+            onChange={(e) => onChange({ ...value, segment_by: e.target.value })}
+          >
+            <option value="">No segments: totals only</option>
+            {segments.map((g) => (
+              <option key={g.value} value={g.value}>
+                {g.label}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Stands out from a change of" hint="In percent, up or down, since the last digest.">
+          <div className="flex items-center gap-2">
+            <Input
+              type="number"
+              min={1}
+              max={1000}
+              className="w-24"
+              value={value.threshold}
+              onChange={(e) =>
+                onChange({ ...value, threshold: Math.max(1, Math.min(1000, Number(e.target.value) || 1)) })
+              }
+            />
+            <span className="text-muted-foreground text-sm">%</span>
+          </div>
+        </Field>
+      </div>
+      <label className="flex items-center gap-2 text-sm">
+        <Switch checked={value.ai_summary} onCheckedChange={(ai_summary) => onChange({ ...value, ai_summary })} />
+        AI Assist writes a short summary
+        <span className="text-muted-foreground text-xs">
+          {type.ai
+            ? "(only the digest's numbers go to Claude, never objects)"
+            : `(${type.api_name} isn't open to AI Assist: the digest lists what stands out without one)`}
+        </span>
+      </label>
+      <label className="flex items-center gap-2 text-sm">
+        <Switch checked={value.always} onCheckedChange={(always) => onChange({ ...value, always })} />
+        Send it even when nothing stands out
+      </label>
+    </div>
   )
 }
 
@@ -558,10 +887,12 @@ function Section({
 function NotifySettings({
   value,
   channels,
+  digest = false,
   onChange,
 }: {
   value: NonNullable<AutomationDef["notify"]>
   channels: AutomationChannel[]
+  digest?: boolean
   onChange: (v: NonNullable<AutomationDef["notify"]>) => void
 }) {
   return (
@@ -593,7 +924,7 @@ function NotifySettings({
           <span className="text-muted-foreground text-xs">None ticked: every channel, including ones added later.</span>
         </div>
       )}
-      <div className="grid items-start gap-3 sm:grid-cols-[10rem_minmax(0,1fr)]">
+      <div className="grid items-start gap-3 @xl/main:grid-cols-[10rem_minmax(0,1fr)]">
         <Field label="Severity">
           <select
             className={selectClass}
@@ -605,7 +936,14 @@ function NotifySettings({
             <option value="critical">Critical</option>
           </select>
         </Field>
-        <Field label="Message" hint="Sent with how many objects entered and their titles (sensitive values never).">
+        <Field
+          label="Message"
+          hint={
+            digest
+              ? "Sent with the digest: its summary, what stands out and today's values."
+              : "Sent with how many objects entered and their titles (sensitive values never)."
+          }
+        >
           <Textarea
             rows={2}
             maxLength={1000}

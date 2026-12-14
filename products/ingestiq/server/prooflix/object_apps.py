@@ -10,8 +10,8 @@ object set)::
          "set": {"type": "Customer", "steps": [{"link": "accounts"}]}, "columns": ["balance", "status"],
          "sort": "balance", "desc": true, "page_size": 25}]}
 
-A **table** shows an object set's last step; a **number** one value over it (a count, or a sum, average,
-minimum or maximum of a property); a **chart** that value per group (a property's values, or a date's
+A **table** shows an object set's last step; a **number** one value over it (one of its type's metrics, a
+count, or a sum, average, minimum or maximum of a property); a **chart** that value per group (a property's values, or a date's
 day, week, month, quarter or year) as bars, a line, an area or a pie; a **filter** narrows the widgets it
 targets (a value from a list, a text search, or a number range on one property of a type in their chain);
 **text** is a heading or a note. The definition holds no data and no code: the widgets run through the object API with the
@@ -77,15 +77,17 @@ class FilterWidget(_Widget):
 
 
 class _Measure(BaseModel):
-    """What a number or a chart measures over its set's last step: count, or a property's sum, avg, min, max."""
+    """What a number or a chart measures over its set's last step: one of its type's metrics (``measure``), else
+    count, or a property's sum, avg, min, max."""
 
     set: ObjectSet
+    measure: str = Field("", pattern=r"^(|[a-z][A-Za-z0-9_]{0,63})$")  # a metric of the last step's type
     metric: Literal[METRICS] = "count"  # type: ignore[valid-type]
     property: str = Field("", pattern=r"^(|[a-z][A-Za-z0-9_]{0,63})$")
 
     @model_validator(mode="after")
     def _needs_property(self):
-        if self.metric != "count" and not self.property:
+        if not self.measure and self.metric != "count" and not self.property:
             raise ValueError(f"{self.metric} needs a property to {self.metric}")
         return self
 

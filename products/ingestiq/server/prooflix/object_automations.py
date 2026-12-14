@@ -22,6 +22,16 @@ A guard (InsightIQ → Act → Entity Guard; called an automation in the code, A
 
 Every check is recorded (``prooflix_automation_run``: objects in the set, entered, acted on, failures)
 and a check that fires is audited (``automation_fired``). Checks run one at a time on a worker thread.
+
+**Insight digest** (trigger ``digest``): on its schedule (daily by default) a guard measures metrics of its set's
+type (``ontology.Metric``, or the count of objects) over the set, in total and per segment (a property, or
+``Type.property`` of an earlier step), and compares them with its last digest (kept with that check). Statistics
+pick what stands out: a total or a segment that moved by at least the threshold (percent), a segment that
+appeared or went, and (for averages, ratios, minimums and maximums) a segment far from the others (|z| ≥ 2).
+AI Assist writes two or three sentences about them when the type is open to it and AI Assist is set up (only
+these aggregates go to Claude, never objects); without it, the digest is the statistics' own lines. The digest
+goes to the guard's channels: the first one always (today's values), later ones when something stands out (or
+always, when asked). Each finding keeps the object set behind it, which the guard's Checks screen opens.
 """
 
 from __future__ import annotations
@@ -51,10 +61,38 @@ SEVERITIES = ("info", "warning", "critical")
 
 
 # ------------------------------------------------------------ the definition
+class Digest(BaseModel):
+    """What an insight digest measures, and what counts as standing out."""
+
+    # metrics of the set's last type, by name; "" is the count of objects
+    measures: list[str] = Field(min_length=1, max_length=5)
+    # a property of the last step's type, or Type.property of an earlier step's; "" for totals only
+    segment_by: str = Field("", max_length=130)
+    threshold: float = Field(20, ge=1, le=1000)  # a change worth telling, in percent
+    always: bool = False  # send it even when nothing stands out
+    ai_summary: bool = True  # AI Assist writes the summary (types open to AI Assist only)
+
+    @field_validator("measures")
+    @classmethod
+    def _names(cls, v: list[str]) -> list[str]:
+        import re
+
+        if len(set(v)) != len(v) or any(x and not re.fullmatch(r"[a-z][A-Za-z0-9_]{0,63}", x) for x in v):
+            raise ValueError("measures: metric names, each once ('' for the count of objects)")
+        return v
+
+
 class Trigger(BaseModel):
-    kind: Literal["enters_set"] = "enters_set"
+    kind: Literal["enters_set", "digest"] = "enters_set"
     set: ObjectSet
     schedule: str = Field(DEFAULT_SCHEDULE, max_length=100)
+    digest: Digest | None = None
+
+    @model_validator(mode="after")
+    def _digest(self):
+        if (self.kind == "digest") != (self.digest is not None):
+            raise ValueError("an insight digest needs its measures, and only a digest has them")
+        return self
 
     @field_validator("schedule")
     @classmethod
@@ -94,7 +132,10 @@ class AutomationDef(BaseModel):
 
     @model_validator(mode="after")
     def _effect(self):
-        if self.notify is None and self.action is None:
+        if self.trigger.kind == "digest":
+            if self.notify is None or self.action is not None:
+                raise ValueError("an insight digest notifies channels; it runs no action")
+        elif self.notify is None and self.action is None:
             raise ValueError("a guard needs an effect: notify, run an action, or both")
         return self
 
@@ -190,7 +231,7 @@ def check(app, automation: dict, by: str | None = None) -> dict:
     def finish(state: str, detail: str = "") -> dict:
         summary.update(state=state, detail=detail)
         store.finish_automation_run(run_id, state, summary["members"], summary["entered"], summary["acted"],
-                                    summary["errors"], detail, summary["objects"])
+                                    summary["errors"], detail, summary["objects"], summary.get("digest"))
         return summary
 
     engine = None
@@ -208,6 +249,28 @@ def check(app, automation: dict, by: str | None = None) -> dict:
         views = _edited_views(engine, ws, store, [visible[st["type"]] for st in stages])
         stages = object_sets.compile(s, visible, user, views=views)
         t = visible[stages[-1]["type"]]
+        if d.trigger.kind == "digest":
+            prev = next((r.get("digest") for r in store.automation_runs(ws, aid, 20)
+                         if r["state"] in ("done", "partial") and r.get("digest")), None)
+            dg = digest(engine, s, stages, [visible[st["type"]] for st in stages], d.trigger.digest, prev)
+            summary["members"] = dg["members"]
+            send = prev is None or bool(dg["findings"]) or d.trigger.digest.always
+            notes: list[str] = []
+            if send and d.trigger.digest.ai_summary:
+                dg["summary"], note = _ai_summary(app, t, name, dg)
+                if note:
+                    notes.append(note)
+            summary["digest"] = dg
+            if send:
+                try:
+                    _notify_digest(app, d.notify, name, aid, dg)
+                    dg["sent"] = True
+                except Exception as e:  # noqa: BLE001 - recorded with the check
+                    summary["errors"] += 1
+                    notes.append(f"notify: {e}")
+                store.audit(ws, user.username if user else None, "automation_fired", t.api_name, None,
+                            {"automation": aid, "name": name, "digest": True, "findings": len(dg["findings"])})
+            return finish("partial" if summary["errors"] else "done", "; ".join([dg["headline"], *notes]))
         pk = ontology.q(t.primary_key)
         _, rows = engine.query(f"SELECT DISTINCT CAST(r.{pk} AS VARCHAR) FROM ({stages[-1]['sql']}) AS r "
                                f"WHERE r.{pk} IS NOT NULL LIMIT {MAX_MEMBERS + 1}")
@@ -341,6 +404,192 @@ def _notify(app, effect: NotifyEffect, name: str, aid: int, t, summary: dict) ->
     event = {"id": uuid.uuid4().hex[:12], "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
              "source": "automation", "rule_id": f"automation:{aid}", "rule": name, "severity": effect.severity,
              "fields": fields, "line": effect.message.strip() or f"{summary['entered']} objects entered the set"}
+    app.state.alerts.fire(event, {c: channels[c] for c in targets if c in channels})
+
+
+# ------------------------------------------------------------ insight digest
+MAX_SEGMENTS = 50  # segments measured per metric
+MAX_FINDINGS = 8  # findings in one digest
+OUTLIER_Z = 2.0
+ADDITIVE = ("count", "count_distinct", "sum")  # a total is the sum of its segments' (and no objects is 0)
+
+
+def measures_of(t, names: list[str]):
+    """The digest's metrics of type ``t`` (a count of objects for ""); SetError for an unknown one."""
+    from . import object_sets
+    from .ontology import Metric
+
+    out = []
+    for n in names:
+        if n:
+            out.append(object_sets.metric_of(t, n))
+        else:
+            out.append(Metric(api_name="objects", label=t.plural or f"{t.api_name} objects", agg="count"))
+    return out
+
+
+def digest_sql(stages, stage_types, name: str, segment_by: str) -> str:
+    """One metric ("" the count of objects) in total, or (``segment_by``) per segment, the largest first."""
+    from . import object_sets
+
+    return object_sets.aggregate_sql(stages, stage_types, group_by=segment_by, bucket="none", split_by="",
+                                     metric="count", prop="", order="value_desc",
+                                     limit=MAX_SEGMENTS if segment_by else 1, measure=name)
+
+
+def _segment_set(s: ObjectSet, stage_types, segment_by: str, value: str | None, m) -> dict:
+    """The objects behind a finding: the set, the segment (on the step it belongs to) and the metric's filters
+    (a ratio: its numerator's: the part it counts)."""
+    from . import object_sets
+
+    out = s.model_dump(mode="json")
+    last = len(stage_types) - 1
+
+    def add(at: int, filters: list[dict]) -> None:
+        if filters:
+            (out["filters"] if at == 0 else out["steps"][at - 1]["filters"]).extend(filters)
+
+    if segment_by and value is not None:
+        tname, prop = segment_by.split(".", 1) if "." in segment_by else (None, segment_by)
+        at = max(i for i, t in enumerate(stage_types) if t.api_name == tname) if tname else last
+        add(at, [{"property": prop, "op": "is_null", "value": None}] if value == object_sets.EMPTY
+            else [{"property": prop, "op": "in", "value": [value]}])
+    t = stage_types[last]
+    fm = m
+    if m.agg == "ratio":
+        fm = next((x for x in t.metrics if x.api_name == m.numerator), None)
+    if fm is not None and m.api_name != "objects":
+        add(last, [f.model_dump(mode="json") for f in fm.filters])
+    return out
+
+
+def _change(before, now) -> float | None:
+    """The change in percent (None when it can't be said: no value, or from 0)."""
+    if before is None or now is None:
+        return None
+    if before == 0:
+        return None if now == 0 else float("inf")
+    return (float(now) - float(before)) / abs(float(before)) * 100
+
+
+def digest(engine, s: ObjectSet, stages, stage_types, dd: Digest, prev: dict | None) -> dict:
+    """Measure the digest now, and what stands out against ``prev`` (the last digest's values; None for the first)."""
+    from . import ontology
+
+    t = stage_types[-1]
+    metrics = measures_of(t, dd.measures)
+    pk = ontology.q(t.primary_key)
+    members = int(engine.query(f"SELECT count(DISTINCT r.{pk}) FROM ({stages[-1]['sql']}) AS r")[1][0][0])
+    values: dict[str, dict] = {}
+    for name, m in zip(dd.measures, metrics):
+        _, rows = engine.query(digest_sql(stages, stage_types, name, ""))
+        total = rows[0][2] if rows else None
+        if total is None and m.agg in ADDITIVE:
+            total = 0
+        segs: dict[str, float | None] = {}
+        if dd.segment_by:
+            _, rows = engine.query(digest_sql(stages, stage_types, name, dd.segment_by))
+            segs = {str(g): (None if v is None else float(v)) for g, _s, v, _n in rows}
+        values[m.api_name] = {"label": m.label or m.api_name, "total": None if total is None else float(total),
+                              "shown": ontology.show_metric(m, total), "segments": segs}
+    findings: list[dict] = []
+    seg_word = dd.segment_by.split(".")[-1].replace("_", " ") if dd.segment_by else ""
+    for name, m in zip(dd.measures, metrics):
+        now, label = values[m.api_name], m.label or m.api_name
+        before = (prev or {}).get("values", {}).get(m.api_name)
+
+        def found(kind: str, segment: str | None, b, n, score: float, text: str) -> None:
+            findings.append({"measure": name, "label": label, "kind": kind, "segment": segment,
+                             "before": b, "now": n, "score": round(min(score, 1000.0), 2), "text": text,
+                             "set": _segment_set(s, stage_types, dd.segment_by, segment, m)})
+
+        def moved(b, n) -> str:
+            ch = _change(b, n)
+            pct = "new" if ch == float("inf") else f"{ch:+.0f}%"
+            return f"{ontology.show_metric(m, b)} → {ontology.show_metric(m, n)} ({pct})"
+
+        if before is not None:
+            ch = _change(before.get("total"), now["total"])
+            if ch is not None and abs(ch) >= dd.threshold:
+                found("up" if ch > 0 else "down", None, before.get("total"), now["total"], abs(ch),
+                      f"{label} {'up' if ch > 0 else 'down'}: {moved(before.get('total'), now['total'])}")
+            old = before.get("segments", {})
+            for g, v in now["segments"].items():
+                if g not in old:
+                    if v and m.agg in ADDITIVE and old:
+                        found("new", g, None, v, dd.threshold, f"{label}: new in {seg_word} {g}: "
+                                                               f"{ontology.show_metric(m, v)}")
+                    continue
+                ch = _change(old[g], v)
+                if ch is None or abs(ch) < dd.threshold:
+                    continue
+                # a big change in a tiny segment says little: weigh it by its part of the total's move (additive)
+                weight = 1.0
+                if m.agg in ADDITIVE and before.get("total"):
+                    weight = min(1.0, abs((v or 0) - (old[g] or 0)) / max(abs(before["total"]), 1e-9) * 5)
+                if weight < 0.05:
+                    continue
+                found("up" if ch > 0 else "down", g, old[g], v, abs(ch) * weight,
+                      f"{label} {'up' if ch > 0 else 'down'} in {seg_word} {g}: {moved(old[g], v)}")
+            for g in old:
+                if g not in now["segments"] and old[g] and m.agg in ADDITIVE and len(now["segments"]) < MAX_SEGMENTS:
+                    found("gone", g, old[g], None, dd.threshold, f"{label}: none left in {seg_word} {g} "
+                                                                 f"(was {ontology.show_metric(m, old[g])})")
+        nums = [v for v in now["segments"].values() if v is not None]
+        if m.agg not in ADDITIVE and len(nums) >= 4:
+            mean = sum(nums) / len(nums)
+            sd = (sum((x - mean) ** 2 for x in nums) / len(nums)) ** 0.5
+            for g, v in now["segments"].items():
+                if v is None or not sd:
+                    continue
+                z = (v - mean) / sd
+                if abs(z) >= OUTLIER_Z:
+                    found("outlier", g, mean, v, abs(z) * 20,
+                          f"{label} in {seg_word} {g} is {ontology.show_metric(m, v)}, far "
+                          f"{'above' if z > 0 else 'below'} the others (average {ontology.show_metric(m, mean)})")
+    findings.sort(key=lambda f: -f["score"])
+    findings = findings[:MAX_FINDINGS]
+    plural = t.plural or f"{t.api_name} objects"
+    if prev is None:
+        headline = f"First digest: {members:,} {plural}; changes show from the next one"
+    elif findings:
+        headline = f"{len(findings)} {'thing stands' if len(findings) == 1 else 'things stand'} out"
+    else:
+        headline = "Nothing stands out"
+    return {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "type": t.api_name,
+            "members": members, "segment_by": dd.segment_by, "values": values, "findings": findings,
+            "headline": headline, "summary": "", "previous": (prev or {}).get("at"), "sent": False}
+
+
+def _ai_summary(app, t, name: str, dg: dict) -> tuple[str, str]:
+    """AI Assist's few sentences about a digest: (summary, a note when there is none). Only for types open to AI
+    Assist; only the digest's aggregates go to Claude."""
+    from . import object_assist
+    from .ai_assist import AiAssistError
+
+    if not t.ai:
+        return "", ""
+    try:
+        return object_assist.write_digest(app.state.ai_assist.get(), name, dg), ""
+    except AiAssistError as e:
+        return "", f"no AI summary: {e}"
+
+
+def _notify_digest(app, effect: NotifyEffect, name: str, aid: int, dg: dict) -> None:
+    channels = app.state.alert_store.snapshot()["channels"]
+    targets = effect.channels or list(channels)
+    fields: dict[str, str] = {}
+    if effect.message.strip():
+        fields["Message"] = effect.message.strip()
+    if dg["summary"]:
+        fields["Summary"] = dg["summary"]
+    if dg["findings"]:
+        fields["Stands out"] = "\n".join(f"• {f['text']}" for f in dg["findings"])
+    fields["Now"] = " · ".join(f"{v['label']}: {v['shown']}" for v in dg["values"].values())
+    fields["Guard"] = f"{name}: InsightIQ → Entity Guard (/insightiq/entity-guard/{aid}) opens the objects"
+    event = {"id": uuid.uuid4().hex[:12], "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+             "source": "automation", "rule_id": f"automation:{aid}", "rule": name, "severity": effect.severity,
+             "fields": fields, "line": f"{name}: {dg['headline']}"}
     app.state.alerts.fire(event, {c: channels[c] for c in targets if c in channels})
 
 

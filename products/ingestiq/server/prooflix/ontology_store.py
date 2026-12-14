@@ -608,13 +608,17 @@ class OntologyStore:
             return int(cur.fetchall()[0][0])
 
     def finish_automation_run(self, run_id: int, state: str, members: int | None, entered: int, acted: int,
-                              errors: int, detail: str = "", objects: list | None = None) -> None:
+                              errors: int, detail: str = "", objects: list | None = None,
+                              digest: dict | None = None) -> None:
+        """``digest``: an insight digest's values and findings, kept in the objects column (the next digest
+        compares with it)."""
         self._ensure()
         with self._cursor() as cur:
             cur.execute(self._sql("UPDATE prooflix_automation_run SET finished = ?, state = ?, members = ?, "
                                   "entered = ?, acted = ?, errors = ?, detail = ?, objects = ? WHERE id = ?"),
                         (_now(), state, members, entered, acted, errors, detail[:2000],
-                         json.dumps(objects or []), run_id))
+                         json.dumps({"digest": digest} if digest is not None else objects or [], default=str),
+                         run_id))
 
     _RUN_COLS = "r.id, r.automation, r.started, r.finished, r.state, r.members, r.entered, r.acted, r.errors, " \
                 "r.detail, r.objects, r.started_by"
@@ -622,9 +626,12 @@ class OntologyStore:
     @staticmethod
     def _run_row(row) -> dict:
         i, aid, started, finished, state, members, entered, acted, errors, detail, objects, by = row
+        kept = json.loads(objects) if objects else []
+        digest = kept.get("digest") if isinstance(kept, dict) else None  # an insight digest's check
         return {"id": int(i), "automation": int(aid), "started": started, "finished": finished, "state": state,
                 "members": members, "entered": entered or 0, "acted": acted or 0, "errors": errors or 0,
-                "detail": detail or "", "objects": json.loads(objects) if objects else [], "by": by}
+                "detail": detail or "", "objects": kept if isinstance(kept, list) else [], "by": by,
+                "digest": digest}
 
     def automation_runs(self, workspace: str, aid: int | None = None, limit: int = 20) -> list[dict]:
         """Checks, newest first: one automation's last ``limit``, or (no ``aid``) each one's latest."""

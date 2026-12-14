@@ -1,8 +1,18 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { createPortal } from "react-dom"
-import { Link } from "react-router"
+import { Link, useNavigate } from "react-router"
 import ReactGridLayout, { useContainerWidth, type Layout } from "react-grid-layout"
-import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, GripVertical, LayoutDashboard, Trash2 } from "lucide-react"
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronDown,
+  ChevronUp,
+  GripVertical,
+  LayoutDashboard,
+  ListTree,
+  Trash2,
+  X,
+} from "lucide-react"
 import "react-grid-layout/css/styles.css"
 import "react-resizable/css/styles.css"
 
@@ -16,6 +26,7 @@ import { FnLabel, showFn, useFunctionColumns } from "@/components/function-colum
 import { selectClass } from "@/components/set-filters"
 import { useAppAggregate, useAppTable, useAppValues } from "@/lib/api"
 import type {
+  AppAggregate,
   AppChartWidget,
   AppFilterWidget,
   AppLayout,
@@ -23,6 +34,7 @@ import type {
   AppSetWidget,
   AppTableWidget,
   AppWidget,
+  Metric,
   ObjectSetDef,
   PublishedType,
   SetFilter,
@@ -251,9 +263,16 @@ function TableView({
 
 const METRIC_LABEL = { count: "Count", sum: "Sum", avg: "Average", min: "Minimum", max: "Maximum" } as const
 
-/** What a number or a chart measures, in words: "Sum of balance", "Count of Accounts" */
+/** The metric of its type a number or a chart measures with, when it names one */
+function metricOf(w: { measure?: string; set: ObjectSetDef }, byName: Map<string, PublishedType>): Metric | undefined {
+  if (!w.measure) return undefined
+  return byName.get(chainOf(w.set, byName).at(-1) ?? "")?.metrics?.find((m) => m.api_name === w.measure)
+}
+
+/** What a number or a chart measures, in words: "Sum of balance", "Count of Accounts", a metric's label */
 export function measureLabel(w: AppMetricWidget | AppChartWidget, byName: Map<string, PublishedType>) {
   const t = byName.get(chainOf(w.set, byName).at(-1) ?? "")
+  if (w.measure) return metricOf(w, byName)?.label || w.measure
   if (w.metric === "count") return `Count of ${t?.plural || t?.api_name || "objects"}`
   const p = t?.properties.find((x) => x.api_name === w.property)
   return `${METRIC_LABEL[w.metric]} of ${p?.label || w.property}`
@@ -262,27 +281,224 @@ export function measureLabel(w: AppMetricWidget | AppChartWidget, byName: Map<st
 const big = (v: number | null | undefined) =>
   v == null ? "–" : v.toLocaleString(undefined, { maximumFractionDigits: Math.abs(v) < 100 ? 2 : 0 })
 
+/** A value as its metric shows it: a percent is a ratio times 100, with the metric's decimals */
+function shownValue(v: number | null | undefined, shown: AppAggregate["shown"]) {
+  if (!shown) return big(v)
+  if (v == null) return "–"
+  const n = shown.format === "percent" ? v * 100 : v
+  const text = n.toLocaleString(undefined, {
+    minimumFractionDigits: shown.decimals,
+    maximumFractionDigits: shown.decimals,
+  })
+  return shown.format === "percent" ? `${text}%` : text
+}
+
+// ------------------------------------------------------------ drill-down: the objects behind a number or a bar
+
+/** The objects behind a number or a chart's group, shown in a side panel */
+export interface Drill {
+  title: string
+  detail: string
+  set: ObjectSetDef
+}
+
+const EMPTY = "(empty)" // a group of objects with no value (object_sets.EMPTY)
+
+/** The set with more filters on one of its steps (0: the start) */
+function narrowed(set: ObjectSetDef, at: number, extra: SetFilter[]): ObjectSetDef {
+  const out = structuredClone(set)
+  if (!extra.length || at < 0) return out
+  if (at === 0) out.filters.push(...extra)
+  else out.steps[at - 1]!.filters.push(...extra)
+  return out
+}
+
+/** The objects behind a measure over a set: the set, with the metric's filters on its last step */
+export function measuredSet(set: ObjectSetDef, measure: string | undefined, byName: Map<string, PublishedType>) {
+  const chain = chainOf(set, byName)
+  return narrowed(
+    set,
+    chain.length - 1,
+    metricFilters(metricOf({ measure, set }, byName), byName.get(chain.at(-1) ?? "")),
+  )
+}
+
+/** The objects a metric measures: those its filters keep (a ratio: its numerator's, the part it counts) */
+export function metricFilters(m: Metric | undefined, t: PublishedType | undefined): SetFilter[] {
+  if (!m) return []
+  if (m.agg === "ratio") return t?.metrics?.find((x) => x.api_name === m.numerator)?.filters ?? []
+  return m.filters ?? []
+}
+
+const iso = (d: Date) => d.toISOString().slice(0, 10)
+
+/** A date group's first day and the day after its last: 2024-03 → [2024-03-01, 2024-04-01) */
+export function bucketRange(bucket: AppChartWidget["bucket"], label: string): [string, string] | null {
+  const utc = (y: number, m: number, d = 1) => new Date(Date.UTC(y, m, d))
+  if (bucket === "day" || bucket === "week") {
+    const d = new Date(`${label}T00:00:00Z`)
+    if (Number.isNaN(d.getTime())) return null
+    const end = new Date(d)
+    end.setUTCDate(d.getUTCDate() + (bucket === "day" ? 1 : 7))
+    return [iso(d), iso(end)]
+  }
+  if (bucket === "month") {
+    const [y, m] = label.split("-").map(Number)
+    return y && m ? [iso(utc(y, m - 1)), iso(utc(y, m))] : null
+  }
+  if (bucket === "quarter") {
+    const q = /^(\d{4}) Q([1-4])$/.exec(label)
+    if (!q) return null
+    const y = Number(q[1]),
+      first = (Number(q[2]) - 1) * 3
+    return [iso(utc(y, first)), iso(utc(y, first + 3))]
+  }
+  if (bucket === "year") {
+    const y = Number(label)
+    return y ? [iso(utc(y, 0)), iso(utc(y + 1, 0))] : null
+  }
+  return null
+}
+
+/** The set of a chart's group: its group's value (or date range) on the step it groups by, and the metric's filters */
+export function groupSet(
+  widget: { group_by: string; bucket: AppChartWidget["bucket"]; measure?: string; set: ObjectSetDef },
+  set: ObjectSetDef,
+  label: string,
+  byName: Map<string, PublishedType>,
+) {
+  const chain = chainOf(set, byName)
+  const [typeName, prop] = widget.group_by.includes(".") ? widget.group_by.split(".") : [undefined, widget.group_by]
+  const at = typeName ? chain.lastIndexOf(typeName) : chain.length - 1
+  let where: SetFilter[]
+  if (label === EMPTY) where = [{ property: prop!, op: "is_null" }]
+  else if (widget.bucket !== "none") {
+    const range = bucketRange(widget.bucket, label)
+    where = range
+      ? [
+          { property: prop!, op: "gte", value: range[0] },
+          { property: prop!, op: "lt", value: range[1] },
+        ]
+      : []
+  } else where = [{ property: prop!, op: "in", value: [label] }]
+  const last = byName.get(chain.at(-1) ?? "")
+  return narrowed(narrowed(set, at, where), chain.length - 1, metricFilters(metricOf(widget, byName), last))
+}
+
+/** The objects behind a number or a bar, in a panel over the app's right side: a table, and Open as an object set */
+function DrillPanel({
+  drill,
+  byName,
+  canOpen,
+  onClose,
+}: {
+  drill: Drill
+  byName: Map<string, PublishedType>
+  canOpen: boolean
+  onClose: () => void
+}) {
+  const navigate = useNavigate()
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose()
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [onClose])
+  const table: AppTableWidget = {
+    id: "drill",
+    kind: "table",
+    title: "",
+    layout: { x: 0, y: 0, w: 12, h: 8 },
+    set: drill.set,
+    columns: [],
+    sort: "",
+    desc: false,
+    page_size: 25,
+  }
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-label={drill.title}>
+      <button type="button" aria-label="Close" className="absolute inset-0 bg-black/20" onClick={onClose} />
+      <aside className="bg-card relative flex h-full w-full max-w-2xl flex-col border-l shadow-xl">
+        <div className="flex items-start gap-2 border-b px-4 py-3">
+          <ListTree className="mt-0.5 size-4 shrink-0 text-violet-500" />
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm font-semibold">{drill.title}</p>
+            <p className="text-muted-foreground text-xs">{drill.detail}</p>
+          </div>
+          {canOpen && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => navigate("/objects/sets", { state: { set: drill.set } })}
+            >
+              Open as an object set
+            </Button>
+          )}
+          <Button size="icon" variant="ghost" className="size-8" aria-label="Close" onClick={onClose}>
+            <X />
+          </Button>
+        </div>
+        <div className="flex min-h-0 flex-1 flex-col">
+          <TableView key={JSON.stringify(drill.set)} widget={table} set={drill.set} byName={byName} canOpen={canOpen} />
+        </div>
+      </aside>
+    </div>,
+    document.body,
+  )
+}
+
 function MetricView({
   widget,
   set,
   byName,
+  onDrill,
 }: {
   widget: AppMetricWidget
   set: ObjectSetDef
   byName: Map<string, PublishedType>
+  onDrill?: (d: Drill) => void
 }) {
-  const r = useAppAggregate({ set, metric: widget.metric, property: widget.property })
+  const r = useAppAggregate({
+    set,
+    measure: widget.measure || undefined,
+    metric: widget.metric,
+    property: widget.property,
+  })
   if (r.error) return <ErrorAlert title="The number can't load" error={r.error} />
   if (!r.data) return <Skeleton className="m-3 h-[calc(100%-1.5rem)]" />
-  const value = r.data.rows[0]?.value ?? (widget.metric === "count" || widget.metric === "sum" ? 0 : null)
-  return (
-    <div className={cn("flex min-h-0 flex-1 flex-col justify-center px-3 pb-3", r.isFetching && "opacity-60")}>
+  const m = metricOf(widget, byName)
+  // no objects: a count or a sum is 0, an average, minimum, maximum or ratio has no value
+  const zero = m ? ["count", "count_distinct", "sum"].includes(m.agg) : ["count", "sum"].includes(widget.metric)
+  const value = r.data.rows[0]?.value ?? (zero ? 0 : null)
+  const label = measureLabel(widget, byName)
+  const chain = chainOf(set, byName)
+  const t = byName.get(chain.at(-1) ?? "")
+  const drill = () =>
+    onDrill?.({
+      title: widget.title || label,
+      detail:
+        m?.agg === "ratio"
+          ? `The ${t?.plural || t?.api_name || "objects"} counted in ${label}`
+          : `The ${t?.plural || t?.api_name || "objects"} behind ${label}`,
+      set: narrowed(set, chain.length - 1, metricFilters(m, t)),
+    })
+  const body = (
+    <>
       <span className="truncate text-3xl font-semibold tracking-tight tabular-nums" title={String(value ?? "")}>
-        {big(value)}
-        {r.data.unit && <span className="text-muted-foreground ml-1 text-base font-normal">{r.data.unit}</span>}
+        {shownValue(value, r.data.shown)}
+        {r.data.unit && r.data.shown?.format !== "percent" && (
+          <span className="text-muted-foreground ml-1 text-base font-normal">{r.data.unit}</span>
+        )}
       </span>
-      <span className="text-muted-foreground truncate text-xs">{measureLabel(widget, byName)}</span>
-    </div>
+      <span className="text-muted-foreground truncate text-xs">{label}</span>
+    </>
+  )
+  const cls = cn("flex min-h-0 flex-1 flex-col justify-center px-3 pb-3 text-left", r.isFetching && "opacity-60")
+  return onDrill ? (
+    <button type="button" className={cn(cls, "hover:bg-muted/40 rounded-b-xl")} onClick={drill} title="See the objects">
+      {body}
+    </button>
+  ) : (
+    <div className={cls}>{body}</div>
   )
 }
 
@@ -290,14 +506,17 @@ function ChartView({
   widget,
   set,
   byName,
+  onDrill,
 }: {
   widget: AppChartWidget
   set: ObjectSetDef
   byName: Map<string, PublishedType>
+  onDrill?: (d: Drill) => void
 }) {
   const r = useAppAggregate(
     {
       set,
+      measure: widget.measure || undefined,
       metric: widget.metric,
       property: widget.property,
       group_by: widget.group_by,
@@ -315,8 +534,16 @@ function ChartView({
           widget.bucket === "none" ? "" : ` (${widget.bucket})`
         }`,
         labels: r.data.rows.map((x) => x.group),
-        series: [{ name: measureLabel(widget, byName), values: r.data.rows.map((x) => x.value) }],
-        unit: r.data.unit,
+        // a percent metric is drawn as a percent (a ratio times 100)
+        series: [
+          {
+            name: measureLabel(widget, byName),
+            values: r.data.rows.map((x) =>
+              x.value != null && r.data!.shown?.format === "percent" ? Math.round(x.value * 10000) / 100 : x.value,
+            ),
+          },
+        ],
+        unit: r.data.shown?.format === "percent" ? "%" : r.data.unit,
         more: Math.max(0, r.data.groups_total - r.data.rows.length),
       },
     [r.data, widget, byName],
@@ -328,7 +555,24 @@ function ChartView({
   return (
     <div className={cn("min-h-0 flex-1 overflow-auto px-1 pb-1", r.isFetching && "opacity-60")}>
       {/* the chart's own kind switcher stays: viewers may look at it another way (not saved) */}
-      <DataChart key={widget.chart} data={data} className="rounded-none border-0 bg-none p-2 shadow-none" />
+      <DataChart
+        key={widget.chart}
+        data={data}
+        className="rounded-none border-0 bg-none p-2 shadow-none"
+        onSelect={
+          onDrill &&
+          ((label) => {
+            const t = byName.get(chainOf(set, byName).at(-1) ?? "")
+            onDrill({
+              title: `${widget.title || measureLabel(widget, byName)}: ${label}`,
+              detail: `The ${t?.plural || t?.api_name || "objects"} in ${label} (${widget.group_by.replace(".", " ")}${
+                widget.bucket === "none" ? "" : `, ${widget.bucket}`
+              })`,
+              set: groupSet(widget, set, label, byName),
+            })
+          })
+        }
+      />
     </div>
   )
 }
@@ -706,6 +950,9 @@ export function AppCanvas({
 }) {
   const { width, containerRef, mounted } = useContainerWidth()
   const [values, setValues] = useState<Record<string, FilterValue>>({})
+  // the objects behind a number or a bar the viewer clicked (not while the app is edited: a click selects there)
+  const [drill, setDrill] = useState<Drill | null>(null)
+  const onDrill = editable ? undefined : setDrill
   const narrow = width > 0 && width < 640
   const layout = useMemo<Layout>(
     () =>
@@ -732,9 +979,9 @@ export function AppCanvas({
       {w.kind === "table" ? (
         <TableView widget={w} set={tableSet(w, widgets, values, byName)} byName={byName} canOpen={canOpen} />
       ) : w.kind === "metric" ? (
-        <MetricView widget={w} set={tableSet(w, widgets, values, byName)} byName={byName} />
+        <MetricView widget={w} set={tableSet(w, widgets, values, byName)} byName={byName} onDrill={onDrill} />
       ) : w.kind === "chart" ? (
-        <ChartView widget={w} set={tableSet(w, widgets, values, byName)} byName={byName} />
+        <ChartView widget={w} set={tableSet(w, widgets, values, byName)} byName={byName} onDrill={onDrill} />
       ) : w.kind === "filter" ? (
         <FilterView
           widget={w}
@@ -786,6 +1033,7 @@ export function AppCanvas({
           ))}
         </ReactGridLayout>
       )}
+      {drill && <DrillPanel drill={drill} byName={byName} canOpen={canOpen} onClose={() => setDrill(null)} />}
     </div>
   )
 }

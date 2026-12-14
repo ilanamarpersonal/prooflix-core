@@ -333,7 +333,19 @@ function optionFor(e: ECharts, data: ChartData, kind: ChartKind, t: Theme) {
  * series when clicked, zoom for long series, a kind switcher (the chart morphs), a table of the numbers and a
  * PNG download. Colors come from the theme's --chart-1…8 and follow light and dark.
  */
-export function DataChart({ data, className }: { data: ChartData; className?: string }) {
+/**
+ * A chart with its kind switcher, a table of its numbers and a PNG download. ``onSelect``: a bar, point or slice (or a
+ * row of the table) was clicked, by its label (Studio's drill-down to the objects behind it).
+ */
+export function DataChart({
+  data,
+  className,
+  onSelect,
+}: {
+  data: ChartData
+  className?: string
+  onSelect?: (label: string) => void
+}) {
   const kinds = chartKinds(data)
   const [kind, setKind] = useState<ChartKind>(kinds.includes(data.kind) ? data.kind : "bar")
   const [table, setTable] = useState(false)
@@ -342,6 +354,8 @@ export function DataChart({ data, className }: { data: ChartData; className?: st
   const frame = useRef<HTMLElement>(null)
   const box = useRef<HTMLDivElement>(null)
   const chart = useRef<Chart | null>(null)
+  const selectRef = useRef(onSelect)
+  selectRef.current = onSelect
   const theme = useTheme(frame)
   const height = heightOf(kind, data.labels.length)
   const total = (data.series[0]?.values ?? []).reduce<number>((a, v) => a + Math.max(0, v ?? 0), 0)
@@ -362,6 +376,9 @@ export function DataChart({ data, className }: { data: ChartData; className?: st
     if (!lib || !box.current || table) return
     const c = lib.init(box.current, undefined, { renderer: "canvas" })
     chart.current = c
+    c.on("click", (p: { name?: string }) => {
+      if (p.name != null) selectRef.current?.(String(p.name))
+    })
     const ro = new ResizeObserver(() => c.resize())
     ro.observe(box.current)
     return () => {
@@ -450,7 +467,7 @@ export function DataChart({ data, className }: { data: ChartData; className?: st
         </div>
       </div>
       {table ? (
-        <DataTable data={data} />
+        <DataTable data={data} onSelect={onSelect} />
       ) : failed ? (
         <p className="text-destructive text-xs">The chart can't be drawn: {failed}</p>
       ) : (
@@ -474,7 +491,7 @@ export function DataChart({ data, className }: { data: ChartData; className?: st
   )
 }
 
-function DataTable({ data }: { data: ChartData }) {
+function DataTable({ data, onSelect }: { data: ChartData; onSelect?: (label: string) => void }) {
   return (
     <div className="max-h-72 overflow-auto rounded-lg border">
       <table className="w-full text-xs">
@@ -491,7 +508,11 @@ function DataTable({ data }: { data: ChartData }) {
         </thead>
         <tbody>
           {data.labels.map((l, i) => (
-            <tr key={i} className="border-t">
+            <tr
+              key={i}
+              className={cn("border-t", onSelect && "hover:bg-muted/60 cursor-pointer")}
+              onClick={onSelect && (() => onSelect(l))}
+            >
               <td className="px-2 py-1">{l}</td>
               {data.series.map((s) => (
                 <td key={s.name} className="px-2 py-1 text-right tabular-nums">

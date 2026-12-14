@@ -347,3 +347,38 @@ def test_aggregate_by_an_earlier_step_through_a_link_table():
                                                          ("Haifa", "ILS", 1), ("Haifa", "USD", 1)]
     finally:
         onto.table_sql = original
+
+
+def test_answers_cite_the_queries_behind_their_numbers(client, monkeypatch):
+    """Each set run and aggregate is a source (Q1, Q2…) with its query: Claude cites it, the user opens it."""
+    c = client
+    big = [{"property": "balance", "op": "gt", "value": "20000"}]
+    fake = _fake(monkeypatch, [
+        ("tool_use", [
+            _use("s1", "run_object_set", type="Account", filters=big, steps=[], limit=5),
+            _agg("a1", type="Customer", steps=[{"link": "accounts", "filters": []}], group_by="Customer.city",
+                 metric="sum", property="balance"),
+            _agg("a2", group_by="Customer.email"),  # refused: no source
+        ]),
+        ("tool_use", [_use("c1", "show_chart", result_id="r1", kind="bar", title="Balance per city")]),
+        ("end_turn", [{"text": "1 account is over 20,000 [Q1]; Haifa holds the most [Q2]."}]),
+    ])
+    r = c.post("/api/ontology/objects/assist", json={"question": "Balance per city as a bar chart"})
+    assert r.status_code == 200, r.text
+    results = _tool_results(fake.requests[1])
+    # Claude sees the source's id, never the query itself (it wrote it)
+    one = json.loads(results["s1"]["content"])
+    assert one["source"] == "Q1" and "_source" not in one and one["steps"][-1]["count"] == 1
+    assert json.loads(results["a1"]["content"])["source"] == "Q2"
+    assert "[Q1]" in fake.requests[0]["system"]
+    sources = r.json()["sources"]
+    assert sources[0] == {"id": "Q1", "kind": "set", "type": "Account", "count": 1,
+                          "set": {"type": "Account", "filters": [{"property": "balance", "op": "gt", "value": "20000"}],
+                                  "steps": []}}
+    q2 = sources[1]
+    assert (q2["id"], q2["kind"], q2["type"], q2["metric"], q2["property"], q2["group_by"]) == (
+        "Q2", "aggregate", "Account", "sum", "balance", "Customer.city")
+    assert q2["set"]["steps"] == [{"link": "accounts", "filters": []}] and len(sources) == 2
+    # the chart carries its query: to open a bar's objects, or save it to Studio
+    chart = r.json()["charts"][0]
+    assert chart["query"] == {k: v for k, v in q2.items() if k != "id"}

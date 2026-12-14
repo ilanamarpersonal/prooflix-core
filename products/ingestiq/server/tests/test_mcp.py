@@ -140,6 +140,7 @@ def test_tools_mask_and_link(client):
     got, err = _call(c, token, "run_object_set", type="Customer", filters=[], limit=5,
                      steps=[{"link": "accounts", "filters": [{"property": "balance", "op": "gt", "value": "1000"}]}])
     assert not err and [s["count"] for s in got["steps"]] == [2, 1] and got["objects"][0]["key"] == "A2"
+    assert "_source" not in got and "source" not in got  # the query behind it is for InsightIQ's panel only
     msg, err = _call(c, token, "run_object_set", type="Customer", steps=[], limit=5,
                      filters=[{"property": "email", "op": "eq", "value": "d@x.io"}])
     assert err and "sensitive" in msg

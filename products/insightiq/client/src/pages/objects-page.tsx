@@ -89,7 +89,7 @@ export function ObjectsPage() {
           </CardContent>
         </Card>
       ) : (
-        <div className="grid gap-4 lg:grid-cols-[14rem_1fr]">
+        <div className="grid gap-4 @3xl/main:grid-cols-[14rem_1fr]">
           <div className="grid content-start gap-1">
             <div className="text-muted-foreground mb-1 px-2 text-xs font-semibold tracking-wide uppercase">Types</div>
             <FacetButton active={!type} onClick={() => setType(undefined)}>
@@ -508,7 +508,7 @@ function ObjectPage() {
       ) : links.length === 0 ? (
         <p className="text-muted-foreground text-sm">This type has no links.</p>
       ) : (
-        <div className="grid gap-4 lg:grid-cols-[16rem_1fr]">
+        <div className="grid gap-4 @3xl/main:grid-cols-[16rem_1fr]">
           <div className="grid content-start gap-1">
             {links.map((l) => (
               <button

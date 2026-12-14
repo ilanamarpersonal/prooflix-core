@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react"
 import { Link, useNavigate } from "react-router"
 import {
   Boxes,
+  ChartColumn,
   ChevronDown,
   Database,
   LayoutGrid,
@@ -25,9 +26,11 @@ import { Button } from "@prooflix/ui/components/ui/button"
 import { Card, CardContent } from "@prooflix/ui/components/ui/card"
 import { Skeleton } from "@prooflix/ui/components/ui/skeleton"
 import { LayerBadge, suggestLinks, TypeAvatar, type LinkSuggestion } from "@/components/ontology-ui"
+import { metricWords, shownAs } from "@/lib/metric-words"
 import { api, ApiError, useIndexStatus, useObjectsStatus, useOntologyTypes } from "@/lib/api"
-import type { IndexJob, ObjectType } from "@/lib/types"
+import type { IndexJob, Metric, ObjectType } from "@/lib/types"
 import { cn, formatDateTime } from "@/lib/utils"
+import { ObjectAssistPanel } from "@/components/object-assist-panel"
 
 interface Node {
   type: ObjectType
@@ -39,7 +42,7 @@ export function OntologyPage() {
   const types = useOntologyTypes()
   const status = useObjectsStatus()
   const db = status.data?.database
-  const [view, setView] = useState<"graph" | "list">("graph")
+  const [view, setView] = useState<"graph" | "list" | "metrics">("graph")
   const [selected, setSelected] = useState<string | null>(null)
   const navigate = useNavigate()
 
@@ -109,13 +112,14 @@ export function OntologyPage() {
 
   return (
     <div>
+      <ObjectAssistPanel />
       <PageHeader
         title="Object Model"
         description="Business objects on top of the catalog's tables, in any layer: bronze, silver or gold. Build an object type step by step, check it against the data, then publish it for the Objects tab and AI Assist."
         actions={
           <>
             <div className="bg-muted flex rounded-md p-0.5">
-              {(["graph", "list"] as const).map((v) => (
+              {(["graph", "list", "metrics"] as const).map((v) => (
                 <button
                   key={v}
                   type="button"
@@ -125,7 +129,14 @@ export function OntologyPage() {
                     view === v ? "bg-background shadow-xs" : "text-muted-foreground",
                   )}
                 >
-                  {v === "graph" ? <Network className="size-4" /> : <LayoutGrid className="size-4" />} {v}
+                  {v === "graph" ? (
+                    <Network className="size-4" />
+                  ) : v === "list" ? (
+                    <LayoutGrid className="size-4" />
+                  ) : (
+                    <ChartColumn className="size-4" />
+                  )}{" "}
+                  {v}
                 </button>
               ))}
             </div>
@@ -199,8 +210,10 @@ export function OntologyPage() {
         <Skeleton className="h-96" />
       ) : nodes.length === 0 ? (
         <EmptyState onNew={() => navigate("/ontology/new")} />
+      ) : view === "metrics" ? (
+        <MetricsView nodes={nodes} drafts={types.data?.drafts ?? []} />
       ) : (
-        <div className="grid gap-4 lg:grid-cols-[1fr_20rem]">
+        <div className="grid gap-4 @3xl/main:grid-cols-[1fr_20rem]">
           <div className="grid min-w-0 content-start gap-4">
             {view === "graph" ? (
               <Graph
@@ -211,7 +224,7 @@ export function OntologyPage() {
                 onAdd={add}
               />
             ) : (
-              <div className="grid content-start gap-3 sm:grid-cols-2">
+              <div className="grid content-start gap-3 @xl/main:grid-cols-2">
                 {nodes.map((n) => (
                   <TypeCard
                     key={n.type.api_name}
@@ -235,6 +248,96 @@ export function OntologyPage() {
         </div>
       )}
     </div>
+  )
+}
+
+type MetricState = "published" | "new in draft" | "edited in draft" | "removed in draft"
+
+/** Every type's metrics in one table: published ones, and what each type's draft adds, changes or removes. */
+function MetricsView({ nodes, drafts }: { nodes: Node[]; drafts: ObjectType[] }) {
+  const navigate = useNavigate()
+  const rows = nodes.flatMap((n) => {
+    const name = n.type.api_name
+    const draft = n.draft ? n.type : drafts.find((d) => d.api_name === name)
+    const live = n.draft ? [] : (n.type.metrics ?? [])
+    const drafted = draft?.metrics ?? null
+    const out: { type: ObjectType; m: Metric; state: MetricState }[] = live.map((m) => {
+      const d = drafted?.find((x) => x.api_name === m.api_name)
+      const state: MetricState =
+        drafted === null
+          ? "published"
+          : !d
+            ? "removed in draft"
+            : JSON.stringify(d) !== JSON.stringify(m)
+              ? "edited in draft"
+              : "published"
+      return { type: n.type, m: state === "edited in draft" ? d! : m, state }
+    })
+    for (const d of drafted ?? [])
+      if (!live.some((m) => m.api_name === d.api_name)) out.push({ type: draft!, m: d, state: "new in draft" })
+    return out
+  })
+  const typesWithout = nodes.filter((n) => !rows.some((r) => r.type.api_name === n.type.api_name))
+  return (
+    <Card>
+      <CardContent className="grid gap-4">
+        <p className="text-muted-foreground text-sm">
+          Every type's metrics: named business measures that Studio's numbers and charts, AI Assist and Entity Guard's
+          digests use. Click one to edit it in its type's wizard; a change goes live when the type is published. Each
+          metric's value over all objects is in the wizard's checks.
+        </p>
+        {rows.length === 0 ? (
+          <p className="text-muted-foreground rounded-lg border border-dashed px-3 py-6 text-center text-sm">
+            No metrics yet. Open a type in the wizard and add them on its Metrics step.
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="text-muted-foreground text-left text-xs">
+                <tr className="border-b">
+                  <th className="py-2 pr-4 font-medium">Type</th>
+                  <th className="py-2 pr-4 font-medium">Metric</th>
+                  <th className="py-2 pr-4 font-medium">Name</th>
+                  <th className="py-2 pr-4 font-medium">Formula</th>
+                  <th className="py-2 pr-4 font-medium">Shown as</th>
+                  <th className="py-2 font-medium">State</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map(({ type, m, state }) => (
+                  <tr
+                    key={`${type.api_name}.${m.api_name}`}
+                    className="hover:bg-muted/50 cursor-pointer border-b last:border-0"
+                    onClick={() => navigate(`/ontology/${type.api_name}?step=metrics`)}
+                  >
+                    <td className="py-2 pr-4">
+                      <span className="flex items-center gap-2">
+                        <TypeAvatar name={type.api_name} size="sm" /> {type.api_name}
+                      </span>
+                    </td>
+                    <td className="py-2 pr-4">
+                      <div className="font-medium">{m.label || m.api_name}</div>
+                      {m.description && <div className="text-muted-foreground text-xs">{m.description}</div>}
+                    </td>
+                    <td className="py-2 pr-4 font-mono text-xs">{m.api_name}</td>
+                    <td className="py-2 pr-4">{metricWords(m, type.api_name)}</td>
+                    <td className="text-muted-foreground py-2 pr-4">{shownAs(m)}</td>
+                    <td className="py-2">
+                      <Badge variant={state === "published" ? "secondary" : "outline"}>{state}</Badge>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {typesWithout.length > 0 && (
+          <p className="text-muted-foreground text-xs">
+            No metrics on {typesWithout.map((n) => n.type.api_name).join(", ")}.
+          </p>
+        )}
+      </CardContent>
+    </Card>
   )
 }
 
@@ -490,6 +593,7 @@ function Details({ node, hasDraft, version }: { node: Node; hasDraft: boolean; v
     ["Properties", `${t.properties.length} (${t.properties.filter((p) => p.sensitive).length} sensitive)`],
     ["Links", t.links.map((l) => `${l.api_name} → ${l.target}`).join(", ") || "none"],
     ["Actions", (t.actions ?? []).map((a) => a.label || a.api_name).join(", ") || "none"],
+    ["Metrics", (t.metrics ?? []).map((m) => m.label || m.api_name).join(", ") || "none yet (add them in the wizard)"],
     ["AI Assist", t.ai ? "open (no sensitive values)" : "closed"],
     [
       "Seen by",

@@ -21,6 +21,11 @@ An **object type** (``Customer``) is backed by one table of the catalog, in any 
     links:
       - {api_name: accounts, target: Account, cardinality: one-to-many, reverse: owner,
          from_property: customer_id, to_property: customer_id}
+    metrics:                      # named business measures, used by Studio's numbers and charts
+      - {api_name: total_balance, label: Total balance, agg: sum, property: balance, format: currency, unit: ILS}
+      - {api_name: frozen, label: Frozen customers, agg: count, filters: [{property: status, op: eq, value: frozen}]}
+      - {api_name: frozen_share, label: Frozen share, agg: ratio, numerator: frozen, denominator: customers,
+         format: percent, decimals: 1}
 
 Every read of a type goes through its **object view** (``object_view``): one read-only SELECT
 that applies the row rules and the casts, run by the SQL engine (DuckDB over the catalog's
@@ -34,7 +39,7 @@ import os
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Literal
+from typing import Any, Callable, Literal
 
 import yaml
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
@@ -228,6 +233,51 @@ class Action(BaseModel):
         return Access._principals(v)
 
 
+class Filter(BaseModel):
+    """A condition on one property (object sets' filters, and a metric's)."""
+
+    property: str = Field(pattern=FIELD_NAME)
+    op: Literal["eq", "ne", "contains", "gt", "gte", "lt", "lte", "in", "is_null", "not_null"] = "eq"
+    value: Any = None
+
+    @field_validator("value")
+    @classmethod
+    def _value(cls, v):
+        if isinstance(v, list):
+            if len(v) > 1000:
+                raise ValueError("at most 1000 values")
+            return [str(x) for x in v]
+        if v is None or isinstance(v, (int, float, bool)):
+            return v
+        text = str(v)
+        if len(text) > 1000:
+            raise ValueError("a value is limited to 1000 characters")
+        return text
+
+
+AGGREGATES = ("count", "count_distinct", "sum", "avg", "min", "max", "ratio")
+
+
+class Metric(BaseModel):
+    """A named business measure over a type's objects: a count, a property's distinct count, sum, average,
+    minimum or maximum, of the objects that pass its filters (``frozen``: count where status = frozen), or a
+    ratio of two of its metrics (``frozen_share`` = frozen / customers). Studio's numbers and charts measure
+    with it over any set of the type, so the same name gives the same number everywhere. ``format`` and
+    ``decimals`` say how it is shown (percent: a ratio times 100); ``unit`` is shown after it."""
+
+    api_name: str = Field(pattern=FIELD_NAME)
+    label: str = Field("", max_length=80)
+    description: str = Field("", max_length=500)
+    agg: Literal["count", "count_distinct", "sum", "avg", "min", "max", "ratio"] = "count"
+    property: str | None = None  # what count_distinct, sum, avg, min and max measure
+    filters: list[Filter] = Field(default=[], max_length=10)  # only the objects that pass them count
+    numerator: str | None = None  # ratio: another metric of the type
+    denominator: str | None = None
+    format: Literal["number", "currency", "percent"] = "number"
+    decimals: int = Field(0, ge=0, le=4)
+    unit: str = Field("", max_length=12)
+
+
 class ObjectType(BaseModel):
     api_name: str = Field(pattern=TYPE_NAME)
     plural: str = ""
@@ -240,6 +290,7 @@ class ObjectType(BaseModel):
     links: list[Link] = []
     access: Access = Access()
     actions: list[Action] = []
+    metrics: list[Metric] = Field(default=[], max_length=50)
     index: bool = False  # "Fast search": an OpenSearch index of its objects (search_index.py)
     ai: bool = False  # open to AI Assist's tools (object_assist.py); only an admin turns it on
 
@@ -276,7 +327,38 @@ class ObjectType(BaseModel):
                     raise ValueError(f"action {a.api_name}: '{x}' isn't one of the properties")
                 if x == self.primary_key:
                     raise ValueError(f"action {a.api_name}: the primary key can't be changed")
+        self._check_metrics()
         return self
+
+    def _check_metrics(self) -> None:
+        props = {p.api_name: p for p in self.properties}
+        metrics = {m.api_name: m for m in self.metrics}
+        if len(metrics) != len(self.metrics):
+            raise ValueError("two metrics have the same name")
+        for m in self.metrics:
+            where = f"metric {m.api_name}"
+            if m.agg == "ratio":
+                for side in ("numerator", "denominator"):
+                    other = metrics.get(getattr(m, side) or "")
+                    if other is None:
+                        raise ValueError(f"{where}: its {side} must be another metric of {self.api_name}")
+                    if other.agg == "ratio" or other is m:
+                        raise ValueError(f"{where}: its {side} can't be a ratio itself")
+                if m.property or m.filters:
+                    raise ValueError(f"{where}: a ratio has no property or filters (its two metrics have them)")
+                continue
+            if m.numerator or m.denominator:
+                raise ValueError(f"{where}: only a ratio has a numerator and a denominator")
+            if m.agg == "count":
+                m.property = None
+            elif not m.property:
+                raise ValueError(f"{where}: {m.agg} needs a property")
+            for name in ([m.property] if m.property else []) + [f.property for f in m.filters]:
+                p = props.get(name)
+                if p is None:
+                    raise ValueError(f"{where}: '{name}' isn't one of the properties")
+                if p.sensitive:
+                    raise ValueError(f"{where}: {name} is sensitive: a metric can't measure or filter on it")
 
     def prop(self, name: str) -> Property:
         return next(p for p in self.properties if p.api_name == name)
@@ -424,6 +506,26 @@ def _check(step: str, name: str, ok: bool | None, severity: str, detail: str = "
     return {"step": step, "name": name, "status": status, "severity": severity, "detail": detail}
 
 
+def show_metric(m: Metric, value) -> str:
+    """A metric's value as people read it: 1,234.5 ILS, 12.5%."""
+    if value is None:
+        return "no value (no objects, or no numbers to measure)"
+    v = float(value) * (100 if m.format == "percent" else 1)
+    text = f"{v:,.{m.decimals}f}"
+    return text + ("%" if m.format == "percent" else f" {m.unit}" if m.unit else "")
+
+
+def metric_value(t: ObjectType, name: str, run: Run):
+    """One metric's value over every object of ``t`` (its row rules applied). Raises KeyError when ``t`` has no
+    metric ``name``, CheckFailed (or object_sets.SetError) when it can't be measured."""
+    from .object_sets import measure_sql
+
+    m = next((x for x in t.metrics if x.api_name == name), None)
+    if m is None:
+        raise KeyError(name)
+    return run(f"SELECT {measure_sql(t, m, 'r')} FROM ({object_view(t)}) AS r")[0][0]
+
+
 def _pct(a: int, b: int) -> str:
     return f"{100 * a / b:.1f}%" if b else "–"
 
@@ -433,7 +535,7 @@ def check(
     run: Run,
     tables: dict[str, dict],
     published: dict[str, ObjectType],
-    steps: tuple[str, ...] = ("source", "identity", "properties", "links", "actions", "access"),
+    steps: tuple[str, ...] = ("source", "identity", "properties", "links", "actions", "metrics", "access"),
 ) -> dict:
     """The wizard's checks against the data. ``tables``: the catalog's tables by name
     ({"columns": [...], "delta": bool, "rows": int}); ``published``: the published types by name.
@@ -608,6 +710,23 @@ def check(
             if sensitive and "role:user" in a.allowed:
                 out.append(_check("actions", f"{a.label or a.api_name}: sensitive properties", False, "warn",
                                   f"every signed-in user may change {', '.join(sensitive)}"))
+
+    # metrics: each one's value over every object, so a wrong formula shows before it is published
+    if "metrics" in steps:
+        from .object_sets import SetError
+
+        if not t.metrics:
+            out.append(_check("metrics", "No metrics", None, "info",
+                              "Studio's numbers and charts count, sum or average properties directly"))
+        for m in t.metrics:
+            name = m.label or m.api_name
+            try:
+                value = metric_value(t, m.api_name, run)
+            except (SetError, CheckFailed) as e:
+                out.append(_check("metrics", f"Metric {name}", False, "block", str(e)))
+                continue
+            out.append(_check("metrics", f"Metric {name}", True, "info",
+                              f"over every {t.api_name}: {show_metric(m, value)}"))
 
     # ⑥ access
     if "access" in steps:

@@ -10,7 +10,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field, ValidationError
 
-from .. import object_automations as oa, ontology
+from .. import object_automations as oa, object_sets, ontology
 from ..ontology_store import StoreError
 from . import functions as functions_api, ontology as objects_api
 
@@ -63,6 +63,13 @@ def _checked(request: Request, body: AutomationIn, engine) -> oa.AutomationDef:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, ontology.errors(e)) from None
     stages, visible = objects_api._compile(request, d.trigger.set, engine.tables)
     t = visible[stages[-1]["type"]]
+    if d.trigger.digest is not None:  # its metrics exist and its segment is a property that may be grouped
+        try:
+            oa.measures_of(t, d.trigger.digest.measures)
+            for name in d.trigger.digest.measures:
+                oa.digest_sql(stages, [visible[st["type"]] for st in stages], name, d.trigger.digest.segment_by)
+        except object_sets.SetError as e:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from None
     if d.action is not None:
         if d.action.kind == "action":
             reason = d.action.reason.strip() or f"Entity Guard “{body.name}”"
@@ -137,7 +144,12 @@ def update_automation(aid: int, body: AutomationIn, request: Request, engine=Dep
     """Change one (its owner or an admin). A changed set starts again from the objects in it now."""
     a = _get(request, aid)
     d = _checked(request, body, engine)
-    reset = d.trigger.set.model_dump() != oa.AutomationDef.model_validate(a["automation"]).trigger.set.model_dump()
+    # a changed set (or what a digest measures) starts again; a new schedule doesn't
+    before = oa.AutomationDef.model_validate(a["automation"]).trigger
+    def basis(tr: oa.Trigger) -> dict:
+        return tr.model_dump(include={"kind": True, "set": True, "digest": {"measures", "segment_by"}})
+
+    reset = basis(d.trigger) != basis(before)
     store = objects_api._need_store(request)
     try:
         store.save_automation(objects_api._workspace(request), aid, body.name.strip(), body.description.strip(),

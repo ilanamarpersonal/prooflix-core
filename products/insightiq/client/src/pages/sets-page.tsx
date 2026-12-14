@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react"
-import { Link, useNavigate, useParams } from "react-router"
+import { Link, useLocation, useNavigate, useParams } from "react-router"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import {
   ArrowRight,
@@ -72,6 +72,8 @@ export function SetsPage() {
   const [meta, setMeta] = useState({ name: "", description: "", shared: false })
   const [result, setResult] = useState<SetResult | null>(null)
   const [offset, setOffset] = useState(0)
+  const location = useLocation()
+  const opened = (location.state as { set?: ObjectSetDef } | null)?.set
 
   // a saved set opens as it was saved; a new one starts from the first type
   useEffect(() => {
@@ -82,18 +84,33 @@ export function SetsPage() {
       setMeta({ name: saved.name, description: saved.description, shared: saved.shared })
       if (!same) setResult(null)
     } else if (!id && types.data && !def) {
-      setDef({ type: types.data[0]?.api_name ?? "", filters: [], steps: [] })
+      // opened with a set (Studio's drill-down: the objects behind a number or a bar), else from the first type
+      setDef(opened ? structuredClone(opened) : { type: types.data[0]?.api_name ?? "", filters: [], steps: [] })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [saved?.id, id, types.data])
 
+  // a page of the set on screen, or (opened with one) of a given set, before it is on screen
   const run = useMutation({
-    mutationFn: (o: number) => api.runSet(def!, o),
-    onSuccess: (r, o) => {
+    mutationFn: (v: number | { offset: number; set: ObjectSetDef }) =>
+      typeof v === "number" ? api.runSet(def!, v) : api.runSet(v.set, v.offset),
+    onSuccess: (r, v) => {
       setResult(r)
-      setOffset(o)
+      setOffset(typeof v === "number" ? v : v.offset)
     },
   })
+
+  // opened with a set (Studio's or AI Assist's "see the objects"): show its objects right away
+  // (each "see the objects" is a new visit, even from this page: location.key tells them apart)
+  const [ranOpened, setRanOpened] = useState("")
+  useEffect(() => {
+    if (!opened || id || !types.data || ranOpened === location.key) return
+    setRanOpened(location.key)
+    setDef(structuredClone(opened))
+    setResult(null)
+    run.mutate({ offset: 0, set: opened })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [opened, id, types.data, location.key])
   const save = useMutation({
     mutationFn: () => {
       const body = { ...meta, name: meta.name.trim() || "Untitled set", set: def! }
@@ -146,7 +163,7 @@ export function SetsPage() {
         actions={<ObjectsNav active="sets" />}
       />
       {types.error && <ErrorAlert title="The object types can't be read" error={types.error} />}
-      <div className="grid gap-4 lg:grid-cols-[16rem_1fr]">
+      <div className="grid gap-4 @3xl/main:grid-cols-[16rem_1fr]">
         <SetList sets={sets.data?.sets ?? []} available={sets.data?.available ?? true} active={saved?.id} />
         {!def ? (
           <Skeleton className="h-96" />
@@ -259,7 +276,7 @@ export function SetsPage() {
             )}
             <Card>
               <CardContent className="grid gap-3">
-                <div className="grid gap-3 sm:grid-cols-[1fr_1fr_auto]">
+                <div className="grid gap-3 @xl/main:grid-cols-[1fr_1fr_auto]">
                   <Input
                     placeholder="Name"
                     value={meta.name}
