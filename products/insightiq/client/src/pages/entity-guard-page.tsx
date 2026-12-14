@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react"
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router"
 import { useQueryClient } from "@tanstack/react-query"
-import { Bell, Clock, Loader2, Play, Plus, Save, ShieldCheck, Trash2, Zap } from "lucide-react"
+import { Bell, Check, Clock, Loader2, Play, Plus, Save, ShieldCheck, Trash2, Zap } from "lucide-react"
 
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { PageHeader } from "@prooflix/ui/app/page-header"
@@ -280,7 +280,7 @@ export function GuardPage({ view }: { view: "settings" | "checks" }) {
               ))}
             </nav>
             {view === "settings" ? (
-              <Editor key={a.updated} automation={a} channels={list.data!.channels} onSaved={() => one.refetch()} />
+              <Editor key={a.id} automation={a} channels={list.data!.channels} onSaved={() => one.refetch()} />
             ) : (
               <Runs runs={a.runs ?? []} />
             )}
@@ -381,6 +381,14 @@ function Editor({
   const [def, setDef] = useState<AutomationDef | null>(automation?.automation ?? null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<unknown>(null)
+  // what was last saved (or loaded), to tell unsaved changes from none and say when it was saved
+  const snapshot = (n: string, d: string, e: boolean, a: AutomationDef | null) =>
+    JSON.stringify({ n: n.trim(), d: d.trim(), e, a })
+  const [baseline, setBaseline] = useState(() =>
+    automation ? snapshot(automation.name, automation.description, automation.enabled, automation.automation) : "",
+  )
+  const [savedAt, setSavedAt] = useState<Date | null>(null)
+  const dirty = !automation || snapshot(name, description, enabled, def) !== baseline
   useEffect(() => {
     if (!def && all[0]) setDef(blank(all[0].api_name))
   }, [def, all])
@@ -393,6 +401,13 @@ function Editor({
     try {
       const saved = await api.saveAutomation(automation?.id ?? null, { name, description, enabled, automation: def })
       void qc.invalidateQueries({ queryKey: ["ontology", "automations"] })
+      // the form shows what the server kept, and that it is saved
+      setName(saved.name)
+      setDescription(saved.description)
+      setEnabled(saved.enabled)
+      setDef(saved.automation)
+      setBaseline(snapshot(saved.name, saved.description, saved.enabled, saved.automation))
+      setSavedAt(new Date())
       onSaved(saved)
     } catch (e) {
       setError(e)
@@ -478,16 +493,22 @@ function Editor({
         <div className="flex items-center gap-2">
           <Button
             loading={saving}
-            disabled={!name.trim() || (!def.notify && !def.action) || (!!def.action && !def.action.name)}
+            disabled={!dirty || !name.trim() || (!def.notify && !def.action) || (!!def.action && !def.action.name)}
             onClick={save}
           >
-            <Save /> {automation ? "Save" : "Create guard"}
+            {automation && !dirty ? <Check /> : <Save />} {!automation ? "Create guard" : dirty ? "Save" : "Saved"}
           </Button>
           {onCancel && (
             <Button variant="ghost" onClick={onCancel}>
               Cancel
             </Button>
           )}
+          {automation && !dirty && savedAt && (
+            <span className="text-xs text-emerald-700 dark:text-emerald-300">
+              Saved at {savedAt.toLocaleTimeString()}.
+            </span>
+          )}
+          {automation && dirty && <span className="text-xs text-amber-700 dark:text-amber-300">Unsaved changes.</span>}
           <span className="text-muted-foreground text-xs">
             {automation
               ? "Changing which objects it follows starts again from the objects in the set now."
