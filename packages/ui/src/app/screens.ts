@@ -11,6 +11,8 @@ import {
   Network,
   Send,
   Shapes,
+  ShieldCheck,
+  Sigma,
   SlidersHorizontal,
   UsersRound,
   Workflow,
@@ -35,6 +37,7 @@ export const GROUPS: Record<"ingestiq" | "insightiq" | "monitoring" | "settings"
   insightiq: [
     { id: "model", label: "Model" },
     { id: "explore", label: "Explore" },
+    { id: "act", label: "Act" },
   ],
   monitoring: [{ id: "cluster", label: "Cluster" }],
   settings: [
@@ -211,6 +214,38 @@ export const SCREENS: Screen[] = [
       "How do I build an app in Studio?",
       "How do I add a filter that narrows a table?",
       "How do I share an app with my team?",
+    ],
+  },
+  {
+    id: "functions",
+    product: "insightiq",
+    group: "act",
+    tab: "ontology", // the Object Model's access
+    label: "Functions",
+    icon: Sigma,
+    color: "#D97706",
+    home: "/functions",
+    prefixes: ["/functions"],
+    suggestions: [
+      "How do I write a function on objects?",
+      "How do I show a function's value as a column?",
+      "How do I run a function on a schedule?",
+    ],
+  },
+  {
+    id: "entity-guard",
+    product: "insightiq",
+    group: "act",
+    tab: "ontology", // the Object Model's access
+    label: "Entity Guard",
+    icon: ShieldCheck,
+    color: "#059669",
+    home: "/entity-guard",
+    prefixes: ["/entity-guard"],
+    suggestions: [
+      "How do I get notified when objects enter a set?",
+      "How do I run an action on new objects automatically?",
+      "Why didn't my guard fire?",
     ],
   },
   {

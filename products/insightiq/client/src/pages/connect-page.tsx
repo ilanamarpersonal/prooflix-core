@@ -179,7 +179,7 @@ export function ConnectPage() {
                   >
                     <label className="grid flex-1 gap-1 text-xs font-medium">
                       Name
-                      <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Claude Code" />
+                      <Input value={name} onChange={(e) => setName(e.target.value)} suggestion="Claude Code" />
                     </label>
                     <label className="grid gap-1 text-xs font-medium">
                       Expires after

@@ -18,7 +18,7 @@ building blocks:
 | Link types (one-to-many, many-to-many) | ✓ | ✓ (a property on each side, a link table, or computed with Spark SQL) |
 | Action types (controlled edits) | ✓ | ✓ (changes go to an edits table, with an audit log) |
 | Functions on objects | ✓ TypeScript and Python | ✓ Python in `functions/*.py`, published by an admin; as columns, and on a schedule |
-| Automations | ✓ Automate | ✓ when objects enter a set: notify and/or run an action |
+| Automations | ✓ Automate | ✓ Entity Guard: when objects enter a set: notify and/or run an action |
 | Object sets ("search around") | ✓ | ✓ (up to 4 steps, saved privately or shared) |
 | Fast search index | ✓ (Object Storage) | ✓ (OpenSearch) |
 | AI on the ontology | ✓ AIP | ✓ AI Smart Search and the MCP server |
@@ -61,9 +61,9 @@ building blocks:
 - **Foundry:** has Automate (triggers and alerts), webhooks, writeback to external systems, and the
   Ontology SDK (OSDK) for building apps in code.
 - **InsightIQ:** offers scheduled Spark pipelines for computed links, background exports (CSV or Parquet,
-  up to 5 million rows), MCP, scheduled read functions, and **automations**: when objects enter an object set
+  up to 5 million rows), MCP, scheduled read functions, and **Entity Guard**: when objects enter an object set
   (from a pipeline's change or an action's edit), notify a channel and/or run an action on each, as the
-  automation's owner. It has no SDK, writeback or other triggers yet.
+  guard's owner. It has no SDK, writeback or other triggers yet.
 
 **7. Cost and openness**
 - **Foundry:** commercial, closed and expensive. It runs on Palantir's platform.

@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react"
-import { Link, useSearchParams } from "react-router"
+import { useSearchParams } from "react-router"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
-  ChevronRight,
   Clock,
   FileCode2,
   FunctionSquare,
@@ -72,13 +71,6 @@ export function FunctionsPage() {
 
   return (
     <div>
-      <div className="text-muted-foreground mb-4 flex items-center gap-1 text-sm">
-        <Link to="/ontology" className="hover:underline">
-          Object Model
-        </Link>
-        <ChevronRight className="size-3.5" />
-        <span>Functions</span>
-      </div>
       <PageHeader
         title="Functions"
         description="Python functions on objects, in the workspace's functions/ folder. Read functions compute values shown on object pages (and usable by AI Assist); action functions compute changes users preview and apply. Only published code runs, each run in its own process with the user's access."
@@ -281,7 +273,7 @@ function ModuleDetails({ m, admin, db }: { m: FunctionModule; admin: boolean; db
                     <td className="py-2">
                       <div className="flex items-center gap-1.5 font-medium">
                         {f.kind === "read" ? (
-                          <Sigma className="size-3.5 text-violet-500" />
+                          <Sigma className="size-3.5 text-amber-600" />
                         ) : (
                           <FunctionSquare className="size-3.5 text-violet-500" />
                         )}
@@ -670,7 +662,7 @@ function NewModule({
                 autoFocus
                 value={name}
                 onChange={(e) => setName(e.target.value.trim())}
-                placeholder="risk"
+                suggestion="risk"
                 aria-invalid={!!name && (!valid || exists)}
               />
               <span className="text-muted-foreground text-sm">.py</span>

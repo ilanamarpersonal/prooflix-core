@@ -818,15 +818,8 @@ function LimitEditor({
               required
               maxLength={100}
               value={form.name}
-              placeholder={`${suggestedName} (Tab to use)`}
+              suggestion={suggestedName}
               onChange={(e) => set({ name: e.target.value })}
-              onKeyDown={(e) => {
-                // Tab in an empty name takes the suggestion, like an autocomplete; Tab again moves on
-                if (e.key === "Tab" && !e.shiftKey && !form.name) {
-                  e.preventDefault()
-                  set({ name: suggestedName })
-                }
-              }}
             />
           </Field>
           <div className="flex flex-wrap gap-4">

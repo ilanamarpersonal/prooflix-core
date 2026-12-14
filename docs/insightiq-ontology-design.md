@@ -563,10 +563,10 @@ Not built: filtering by a function's values, and function columns in exports.
 Not built yet: object details and linked objects of a selected row, metric tiles and charts, action
 buttons, filter values kept in the address.
 
-## 20. Automations
+## 20. Entity Guard (automations)
 
-- **Where**: Object Model → **Automations** (`/ontology/automations`; the Object Model tab, routes under
-  `/api/ontology/automations`). Each automation belongs to its maker; users see their own, admins all.
+- **Where**: Act → **Entity Guard** in InsightIQ's side menu (`/entity-guard`; the Object Model tab's access, routes under
+  `/api/ontology/automations`). Each guard belongs to its maker; users see their own, admins all.
 - **Trigger, objects enter a set**: an object set (a type, filters, links followed, as in Object sets)
   checked on a cron schedule (UTC, every 5 minutes by default) and on **Check now**. A check lists the
   keys of the set's last step and compares them with the last check's (`prooflix_automation_member`):

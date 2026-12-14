@@ -221,7 +221,7 @@ export function FileUploadIngestion() {
               id="upload-table"
               value={table}
               onChange={(e) => setTable(e.target.value.toLowerCase())}
-              placeholder="sales"
+              suggestion="sales"
               aria-invalid={!!table && !tableOk}
               list="upload-tables"
               className="font-mono"

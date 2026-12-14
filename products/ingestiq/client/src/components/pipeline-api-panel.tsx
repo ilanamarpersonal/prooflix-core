@@ -168,7 +168,7 @@ export function PipelineApiPanel({ pipeline }: { pipeline: PipelineDetail }) {
               >
                 <label className="grid flex-1 gap-1 text-xs font-medium">
                   Name
-                  <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Airflow" />
+                  <Input value={name} onChange={(e) => setName(e.target.value)} suggestion="Airflow" />
                 </label>
                 <label className="grid gap-1 text-xs font-medium">
                   Expires after

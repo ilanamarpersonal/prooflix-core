@@ -5,7 +5,7 @@ import { useInsightiqCommands } from "@/lib/commands"
 import { AppEditorPage, AppsPage, AppViewPage } from "@/pages/apps-page"
 import { AuditPage } from "@/pages/audit-page"
 import { ConnectPage } from "@/pages/connect-page"
-import { AutomationsPage } from "@/pages/automations-page"
+import { EntityGuardPage, GuardPage, NewGuardPage } from "@/pages/entity-guard-page"
 import { FunctionsPage } from "@/pages/functions-page"
 import { ObjectRoute, ObjectsPage } from "@/pages/objects-page"
 import { OntologyPage } from "@/pages/ontology-page"
@@ -19,6 +19,12 @@ function AppsRedirect() {
   return <Navigate replace to={pathname.replace(/^\/apps/, "/studio") + search + hash} />
 }
 
+/** An old address that moved: opens the new one with the same query (``?id=3``). */
+function KeepQuery({ to }: { to: string }) {
+  const { search, hash } = useLocation()
+  return <Navigate replace to={to + search + hash} />
+}
+
 export const router = createBrowserRouter(
   [
     {
@@ -28,8 +34,20 @@ export const router = createBrowserRouter(
         { path: "ontology", element: <OntologyPage /> },
         { path: "ontology/new", element: <OntologyWizardPage key="new" /> },
         { path: "ontology/audit", caseSensitive: true, element: <AuditPage /> }, // a type named Audit stays /ontology/Audit
-        { path: "ontology/functions", caseSensitive: true, element: <FunctionsPage /> },
-        { path: "ontology/automations", caseSensitive: true, element: <AutomationsPage /> },
+        { path: "functions", caseSensitive: true, element: <FunctionsPage /> },
+        { path: "entity-guard", caseSensitive: true, element: <EntityGuardPage /> },
+        { path: "entity-guard/new", caseSensitive: true, element: <NewGuardPage /> },
+        { path: "entity-guard/:id", caseSensitive: true, element: <GuardPage key="checks" view="checks" /> },
+        {
+          path: "entity-guard/:id/settings",
+          caseSensitive: true,
+          element: <GuardPage key="settings" view="settings" />,
+        },
+        { path: "entity-guard/:id/checks", element: <Navigate replace to=".." relative="path" /> },
+        // the addresses they had under the Object Model
+        { path: "ontology/functions", element: <KeepQuery to="/functions" /> },
+        { path: "ontology/entity-guard", element: <KeepQuery to="/entity-guard" /> },
+        { path: "ontology/automations", element: <KeepQuery to="/entity-guard" /> },
         { path: "ontology/:name", element: <OntologyWizardPage /> },
         { path: "objects", element: <ObjectsPage /> },
         { path: "objects/sets", element: <SetsPage key="new" /> },

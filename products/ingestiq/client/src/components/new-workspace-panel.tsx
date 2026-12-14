@@ -70,7 +70,7 @@ export function NewWorkspacePanel({ onClose }: { onClose: () => void }) {
                   setName(e.target.value)
                   creator.reset()
                 }}
-                placeholder="my-workspace"
+                suggestion="my-workspace"
                 autoFocus
                 spellCheck={false}
               />

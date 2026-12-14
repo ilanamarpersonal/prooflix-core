@@ -192,7 +192,7 @@ function Shell({
           aside={<AiAssistDockPanel />}
           menuLinks={(collapsed) => <AiAssistMenuLink compact={collapsed} nav={productId === "insightiq"} />}
           // InsightIQ: AI Smart Search is drawn as a tab, the last in the menu; elsewhere at the menu's foot
-          menuLinksAfter={productId === "insightiq" ? lastTab(GROUPS[productId], sections) : undefined}
+          menuLinksAfter={productId === "insightiq" ? lastTab(GROUPS[productId], sections, "explore") : undefined}
           busy={busy}
         >
           {sections.length === 0 ? (
@@ -214,9 +214,13 @@ function Shell({
   )
 }
 
-/** The tab drawn last in the side menu: the last one of the last group the user has a tab in. */
-function lastTab(groups: { id: string }[], sections: Screen[]) {
-  for (const g of [...groups].reverse()) {
+/**
+ * The tab drawn last in a group of the side menu (``upTo``, or the last group): the last one of that group, or of the
+ * group before it that the user has a tab in.
+ */
+function lastTab(groups: { id: string }[], sections: Screen[], upTo?: string) {
+  const end = upTo ? groups.findIndex((g) => g.id === upTo) + 1 : groups.length
+  for (const g of groups.slice(0, end || groups.length).reverse()) {
     const inGroup = sections.filter((s) => s.group === g.id)
     if (inGroup.length) return inGroup[inGroup.length - 1].id
   }

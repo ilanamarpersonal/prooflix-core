@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react"
-import { Link, useSearchParams } from "react-router"
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router"
 import { useQueryClient } from "@tanstack/react-query"
-import { Bell, ChevronRight, Clock, Loader2, Play, Plus, Save, Trash2, Workflow, Zap } from "lucide-react"
+import { Bell, Clock, Loader2, Play, Plus, Save, ShieldCheck, Trash2, Zap } from "lucide-react"
 
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { PageHeader } from "@prooflix/ui/app/page-header"
@@ -42,132 +42,163 @@ function StateBadge({ run }: { run: AutomationRun | null }) {
   )
 }
 
-/** Automations: when objects enter an object set, notify channels and/or run an action on each of them. */
-export function AutomationsPage() {
-  const list = useAutomations()
-  const [params, setParams] = useSearchParams()
-  const autos = list.data?.automations ?? []
-  const want = params.get("id")
-  const creating = want === "new"
-  const selected = creating ? null : (autos.find((a) => String(a.id) === want) ?? autos[0] ?? null)
-  const select = (id: number | "new") => setParams({ id: String(id) }, { replace: true })
+const INTRO =
+  "When objects enter an object set (a pipeline changed their data, or an action edited them), notify a channel and/or run an action on each of them. A guard runs as its owner, with the owner's access, and every check is recorded."
 
+/** The list's checks: the guards, or why there are none (no database, an error). */
+function useGuards() {
+  const list = useAutomations()
+  const problem = list.error ? (
+    <ErrorAlert title="The guards can't be read" error={list.error} />
+  ) : list.isPending ? (
+    <Skeleton className="h-64" />
+  ) : !list.data?.available ? (
+    <ErrorAlert
+      title="Entity Guard needs the object model's database"
+      error={new Error("Set PROOFLIX_DATABASE_URL in Settings & Management → System, then restart the server.")}
+    />
+  ) : null
+  return { list, problem }
+}
+
+/** Entity Guard (``/entity-guard``): the guards, each opening its own Settings and Checks screens. */
+export function EntityGuardPage() {
+  const { list, problem } = useGuards()
+  const navigate = useNavigate()
+  const [params] = useSearchParams()
+  const old = params.get("id") // the address before each guard had its own screen: /entity-guard?id=3
+  if (old) return <Navigate replace to={`/entity-guard/${old}`} />
+  const guards = list.data?.automations ?? []
   return (
     <div>
-      <div className="text-muted-foreground mb-4 flex items-center gap-1 text-sm">
-        <Link to="/ontology" className="hover:underline">
-          Object Model
-        </Link>
-        <ChevronRight className="size-3.5" />
-        <span>Automations</span>
-      </div>
       <PageHeader
-        title="Automations"
-        description="When objects enter an object set (a pipeline changed their data, or an action edited them), notify a channel and/or run an action on each of them. An automation runs as its owner, with the owner's access, and every check is recorded."
+        title="Entity Guard"
+        description={INTRO}
         actions={
-          list.data?.available &&
-          !creating && (
-            <Button onClick={() => select("new")}>
-              <Plus /> New automation
+          list.data?.available && (
+            <Button onClick={() => navigate("/entity-guard/new")}>
+              <Plus /> New guard
             </Button>
           )
         }
       />
-      {list.error && <ErrorAlert title="The automations can't be read" error={list.error} />}
-      {list.isPending ? (
-        <Skeleton className="h-64" />
-      ) : !list.data?.available ? (
-        <ErrorAlert
-          title="Automations need the object model's database"
-          error={new Error("Set PROOFLIX_DATABASE_URL in Settings & Management → System, then restart the server.")}
+      {problem ??
+        (guards.length === 0 ? (
+          <Card className="max-w-3xl">
+            <CardHeader>
+              <CardTitle className="text-sm">What a guard does</CardTitle>
+            </CardHeader>
+            <CardContent className="text-muted-foreground grid gap-2 text-sm">
+              <p>
+                Choose objects, as in an object set: for example <em>accounts with a balance under 0</em>. Every few
+                minutes the guard looks at which objects are in that set; those that weren't at the last check have{" "}
+                <strong>entered</strong> it.
+              </p>
+              <p>
+                For them it can <strong>notify</strong> a channel (email, Slack, Teams, a webhook: set up by an admin in
+                Settings & Management → Notifications) and <strong>run an action</strong> on each one, as you.
+              </p>
+              <Button className="justify-self-start" onClick={() => navigate("/entity-guard/new")}>
+                <Plus /> New guard
+              </Button>
+            </CardContent>
+          </Card>
+        ) : (
+          <Card>
+            <CardContent className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="text-muted-foreground text-left text-xs">
+                  <tr>
+                    <th className="pr-3 pb-2 font-medium">Guard</th>
+                    <th className="pr-3 pb-2 font-medium">Last check</th>
+                    <th className="pr-3 pb-2 font-medium">Checked</th>
+                    <th className="pr-3 pb-2 font-medium">Next</th>
+                    {list.data?.admin && <th className="pr-3 pb-2 font-medium">Owner</th>}
+                    <th className="pb-2" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {guards.map((a) => (
+                    <tr key={a.id} className="border-t align-top">
+                      <td className="py-2 pr-3">
+                        <Link
+                          to={`/entity-guard/${a.id}`}
+                          className="flex items-center gap-2 font-medium hover:underline"
+                        >
+                          <ShieldCheck
+                            className={cn("size-4 shrink-0", a.enabled ? "text-emerald-600" : "text-muted-foreground")}
+                          />
+                          {a.name}
+                          {a.running && <Loader2 className="size-3.5 animate-spin" />}
+                        </Link>
+                        {a.description && <p className="text-muted-foreground pl-6 text-xs">{a.description}</p>}
+                      </td>
+                      <td className="py-2 pr-3">
+                        {a.enabled ? <StateBadge run={a.last} /> : <Badge variant="outline">off</Badge>}
+                      </td>
+                      <td className="text-muted-foreground py-2 pr-3 whitespace-nowrap">
+                        {a.last ? formatDateTime(a.last.started) : "—"}
+                      </td>
+                      <td className="text-muted-foreground py-2 pr-3 whitespace-nowrap">
+                        {a.enabled && a.next && !a.running ? formatDateTime(a.next) : "—"}
+                      </td>
+                      {list.data?.admin && <td className="text-muted-foreground py-2 pr-3">{a.owner ?? "—"}</td>}
+                      <td className="py-2 text-right whitespace-nowrap">
+                        <Link
+                          to={`/entity-guard/${a.id}/settings`}
+                          className="text-muted-foreground text-xs hover:underline"
+                        >
+                          Settings
+                        </Link>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </CardContent>
+          </Card>
+        ))}
+    </div>
+  )
+}
+
+/** A new guard's screen (``/entity-guard/new``). */
+export function NewGuardPage() {
+  const { list, problem } = useGuards()
+  const navigate = useNavigate()
+  return (
+    <div>
+      <PageHeader title="New guard" description={INTRO} />
+      {problem ?? (
+        <Editor
+          automation={null}
+          channels={list.data!.channels}
+          onSaved={(a) => navigate(`/entity-guard/${a.id}`, { replace: true })}
+          onCancel={() => navigate("/entity-guard")}
         />
-      ) : (
-        <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[18rem_minmax(0,1fr)]">
-          <nav className="grid content-start gap-1" aria-label="Automations">
-            {autos.length === 0 && !creating && (
-              <p className="text-muted-foreground px-3 py-2 text-sm">No automations yet.</p>
-            )}
-            {creating && (
-              <span className="bg-muted flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium">
-                <Workflow className="size-4 text-violet-500" /> New automation
-              </span>
-            )}
-            {autos.map((a) => (
-              <button
-                key={a.id}
-                type="button"
-                onClick={() => select(a.id)}
-                className={cn(
-                  "hover:bg-muted grid gap-1 rounded-md px-3 py-2 text-left text-sm",
-                  selected?.id === a.id && "bg-muted font-medium",
-                )}
-              >
-                <span className="flex items-center gap-2">
-                  <Workflow
-                    className={cn("size-4 shrink-0", a.enabled ? "text-violet-500" : "text-muted-foreground")}
-                  />
-                  <span className="min-w-0 flex-1 truncate">{a.name}</span>
-                  {a.running && <Loader2 className="size-3.5 animate-spin" />}
-                </span>
-                <span className="text-muted-foreground flex items-center gap-1.5 pl-6 text-xs font-normal">
-                  {a.enabled ? <StateBadge run={a.last} /> : <Badge variant="outline">off</Badge>}
-                  {list.data.admin && a.owner && <span className="truncate">{a.owner}</span>}
-                </span>
-              </button>
-            ))}
-          </nav>
-          {creating ? (
-            <Editor
-              key="new"
-              automation={null}
-              channels={list.data.channels}
-              onSaved={(a) => select(a.id)}
-              onCancel={() => setParams({}, { replace: true })}
-            />
-          ) : selected ? (
-            <Details key={selected.id} id={selected.id} channels={list.data.channels} />
-          ) : (
-            <Card className="max-w-3xl">
-              <CardHeader>
-                <CardTitle className="text-sm">What an automation does</CardTitle>
-              </CardHeader>
-              <CardContent className="text-muted-foreground grid gap-2 text-sm">
-                <p>
-                  Choose objects, as in an object set: for example <em>accounts with a balance under 0</em>. Every few
-                  minutes the automation looks at which objects are in that set; those that weren't at the last check
-                  have <strong>entered</strong> it.
-                </p>
-                <p>
-                  For them it can <strong>notify</strong> a channel (email, Slack, Teams, a webhook: set up by an admin
-                  in Settings & Management → Notifications) and <strong>run an action</strong> on each one, as you.
-                </p>
-                <Button className="justify-self-start" onClick={() => select("new")}>
-                  <Plus /> New automation
-                </Button>
-              </CardContent>
-            </Card>
-          )}
-        </div>
       )}
     </div>
   )
 }
 
-function Details({ id, channels }: { id: number; channels: AutomationChannel[] }) {
-  const one = useAutomation(id)
+/** One guard's screens: Checks (``/entity-guard/3``) and Settings (``/entity-guard/3/settings``). */
+export function GuardPage({ view }: { view: "settings" | "checks" }) {
+  const { id } = useParams()
+  const { list, problem } = useGuards()
+  const valid = /^\d+$/.test(id ?? "")
+  const one = useAutomation(valid ? Number(id) : null)
   const qc = useQueryClient()
-  const [, setParams] = useSearchParams()
+  const navigate = useNavigate()
   const [busy, setBusy] = useState<"check" | "delete" | null>(null)
   const [error, setError] = useState<unknown>(null)
-  if (one.error) return <ErrorAlert title="The automation can't be read" error={one.error} />
-  if (!one.data) return <Skeleton className="h-64" />
+  if (!valid) return <Navigate replace to="/entity-guard" />
   const a = one.data
   const refresh = () => void qc.invalidateQueries({ queryKey: ["ontology", "automations"] })
   const check = async () => {
     setBusy("check")
     setError(null)
     try {
-      await api.checkAutomation(a.id)
+      await api.checkAutomation(Number(id))
     } catch (e) {
       setError(e)
     } finally {
@@ -176,48 +207,85 @@ function Details({ id, channels }: { id: number; channels: AutomationChannel[] }
     }
   }
   const remove = async () => {
-    if (!window.confirm(`Delete the automation “${a.name}”? Its checks are deleted with it.`)) return
+    if (!a || !window.confirm(`Delete the guard “${a.name}”? Its checks are deleted with it.`)) return
     setBusy("delete")
     try {
       await api.deleteAutomation(a.id)
-      setParams({}, { replace: true })
+      refresh()
+      navigate("/entity-guard", { replace: true })
     } catch (e) {
       setError(e)
-    } finally {
       setBusy(null)
-      refresh()
     }
   }
   return (
-    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-4">
-      <Card>
-        <CardHeader>
-          <div className="flex flex-wrap items-center gap-2">
-            <CardTitle className="flex-1">{a.name}</CardTitle>
-            <Button size="sm" variant="outline" loading={busy === "check"} disabled={a.running} onClick={check}>
-              <Play /> {a.running ? "Checking…" : "Check now"}
-            </Button>
-            <Button size="sm" variant="ghost" className="text-destructive" loading={busy === "delete"} onClick={remove}>
-              <Trash2 /> Delete
-            </Button>
+    <div>
+      <PageHeader
+        title={a?.name ?? "Guard"}
+        description={a?.description || undefined}
+        actions={
+          a && (
+            <>
+              <Button variant="outline" loading={busy === "check"} disabled={a.running} onClick={check}>
+                <Play /> {a.running ? "Checking…" : "Check now"}
+              </Button>
+              <Button variant="ghost" className="text-destructive" loading={busy === "delete"} onClick={remove}>
+                <Trash2 /> Delete
+              </Button>
+            </>
+          )
+        }
+      />
+      {problem ??
+        (one.error ? (
+          <ErrorAlert title="The guard can't be read" error={one.error} />
+        ) : !a ? (
+          <Skeleton className="h-64" />
+        ) : (
+          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-4">
+            <div className="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+              {a.enabled ? <StateBadge run={a.last} /> : <Badge variant="outline">off</Badge>}
+              {a.owner && <span>Runs as {a.owner}</span>}
+              <span className="inline-flex items-center gap-1">
+                <Clock className="size-3" /> {a.enabled ? `checked on ${a.automation.trigger.schedule} (UTC)` : "off"}
+              </span>
+              {a.last && <span>Last check {formatDateTime(a.last.started)}</span>}
+              {a.next && !a.running && a.enabled && <span>Next {formatDateTime(a.next)}</span>}
+            </div>
+            {!!error && <ErrorAlert title="That didn't work" error={error} />}
+            <nav className="flex gap-1 border-b" aria-label="Guard">
+              {(
+                [
+                  ["checks", "Checks", `/entity-guard/${a.id}`],
+                  ["settings", "Settings", `/entity-guard/${a.id}/settings`],
+                ] as const
+              ).map(([v, label, to]) => (
+                <Link
+                  key={v}
+                  to={to}
+                  replace
+                  aria-current={view === v ? "page" : undefined}
+                  className={cn(
+                    "-mb-px border-b-2 px-3 py-2 text-sm",
+                    view === v
+                      ? "border-primary text-foreground font-medium"
+                      : "text-muted-foreground hover:text-foreground border-transparent",
+                  )}
+                >
+                  {label}
+                  {v === "checks" && a.runs && a.runs.length > 0 && (
+                    <span className="text-muted-foreground ml-1.5 text-xs">{a.runs.length}</span>
+                  )}
+                </Link>
+              ))}
+            </nav>
+            {view === "settings" ? (
+              <Editor key={a.updated} automation={a} channels={list.data!.channels} onSaved={() => one.refetch()} />
+            ) : (
+              <Runs runs={a.runs ?? []} />
+            )}
           </div>
-          <div className="text-muted-foreground flex flex-wrap gap-x-4 gap-y-1 text-xs">
-            {a.owner && <span>Runs as {a.owner}</span>}
-            <span className="inline-flex items-center gap-1">
-              <Clock className="size-3" /> {a.enabled ? `checked on ${a.automation.trigger.schedule} (UTC)` : "off"}
-            </span>
-            {a.last && <span>Last check {formatDateTime(a.last.started)}</span>}
-            {a.next && !a.running && <span>Next {formatDateTime(a.next)}</span>}
-          </div>
-        </CardHeader>
-        {!!error && (
-          <CardContent>
-            <ErrorAlert title="That didn't work" error={error} />
-          </CardContent>
-        )}
-      </Card>
-      <Editor key={a.updated} automation={a} channels={channels} onSaved={() => one.refetch()} />
-      <Runs runs={a.runs ?? []} />
+        ))}
     </div>
   )
 }
@@ -335,12 +403,12 @@ function Editor({
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-sm">{automation ? "Settings" : "New automation"}</CardTitle>
+        <CardTitle className="text-sm">{automation ? "Settings" : "New guard"}</CardTitle>
       </CardHeader>
       <CardContent className="grid gap-5">
         <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
           <Field label="Name">
-            <Input value={name} maxLength={100} onChange={(e) => setName(e.target.value)} placeholder="Big accounts" />
+            <Input value={name} maxLength={100} onChange={(e) => setName(e.target.value)} suggestion="Big accounts" />
           </Field>
           <label className="flex items-center gap-2 self-end pb-2 text-sm">
             <Switch checked={enabled} onCheckedChange={setEnabled} aria-label="On" /> {enabled ? "On" : "Off"}
@@ -413,7 +481,7 @@ function Editor({
             disabled={!name.trim() || (!def.notify && !def.action) || (!!def.action && !def.action.name)}
             onClick={save}
           >
-            <Save /> {automation ? "Save" : "Create automation"}
+            <Save /> {automation ? "Save" : "Create guard"}
           </Button>
           {onCancel && (
             <Button variant="ghost" onClick={onCancel}>
@@ -616,7 +684,7 @@ function ActionSettings({
         </Field>
       ))}
       {value.name && (
-        <Field label="Reason" hint="Recorded with each edit; empty: “Automation “name””.">
+        <Field label="Reason" hint="Recorded with each edit; empty: “Entity Guard “name””.">
           <Input
             value={value.reason}
             maxLength={500}

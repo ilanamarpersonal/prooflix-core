@@ -166,7 +166,7 @@ function ParameterRow({ param: p }: { param: SystemParameter }) {
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 onKeyDown={(e) => e.key === "Escape" && setDraft(null)}
-                placeholder={p.default}
+                suggestion={p.default || undefined}
                 aria-label={`New value for ${p.name}`}
                 className="font-mono"
               />

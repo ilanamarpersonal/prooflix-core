@@ -1315,7 +1315,7 @@ function JobEditor({
                 setIdTouched(true)
                 setId(e.target.value.toLowerCase())
               }}
-              placeholder="ingest_bankdb"
+              suggestion="ingest_bankdb"
             />
           </Field>
           <Field label="Name (optional)">
@@ -2362,7 +2362,7 @@ function KafkaJobEditor({
                 setIdTouched(true)
                 setId(e.target.value.toLowerCase())
               }}
-              placeholder="kafka_events"
+              suggestion="kafka_events"
             />
           </Field>
           <Field label="Name (optional)">
@@ -2647,7 +2647,7 @@ function FilesJobEditor({
                 setIdTouched(true)
                 setId(e.target.value.toLowerCase())
               }}
-              placeholder="files_landing"
+              suggestion="files_landing"
             />
           </Field>
           <Field label="Name (optional)">

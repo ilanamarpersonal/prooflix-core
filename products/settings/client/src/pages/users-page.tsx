@@ -240,7 +240,7 @@ function UserForm({ user, me, onDone }: { user: AppUser | null; me: string; onDo
               value={username}
               disabled={!!user}
               autoComplete="off"
-              placeholder="e.g. dana"
+              suggestion="dana"
               onChange={(e) => setUsername(e.target.value.toLowerCase())}
             />
             {!user && <span className="text-muted-foreground text-xs">3–32 lowercase letters, digits, . _ -</span>}

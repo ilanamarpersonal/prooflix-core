@@ -63,7 +63,7 @@ def test_objects_entering_a_set_notify_and_get_an_action(client):  # noqa: F811
     a1 = c.get("/api/ontology/objects/Account/A1").json()["object"]
     assert a1["properties"]["status"] == "frozen"
     history = c.get("/api/ontology/objects/Account/A1/history").json()["runs"]
-    assert history[0]["by"] == "olga" and history[0]["reason"] == "Automation “Freeze big accounts”"
+    assert history[0]["by"] == "olga" and history[0]["reason"] == "Entity Guard “Freeze big accounts”"
     event = c.app.state.alert_store.history()[0]
     assert event["source"] == "automation" and event["severity"] == "critical" and event["rule"] == "Freeze big accounts"
     assert event["fields"]["Objects"] == "A1" and event["fields"]["Message"] == "Check these"

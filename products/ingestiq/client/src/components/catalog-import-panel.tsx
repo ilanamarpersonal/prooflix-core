@@ -120,7 +120,7 @@ export function CatalogImportPanel({
                   setNewName(e.target.value)
                   importer.reset()
                 }}
-                placeholder="for example sales"
+                suggestion="sales"
                 className="font-mono text-sm"
               />
             </div>

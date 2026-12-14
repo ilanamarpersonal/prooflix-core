@@ -250,7 +250,8 @@ export function TriggerFields({
                 className="w-72 font-mono"
                 value={form.cron}
                 onChange={(e) => update({ cron: e.target.value })}
-                placeholder="0 9 * * 1-5   or   */15 * * * * *"
+                placeholder="0 9 * * 1-5   or   */15 * * * * *   (Tab)"
+                suggestion="0 9 * * 1-5"
                 aria-invalid={invalid || undefined}
               />
             </Field>

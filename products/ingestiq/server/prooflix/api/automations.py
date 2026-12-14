@@ -40,7 +40,7 @@ def _get(request: Request, aid: int) -> dict:
     except StoreError as e:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
     if a is None or not _mine(request, a):
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No automation {aid}")
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No guard {aid}")
     return a
 
 
@@ -65,7 +65,7 @@ def _checked(request: Request, body: AutomationIn, engine) -> oa.AutomationDef:
     t = visible[stages[-1]["type"]]
     if d.action is not None:
         if d.action.kind == "action":
-            reason = d.action.reason.strip() or f"Automation “{body.name}”"
+            reason = d.action.reason.strip() or f"Entity Guard “{body.name}”"
             try:
                 objects_api._checked_action(t, d.action.name, d.action.values, reason, objects_api._user(request))
             except objects_api._ActionRefused as e:

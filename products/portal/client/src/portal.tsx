@@ -163,7 +163,7 @@ function JumpTo({ tabs, products }: { tabs: string[]; products: string[] }) {
   const [active, setActive] = useState(0)
   const input = useRef<HTMLInputElement>(null)
   const screens = useMemo(
-    () => SCREENS.filter((s) => tabs.includes(s.id) && products.includes(s.product)),
+    () => SCREENS.filter((s) => tabs.includes(s.tab ?? s.id) && products.includes(s.product)),
     [tabs, products],
   )
   const matches = q.trim()

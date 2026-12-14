@@ -1,6 +1,6 @@
-"""Automations: when objects enter an object set, notify channels and/or run an action on each of them.
+"""Entity Guard (internally: automations): when objects enter an object set, notify channels and/or run an action on each of them.
 
-An automation (InsightIQ → Object Model → Automations) has a **trigger** and one or two **effects**:
+A guard (InsightIQ → Act → Entity Guard; called an automation in the code, API and tables) has a **trigger** and one or two **effects**:
 
 - **Trigger, objects enter a set**: an object set (a type, filters, links followed: ``object_sets``) checked
   on a cron schedule (UTC; every 5 minutes by default) and on **Check now**. Each check lists the keys of
@@ -95,7 +95,7 @@ class AutomationDef(BaseModel):
     @model_validator(mode="after")
     def _effect(self):
         if self.notify is None and self.action is None:
-            raise ValueError("an automation needs an effect: notify, run an action, or both")
+            raise ValueError("a guard needs an effect: notify, run an action, or both")
         return self
 
 
@@ -180,7 +180,7 @@ def check(app, automation: dict, by: str | None = None) -> dict:
     settings = app.state.settings
     store = store_for(settings)
     if store is None:
-        raise StoreError("automations need the object model's database (PROOFLIX_DATABASE_URL)")
+        raise StoreError("Entity Guard needs the object model's database (PROOFLIX_DATABASE_URL)")
     ws = str(Path(app.state.workspace.root).resolve())
     aid, name = automation["id"], automation["name"]
     run_id = store.start_automation_run(ws, aid, by)
@@ -277,7 +277,7 @@ def _act(ctx, engine, store, ws, t, effect: ActionEffect, name: str, aid: int, k
     from .api import functions as functions_api, ontology as objects_api
 
     user = ctx.state.user
-    reason = effect.reason.strip() or f"Automation “{name}”"
+    reason = effect.reason.strip() or f"Entity Guard “{name}”"
     if effect.kind == "action":
         try:
             a, values = objects_api._checked_action(t, effect.name, effect.values, reason, user)
@@ -332,7 +332,7 @@ def _notify(app, effect: NotifyEffect, name: str, aid: int, t, summary: dict) ->
     targets = effect.channels or list(channels)
     titles = [str(o["title"] if o["title"] not in (None, "") else o["key"]) for o in summary["objects"]]
     shown = ", ".join(titles[:20]) + (f" and {summary['entered'] - 20:,} more" if summary["entered"] > 20 else "")
-    fields = {"Automation": name, "Entered": f"{summary['entered']:,} {t.plural or t.api_name}", "Objects": shown}
+    fields = {"Guard": name, "Entered": f"{summary['entered']:,} {t.plural or t.api_name}", "Objects": shown}
     if effect.message.strip():
         fields = {"Message": effect.message.strip(), **fields}
     if summary["acted"] or summary["errors"]:

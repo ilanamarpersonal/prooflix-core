@@ -285,7 +285,7 @@ function RuleForm({
               className="w-64"
               value={form.name}
               onChange={(e) => set({ name: e.target.value })}
-              placeholder="Failed task"
+              suggestion="Failed task"
             />
           </Field>
           <Field label="Severity">

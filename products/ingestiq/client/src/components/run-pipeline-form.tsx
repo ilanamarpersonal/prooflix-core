@@ -167,7 +167,8 @@ export function RunPipelineForm({
                       id={id}
                       type={INPUT_TYPE[p.type] ?? "text"}
                       value={values[k] ?? ""}
-                      placeholder={p.default == null ? (p.required ? "required" : "optional") : toText(p.default)}
+                      placeholder={p.default == null ? (p.required ? "required" : "optional") : undefined}
+                      suggestion={p.default == null ? undefined : toText(p.default)}
                       onChange={(e) => set(k, e.target.value)}
                       aria-invalid={!!error}
                       aria-describedby={hint ? `${id}-hint` : undefined}

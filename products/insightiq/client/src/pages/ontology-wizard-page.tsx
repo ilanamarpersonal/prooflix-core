@@ -631,7 +631,7 @@ function IdentityStep({ def, update, result, checking }: StepProps) {
               <Field label="Description" hint="What one object is. AI Assist reads it.">
                 <Input
                   value={def.description ?? ""}
-                  placeholder="A person or company that holds accounts at the bank"
+                  suggestion="A person or company that holds accounts at the bank"
                   onChange={(e) => update((d) => ({ ...d, description: e.target.value }))}
                 />
               </Field>
@@ -1828,7 +1828,7 @@ function LinkStorageFields({
           >
             <Input
               className="font-mono"
-              placeholder="0 3 * * *"
+              suggestion="0 3 * * *"
               value={l.schedule ?? ""}
               onChange={(e) => onChange({ schedule: e.target.value || null })}
             />
