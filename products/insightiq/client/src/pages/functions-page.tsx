@@ -67,7 +67,8 @@ export function FunctionsPage() {
   const modules = fns.data?.modules ?? []
   const selected = modules.find((m) => m.module === params.get("module")) ?? modules[0]
   const admin = !!fns.data?.admin
-  const [creating, setCreating] = useState(false)
+  // ?new=Customer: opened from Entity Guard to write an action function on that type
+  const [creating, setCreating] = useState(params.has("new"))
 
   return (
     <div>
@@ -83,9 +84,10 @@ export function FunctionsPage() {
           )
         }
       />
-      {creating && (
+      {creating && admin && (
         <NewModule
           taken={modules.map((m) => m.module)}
+          initialType={params.get("new") ?? ""}
           onClose={() => setCreating(false)}
           onCreated={(module) => {
             setCreating(false)
@@ -606,17 +608,19 @@ function CodeEditor({ value, onChange, onSave }: { value: string; onChange: (v: 
 /** Create a module (admins): a file name and the object type its starter function works on. */
 function NewModule({
   taken,
+  initialType = "",
   onClose,
   onCreated,
 }: {
   taken: string[]
+  initialType?: string
   onClose: () => void
   onCreated: (module: string) => void
 }) {
   const qc = useQueryClient()
   const types = useObjectTypes()
   const [name, setName] = useState("")
-  const [type, setType] = useState("")
+  const [type, setType] = useState(initialType)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const chosen = type || types.data?.[0]?.api_name || ""

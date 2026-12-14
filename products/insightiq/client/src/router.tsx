@@ -30,8 +30,12 @@ export const router = createBrowserRouter(
     {
       path: "/",
       element: (
-        // Entity Guard opens its list of guards from the menu, not the guard last open
-        <ProductApp productId="insightiq" useCommands={useInsightiqCommands} alwaysHome={["entity-guard"]} />
+        // Functions and Entity Guard open their lists from the menu, not the module or guard last open
+        <ProductApp
+          productId="insightiq"
+          useCommands={useInsightiqCommands}
+          alwaysHome={["functions", "entity-guard"]}
+        />
       ),
       children: [
         { path: "ontology", element: <OntologyPage /> },

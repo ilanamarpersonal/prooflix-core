@@ -15,7 +15,7 @@ import { Textarea } from "@prooflix/ui/components/ui/textarea"
 import { chainOf } from "@/components/app-widgets"
 import { show } from "@/components/ontology-ui"
 import { selectClass } from "@/components/set-filters"
-import { api, useAutomation, useAutomations, useObjectFunctions, useObjectTypes } from "@/lib/api"
+import { api, useAutomation, useAutomations, useFunctions, useObjectFunctions, useObjectTypes } from "@/lib/api"
 import type { Automation, AutomationChannel, AutomationDef, AutomationRun, PublishedType } from "@/lib/types"
 import { cn, formatDateTime } from "@/lib/utils"
 import { SetPicker } from "@/pages/apps-page"
@@ -607,6 +607,7 @@ function ActionSettings({
   onChange: (v: NonNullable<AutomationDef["action"]>) => void
 }) {
   const fns = useObjectFunctions(type.api_name)
+  const modules = useFunctions()
   const actions = (type.actions ?? []).filter((a) => type.my_actions.includes(a.api_name))
   const functions = (fns.data ?? []).filter((f) => f.kind === "action" && f.on === type.api_name && f.can_run)
   const choice = `${value.kind}:${value.name}`
@@ -663,6 +664,27 @@ function ActionSettings({
       {!actions.length && !functions.length && (
         <p className="text-muted-foreground text-sm">{type.api_name} has no action you may run.</p>
       )}
+      <div className="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+        <span>Opens in a new tab; this list updates when you come back.</span>
+        <a
+          href={`${import.meta.env.BASE_URL}ontology/${encodeURIComponent(type.api_name)}?step=actions`}
+          target="_blank"
+          rel="noopener"
+          className="text-primary inline-flex items-center gap-1 hover:underline"
+        >
+          <Plus className="size-3" /> New action on {type.api_name}
+        </a>
+        {modules.data?.admin && (
+          <a
+            href={`${import.meta.env.BASE_URL}functions?new=${encodeURIComponent(type.api_name)}`}
+            target="_blank"
+            rel="noopener"
+            className="text-primary inline-flex items-center gap-1 hover:underline"
+          >
+            <Plus className="size-3" /> New action function
+          </a>
+        )}
+      </div>
       {fields.map((f) => (
         <Field key={f.key} label={f.label + (f.required ? " *" : "")}>
           {f.choices?.length ? (
