@@ -109,8 +109,6 @@ flowchart TB
 | `clickhouse.py` | Copies a catalog table into ClickHouse over its HTTP interface: maps the columns to ClickHouse types (`Int64`, `Float64`, `String`, `Date32`, `DateTime64(6, 'UTC')`, ..., each `Nullable`), loads the rows as Parquet into a staging table and swaps it in (`EXCHANGE TABLES`) |
 | `auth.py` | Users (`PROOFLIX_HOME/users.json`, scrypt hashes), the password rules, signed session cookies, the lockout after wrong passwords, and which API paths each tab opens |
 | `api/auth.py` | Sign in and out, the first admin, changing your password, and the Users tab's routes |
-| `semantic.py` | The semantic model: entities (dimensions, measures, joins) and metrics, the `semantic/model.yaml` file, and the SQL a choice of measures and dimensions compiles to |
-| `api/semantic.py` | The Semantic tab's routes |
 | `ontology.py` | InsightIQ's ontology: object types (source table in any layer, row rules, properties, links) in `ontology/<type>.yaml` (drafts in `ontology/.drafts/`), the object view each read goes through, the wizard's checks, search and links |
 | `ontology_store.py` | The object model's database (PostgreSQL, `PROOFLIX_DATABASE_URL`): numbered versions of published types, actions' edits (laid over objects when read, never written to the lake) and the audit log, per workspace; tables created on first use (`sqlite:///` works for tests) |
 | `search_index.py` | Fast search: an OpenSearch index per type with `index: true` (`PROOFLIX_SEARCH_URL`): full builds into a new index swapped in by alias, updates of only the objects in the files a new Delta version added or removed (`delta_log.changes_since`), a watcher that checks the indexed tables every minute (with `PROOFLIX_SCHEDULER`), one job at a time (builds check their document count), state kept in OpenSearch (`prooflix-index-state`); when it starts, the watcher removes indexes of builds cut off by a stop |
@@ -419,19 +417,6 @@ Objects are `{type, pk, title, properties}`. Sensitive properties are `•••
 while users are on. Row filters are one expression on the table's own columns (no `;`, comments,
 `SELECT`, `FROM` or table functions); every query is one read-only SELECT on the SQL Editor's
 locked-down DuckDB, stopped after 30 seconds.
-
-**Semantic model** (the Semantic tab; the model is `semantic/model.yaml` in the active workspace)
-
-| Method | Path | Body | Response |
-|---|---|---|---|
-| GET | `/api/semantic` | | `{path, exists, modified, model}`: the saved model (an empty one when there is no file) |
-| PUT | `/api/semantic` | `{model, modified}` | Saves the model (validated: names, unique entities and fields, joins to existing entities, metrics that use real measures). `409` when it changed since `modified`, `422` with the reasons when invalid |
-| GET | `/api/semantic/yaml` | | `{path, text, modified}`: the file as written, for editing by hand |
-| POST | `/api/semantic/yaml/validate` | `{text}` | `{ok, error, entities, metrics}` (nothing is saved) |
-| PUT | `/api/semantic/yaml` | `{text, modified}` | Saves the text exactly as written once it is a valid model; `422` with the reason, `409` when the file changed since `modified` |
-| GET | `/api/semantic/tables` | | `[{table, columns: [{name, type}]}]`: the catalog's tables, to choose from |
-| POST | `/api/semantic/check` | `{model}` | `{ok, problems: [{where, problem}]}`: each table, column, expression, key, join and metric run with no rows |
-| POST | `/api/semantic/query` | `{measures, dimensions, limit, model}` | `{sql, result}`: the SELECT the model writes (following joins between entities) and its rows; `model` is a draft, or the saved model when left out |
 
 **Alerts** (the Alerts tab; admins and users given the `alerts` tab)
 

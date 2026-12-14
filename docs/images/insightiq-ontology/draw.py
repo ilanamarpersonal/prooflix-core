@@ -487,9 +487,6 @@ def step1():
         b.append(bd)
         b.append(mono(lx + 54 + bw, y + 30, name, 13, INK, 600))
         b.append(t(lx + lw - 150, y + 30, rows, 12, "#334155", 500, "end") + t(lx + lw - 16, y + 30, upd, 12, MUTED, 400, "end"))
-    y = top + 344
-    b.append(rect(lx, y, lw, 40, CARD, "#CBD5E1", 10, 1, 'stroke-dasharray="5 4"'))
-    b.append(t(lx + 18, y + 25, "✦  Start from the semantic model instead", 13, "#6D28D9", 600) + t(lx + lw - 16, y + 25, "3 entities found", 12, MUTED, 400, "end"))
     # note
     y = top + 400
     b.append(rect(lx, y, lw, 74, "#FBF1E9", "#E8C3A3", 10))
@@ -619,7 +616,7 @@ def step4():
     b.append(field(lx + 272, y + 96, 200, "Reverse (← Account)", "owner", True))
     b.append(field(lx + 488, y + 96, 194, "Stored as", "column on Account", hint="▾"))
     b.append(mono(lx + 18, y + 176, "Account.owner_ref = Customer.cst_id", 12.5, "#6D28D9", 600))
-    p, _ = pill(lx + 330, y + 162, "suggested: semantic model join", "#EDE9FE", "#6D28D9")
+    p, _ = pill(lx + 330, y + 162, "suggested: key name match", "#EDE9FE", "#6D28D9")
     b.append(p)
     # results
     y = top + 254

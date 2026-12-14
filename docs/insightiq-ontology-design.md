@@ -24,7 +24,7 @@ using it everywhere, gives:
   guess joins, units or status codes, and it can't read past the user's permissions.
 - **Applications and tasks** one definition of "customer", which survives table renames.
 
-Free-form analytics stays in the SQL Editor and the semantic model. The ontology is for
+Free-form analytics stays in the SQL Editor. The ontology is for
 finding, navigating and acting on individual things.
 
 ## 2. Terms
@@ -84,8 +84,8 @@ WHERE _op <> 'D'                                   -- filter
 QUALIFY row_number() OVER (PARTITION BY cst_id ORDER BY _ingested_at DESC) = 1  -- latest per key
 ```
 
-- **Filter**: one boolean expression on the source's columns, validated like the semantic
-  model's expressions (one expression, only the source's columns, run with no rows first).
+- **Filter**: one boolean expression on the source's columns, validated
+  (one expression, only the source's columns, run with no rows first).
 - **Latest per key**: an ordering column (a timestamp, a sequence or a version) and a
   direction. Ties are reported as a problem, because they make an object change at random.
 - **Casts**: per property, with `TRY_CAST`, and the number of values that fail is shown.
@@ -136,8 +136,7 @@ Six steps along the top. Each step has a form on the left, a **live preview** of
 sample object on the right, and **checks** under the form that run against the data. A
 failing check that would make objects wrong **blocks** Next; one that is only a risk is a
 **warning** the user can accept. The draft is saved after every step, so the user can stop
-and come back, and two people can't overwrite each other's draft (the server answers `409`,
-as the semantic model does).
+and come back, and two people can't overwrite each other's draft (the server answers `409`).
 
 ![The six steps of the wizard and their checks](images/insightiq-ontology/wizard-steps.svg)
 
@@ -145,8 +144,7 @@ as the semantic model does).
 
 Choose the table from the catalog, in any layer. The picker shows bronze, silver and gold
 side by side with their badges, row counts and last update. The right side shows the columns
-and 20 sample rows. **Start from the semantic model** creates draft types from its entities,
-with their tables and joins already filled in.
+and 20 sample rows.
 
 ![Step 1: choose a source table from any layer](images/insightiq-ontology/step-1-source.svg)
 
@@ -199,10 +197,9 @@ where the meaning AI Assist relies on later is written down.
 **Add link**: the target type, the names in both directions (*owns* / *owned by*), and how
 it is stored: a column in this table, a column in the other one, or a join table. The server
 runs the join on the two object views and shows the match rate, the cardinality it found and
-the rows that don't match. Suggestions come from column names that look like keys and from
-the semantic model's joins. (Built in phase A: a type whose column is named like another type's key
-gets a suggested link, shown dashed on the graph, in a list under it and as chips in this step; one
-click adds it to a draft. Suggestions from the semantic model's joins are not built yet.)
+the rows that don't match. Suggestions come from column names that look like keys. (Built in
+phase A: a type whose column is named like another type's key gets a suggested link, shown dashed
+on the graph, in a list under it and as chips in this step; one click adds it to a draft.)
 
 ![Step 4: a link with its match rate and cardinality](images/insightiq-ontology/step-4-links.svg)
 
@@ -238,7 +235,7 @@ and, from phase C, starts indexing.
 ## 6. The definition file
 
 Following principle 4, the GUI configures and the output is a readable file in the
-workspace, one per object type, in `ontology/` (next to `semantic/model.yaml`). Drafts are
+workspace, one per object type, in `ontology/`. Drafts are
 kept in `ontology/.drafts/`. A file can also be edited by hand and is validated the same way.
 
 ```yaml
@@ -320,7 +317,7 @@ building and publishing belong to the `ontology` tab, reading objects to `object
   and time limits. **Principle 3 lists the readers DuckDB may serve; this change adds the
   ontology to that list.**
 - Row rules, casts and filters are compiled by the server; the client never sends SQL.
-- Tests cover every route, signed in and out, as for the semantic model.
+- Tests cover every route, signed in and out.
 
 ## 10. Phases
 

@@ -44,7 +44,7 @@ ROLES = ("admin", "user")
 
 # The tabs of the products (SCREENS in packages/ui/src/app/screens.ts) a user can be given.
 TABS = (
-    "pipelines", "ingestion", "sql", "catalog", "semantic", "workspace", "clickhouse", "alerts", "system",
+    "pipelines", "ingestion", "sql", "catalog", "workspace", "clickhouse", "alerts", "system",
     "ontology", "objects", "apps", "monitoring", "notifications",
 )
 # Tabs only admins see: Users, and AI Assist (the Claude account settings).
@@ -52,7 +52,7 @@ ADMIN_TABS = ("users", "ai-assist")
 # The products this server serves (packages/ui/src/lib/products.ts) -> their tabs. A user can open
 # a product when they have one of its tabs, so access stays defined by tabs alone (principle 8).
 PRODUCT_TABS: dict[str, tuple[str, ...]] = {
-    "ingestiq": ("pipelines", "ingestion", "workspace", "sql", "catalog", "semantic", "clickhouse", "alerts"),
+    "ingestiq": ("pipelines", "ingestion", "workspace", "sql", "catalog", "clickhouse", "alerts"),
     "insightiq": ("ontology", "objects", "apps"),  # the ontology: build object types, explore objects, Studio ("apps")
     "settings": ("system", "notifications", "users", "ai-assist"),  # Settings & Management
     "monitoring": ("monitoring",),  # Kubernetes CPU and memory, and alerts on limits
@@ -75,7 +75,6 @@ TAB_PATHS: dict[str, tuple[str, ...]] = {
     "/api/alerts": ("alerts",),  # rules and recent alerts; the channels' list for choosing among them
     "/api/notifications": ("notifications",),  # channels and the mail server: where alerts go
     "/api/monitoring": ("monitoring",),  # usage, limits (anyone with the tab edits them) and their alerts
-    "/api/semantic": ("semantic",),
     "/api/ontology": ("ontology",),  # build, check and publish object types
     "/api/ontology/objects": ("objects", "ontology"),  # search and read objects
     "/api/ontology/sets": ("objects", "ontology"),  # object sets: build, run, save, share
@@ -180,6 +179,10 @@ class User:
     disabled: bool = False
     created_at: str = field(default_factory=_now)
     last_login: str | None = None
+
+    def __post_init__(self) -> None:
+        # Tabs a saved user still has from a removed screen are dropped, so editing them doesn't fail.
+        self.tabs = [t for t in self.tabs if t in TABS]
 
     @property
     def visible_tabs(self) -> list[str]:

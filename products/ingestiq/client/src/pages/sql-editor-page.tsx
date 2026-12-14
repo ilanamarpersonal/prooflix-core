@@ -282,8 +282,8 @@ export function SqlEditorPage() {
   const updateTab = (id: string, change: Partial<QueryTab>) =>
     setState((prev) => ({ ...prev, tabs: prev.tabs.map((t) => (t.id === id ? { ...t, ...change } : t)) }))
 
-  // "Query in SQL Editor" opens the query in a new tab and runs it: from this product's Catalog and
-  // Semantic model as router state, from another product (IngestIQ's Workspace) as ?sql=&title=.
+  // "Query in SQL Editor" opens the query in a new tab and runs it: from this product's Catalog as
+  // router state, from another product (IngestIQ's Workspace) as ?sql=&title=.
   useEffect(() => {
     const params = new URLSearchParams(location.search)
     const handed =

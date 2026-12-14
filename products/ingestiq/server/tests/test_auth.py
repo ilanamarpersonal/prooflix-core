@@ -40,6 +40,16 @@ def test_passwords_are_hashed(tmp_path: Path):
     assert stat.S_IMODE((tmp_path / "session.key").stat().st_mode) == 0o600
 
 
+def test_tabs_of_removed_screens_are_dropped(tmp_path: Path):
+    store = UserStore(tmp_path)
+    store.create("dana", GOOD, tabs=["sql"])
+    text = (tmp_path / "users.json").read_text()
+    (tmp_path / "users.json").write_text(text.replace('"sql"', '"sql", "retired-tab"'))
+    store = UserStore(tmp_path)
+    assert store.get("dana").tabs == ["sql"]
+    assert store.update("dana", actor="admin", tabs=store.get("dana").tabs).tabs == ["sql"]
+
+
 def test_sessions_end_when_the_password_changes_or_the_user_is_disabled(tmp_path: Path):
     store = UserStore(tmp_path)
     store.create("admin", GOOD, role="admin")

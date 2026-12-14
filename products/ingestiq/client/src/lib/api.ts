@@ -58,8 +58,6 @@ import {
   type ClickHouseStatus,
   type GoldTable,
   type ClickHouseImportResult,
-  type SemanticModel,
-  type SemanticModelFile,
   type AiAssistSqlFix,
   type AiAssistSqlWrite,
   type MethodStats,
@@ -246,11 +244,6 @@ export const api = {
     }),
   deleteUpload: (table: string) =>
     request<void>(`/ingestion/uploads/${encodeURIComponent(table)}`, { method: "DELETE" }),
-  validateSemanticYaml: (text: string) =>
-    request<{ ok: boolean; error: string | null; entities?: number; metrics?: number }>("/semantic/yaml/validate", {
-      method: "POST",
-      body: JSON.stringify({ text }),
-    }),
   catalog: () => request<CatalogSchema[]>("/catalog"),
   catalogImport: (schema: string, files: { name: string; content_base64: string }[], overwrite = false) =>
     request<CatalogImportResult>("/catalog/import", {
@@ -286,23 +279,6 @@ export const api = {
     }),
   aiAssistSqlFix: (sql: string, error: string) =>
     request<AiAssistSqlFix>("/ai-assist/sql/fix", { method: "POST", body: JSON.stringify({ sql, error }) }),
-  semanticModel: () => request<SemanticModelFile>("/semantic"),
-  saveSemanticModel: (model: SemanticModel, modified: number | null) =>
-    request<SemanticModelFile>("/semantic", { method: "PUT", body: JSON.stringify({ model, modified }) }),
-  semanticYaml: () => request<{ path: string; text: string; modified: number | null }>("/semantic/yaml"),
-  saveSemanticYaml: (text: string, modified: number | null) =>
-    request<SemanticModelFile>("/semantic/yaml", { method: "PUT", body: JSON.stringify({ text, modified }) }),
-  semanticTables: () => request<{ table: string; columns: { name: string; type: string }[] }[]>("/semantic/tables"),
-  checkSemanticModel: (model: SemanticModel) =>
-    request<{ ok: boolean; problems: { where: string; problem: string }[] }>("/semantic/check", {
-      method: "POST",
-      body: JSON.stringify({ model }),
-    }),
-  querySemantic: (model: SemanticModel, measures: string[], dimensions: string[], limit: number) =>
-    request<{ sql: string; result: SqlResult }>("/semantic/query", {
-      method: "POST",
-      body: JSON.stringify({ model, measures, dimensions, limit }),
-    }),
   importToClickHouse: (tables: string[]) =>
     request<ClickHouseImportResult[]>("/clickhouse/import", { method: "POST", body: JSON.stringify({ tables }) }),
 }
@@ -713,23 +689,6 @@ export function useImportToClickHouse() {
 
 export const useAiAssistSqlFix = () =>
   useMutation({ mutationFn: ({ sql, error }: { sql: string; error: string }) => api.aiAssistSqlFix(sql, error) })
-
-export const useSemanticModel = () => useQuery({ queryKey: ["semantic", "model"], queryFn: api.semanticModel })
-
-export const useSemanticTables = () =>
-  useQuery({ queryKey: ["semantic", "tables"], queryFn: api.semanticTables, staleTime: 60_000 })
-
-export function useSaveSemanticModel() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: ({ model, modified }: { model: SemanticModel; modified: number | null }) =>
-      api.saveSemanticModel(model, modified),
-    onSuccess: (data) => {
-      qc.setQueryData(["semantic", "model"], data)
-      qc.invalidateQueries({ queryKey: ["semantic", "yaml"] })
-    },
-  })
-}
 
 // under ["sql"] so imports and removals refresh it too
 export const useCatalog = () => useQuery({ queryKey: ["sql", "catalog"], queryFn: api.catalog })

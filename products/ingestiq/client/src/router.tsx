@@ -13,7 +13,6 @@ import { PipelineDetailPage } from "@/pages/pipeline-detail-page"
 import { PipelinesPage } from "@/pages/pipelines-page"
 import { RunDetailPage } from "@/pages/run-detail-page"
 import { RunsPage } from "@/pages/runs-page"
-import { SemanticPage } from "@/pages/semantic-page"
 import { SqlEditorPage } from "@/pages/sql-editor-page"
 import { WorkspacePage } from "@/pages/workspace-page"
 
@@ -45,7 +44,6 @@ export const router = createBrowserRouter(
         { path: "ingestion", element: <IngestionPage /> },
         { path: "sql", element: <SqlEditorPage /> },
         { path: "catalog", element: <CatalogPage /> },
-        { path: "semantic", element: <SemanticPage /> },
         { path: "clickhouse", element: <ClickHousePage /> },
         { path: "workspace", element: <WorkspacePage /> },
         { path: "alerts", element: <AlertsPage /> },

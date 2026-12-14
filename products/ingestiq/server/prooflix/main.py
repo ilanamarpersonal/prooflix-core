@@ -26,7 +26,6 @@ from .api import home as home_api
 from .api import notifications as notifications_api
 from .api import ai_assist as ai_assist_api
 from .ai_assist import AiAssistFileError, AiAssistStore
-from .api import semantic as semantic_api
 from .api import ontology as ontology_api
 from .api import auth as auth_api
 from .api import workspaces as workspaces_api
@@ -154,7 +153,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(notifications_api.router)
     app.include_router(home_api.router)
     app.include_router(monitoring_api.router)
-    app.include_router(semantic_api.router)
     app.include_router(functions_api.router)  # functions on objects (before the object routes)
     app.include_router(automations_api.router)  # automations on the object model (before the object routes)
     app.include_router(ontology_api.router)
@@ -180,7 +178,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 PRODUCT_PATHS = {"ingestiq": "/ingestiq", "insightiq": "/insightiq", "settings": "/settings", "monitoring": "/monitoring"}
 LEGACY_ROUTES = {
     **{t: "ingestiq" for t in ("pipelines", "runs", "ingestion", "workspace", "alerts")},
-    **{t: "ingestiq" for t in ("sql", "catalog", "semantic", "clickhouse")},
+    **{t: "ingestiq" for t in ("sql", "catalog", "clickhouse")},
     **{t: "settings" for t in ("system", "users", "ai-assist")},
 }
 
