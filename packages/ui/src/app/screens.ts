@@ -205,15 +205,15 @@ export const SCREENS: Screen[] = [
     product: "insightiq",
     group: "act",
     tab: "ontology", // the Object Model's access
-    label: "Functions",
+    label: "Smart Fields & Actions",
     icon: Sigma,
     color: "#D97706",
     home: "/functions",
     prefixes: ["/functions"],
     suggestions: [
-      "How do I write a function on objects?",
-      "How do I show a function's value as a column?",
-      "How do I run a function on a schedule?",
+      "How do I add a smart field to objects?",
+      "How do I show a smart field as a column?",
+      "How do I compute a smart field on a schedule?",
     ],
   },
   {

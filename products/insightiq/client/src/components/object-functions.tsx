@@ -26,15 +26,15 @@ export function FunctionValues({ type, pk }: { type: string; pk: string }) {
   const values = useFunctionValues(type, pk, reads.length > 0)
   if (!reads.length) return null
   return (
-    <Card className="mb-4 gap-2 py-3" aria-label="Functions">
+    <Card className="mb-4 gap-2 py-3" aria-label="Smart fields">
       <CardHeader className="px-4">
         <CardTitle className="flex items-center gap-2 text-sm">
-          <Sigma className="size-4 text-violet-500" /> Functions
+          <Sigma className="size-4 text-violet-500" /> Smart fields
           {values.isFetching && <Loader2 className="text-muted-foreground size-3.5 animate-spin" />}
         </CardTitle>
       </CardHeader>
       <CardContent className="px-4">
-        {values.error && <ErrorAlert title="The functions couldn't run" error={values.error} />}
+        {values.error && <ErrorAlert title="The smart fields couldn't run" error={values.error} />}
         <dl className="grid grid-cols-[repeat(auto-fill,minmax(12rem,1fr))] gap-x-6 gap-y-3">
           {reads.map((f) => {
             const r = values.data?.values[f.name]

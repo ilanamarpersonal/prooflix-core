@@ -698,7 +698,7 @@ function TableSettings({
       <SetPicker set={set} types={types} byName={byName} onChange={setSet} />
       <Field
         label="Columns"
-        hint="None ticked: the first four properties. Ticked ones show in this order: move them with the arrows. ƒ: a read function, computed for the rows shown (stored ones on a schedule). At most 12."
+        hint="None ticked: the first four properties. Ticked ones show in this order: move them with the arrows. ƒ: a smart field (a read function), computed for the rows shown (stored ones on a schedule). At most 12."
       >
         <div className="grid max-h-64 gap-1 overflow-auto rounded-md border p-2">
           {[

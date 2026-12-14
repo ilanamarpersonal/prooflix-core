@@ -84,12 +84,12 @@ export function FunctionColumnsPicker({
   return (
     <div ref={box} className={cn("relative", className)}>
       <Button variant="outline" size="sm" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        <Sigma /> Functions{on.length ? ` (${on.length})` : ""}
+        <Sigma /> Smart fields{on.length ? ` (${on.length})` : ""}
       </Button>
       {open && (
         <div className="bg-popover text-popover-foreground absolute right-0 z-30 mt-1 grid w-72 gap-1 rounded-md border p-2 shadow-md">
           <span className="text-muted-foreground px-1 text-xs">
-            Show read functions as columns: computed for the rows on screen, with your access.
+            Show smart fields as columns: computed for the rows on screen, with your access.
           </span>
           {available.map((f) => (
             <label key={f.name} className="hover:bg-muted flex items-center gap-2 rounded px-1 py-1 text-sm">

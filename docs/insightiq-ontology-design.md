@@ -511,22 +511,24 @@ type's metrics (`measure`, §21).
 Not built: OAuth (claude.ai's connectors need it and a public address), notifications when a
 proposal arrives.
 
-## 18. Functions on objects
+## 18. Functions on objects (Smart Fields & Actions)
+
+In the UI this is **Smart Fields & Actions** (Act menu): smart fields are read functions, actions are action functions; the code, the API and the `/functions` address keep the name functions.
 
 - **Python in the workspace**: `functions/*.py`, versioned with the YAML definitions. A function is
   marked `@function(on="Customer", ...)` (from `prooflix_functions`) and takes the object and
   `objects`, which reads objects (`get`, `links`, `find`) with the caller's access.
 - **Read functions** (`returns` number, string, boolean or json) compute a value: shown on the
-  object page under **Functions**, and called by AI Assist and MCP (`call_function`, sensitive values
+  object page under **Smart fields**, and called by AI Assist and MCP (`call_function`, sensitive values
   always masked). **Action functions** (`kind="action"`, `params`, `allowed`) set properties of any
   objects the user sees through `edits.set(obj, property, value)`: the user previews the changes,
   then applies them; they are checked like an action's and recorded as edits (`fn:<name>`).
-- **Only published code runs**: an admin publishes a module in Object Model → **Functions** (its code
+- **Only published code runs**: an admin publishes a module in Act → **Smart Fields & Actions** (its code
   is kept, versioned, in the object model's database), so editing the file changes nothing until it
   is published again. Admins test-run the file on one object before publishing. The server reads
   `@function` settings with `ast`, never importing workspace code to list it.
 - **Edited in InsightIQ or in the workspace**: admins create a module (**New module**: a file name and
-  the type of its starter read function), edit its code on the Functions page and save it, or delete
+  the type of its starter read function), edit its code on the Smart Fields & Actions page and save it, or delete
   a file (a published one stops running first, and its stored values go). Saving writes `functions/<module>.py` and runs nothing; a save is
   refused (`409`) when the file changed since it was opened, so nobody's edit is silently undone.
 - **Isolated runs**: each run is a separate Python process with no environment (none of the server's
@@ -534,7 +536,7 @@ proposal arrives.
   edits. It reads objects only by asking the server. It runs as the server's operating-system user
   without network isolation: that is why only admins publish.
 - **Columns**: a read function that returns a number, text or yes/no can be a column of an object
-  set's results, of a type's search results (**Functions** above them) and of a Studio table (ticked
+  set's results, of a type's search results (**Smart fields** above them) and of a Studio table (ticked
   with the properties as `fn:<name>`). Its values are computed for the rows on screen only (at most
   100), in one process per module, with the viewer's access; such a column can't sort or filter.
 - **Scheduled functions**: `schedule="0 2 * * *"` (cron, UTC) on such a read function computes it for
@@ -543,7 +545,7 @@ proposal arrives.
   object model's database (`prooflix_function_value`, replaced by each run; a failed run keeps the
   last ones) and its columns show them, so they load at once and a Studio table can sort by one. A
   scheduled run reads with sensitive values masked, since its values are shown to everyone who sees
-  the type. The Functions page shows each one's last run (values stored, failures) and next run;
+  the type. The Smart Fields & Actions page shows each one's last run (values stored, failures) and next run;
   unpublishing drops its values.
 - **Audited**: saving, deleting, publishing and unpublishing a module, every applied action function and
   every **Run now**.

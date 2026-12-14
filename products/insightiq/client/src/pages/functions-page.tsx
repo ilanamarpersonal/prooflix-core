@@ -60,7 +60,7 @@ def freeze_all(customer, objects, edits, status="frozen"):
     for a in objects.links(customer, "accounts"):
         edits.set(a, "status", status)`
 
-/** Functions on objects: the workspace's functions/ modules, their code, publishing and test runs. */
+/** Smart Fields & Actions: functions on objects, the workspace's functions/ modules, their code, publishing and test runs. */
 export function FunctionsPage() {
   const fns = useFunctions()
   const [params, setParams] = useSearchParams()
@@ -73,8 +73,8 @@ export function FunctionsPage() {
   return (
     <div>
       <PageHeader
-        title="Functions"
-        description="Python functions on objects, in the workspace's functions/ folder. Read functions compute values shown on object pages (and usable by AI Assist); action functions compute changes users preview and apply. Only published code runs, each run in its own process with the user's access."
+        title="Smart Fields & Actions"
+        description="Your business logic on objects, written as Python functions in the workspace's functions/ folder. Smart fields (read functions) compute values shown on object pages, as columns and to AI Assist; actions (action functions) compute changes users preview and apply. Only published code runs, each run in its own process with the user's access."
         actions={
           admin &&
           !creating && (
@@ -101,7 +101,7 @@ export function FunctionsPage() {
       ) : !modules.length ? (
         <Card className="max-w-3xl">
           <CardHeader>
-            <CardTitle className="text-sm">No functions yet</CardTitle>
+            <CardTitle className="text-sm">No smart fields or actions yet</CardTitle>
             <p className="text-muted-foreground text-sm">
               {admin ? "Click New module, or add" : "Add"} a Python file to the workspace's <code>functions/</code>{" "}
               folder (in IngestIQ's Workspace tab or your editor), for example <code>functions/risk.py</code>:
