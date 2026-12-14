@@ -3,6 +3,9 @@ import { request } from "@prooflix/ui/app/request"
 
 import type {
   AppAggregate,
+  Automation,
+  AutomationChannel,
+  AutomationDef,
   FunctionColumnValues,
   AppBucket,
   AppDef,
@@ -180,6 +183,22 @@ export const api = {
     request<McpToken & { token: string }>("/mcp/tokens", { method: "POST", ...json({ name, days }) }),
   revokeMcpToken: (id: string) => request<void>(`/mcp/tokens/${enc(id)}`, { method: "DELETE" }),
   objectTypes: () => request<PublishedType[]>("/ontology/objects/types"),
+  automations: () =>
+    request<{ available: boolean; admin: boolean; automations: Automation[]; channels: AutomationChannel[] }>(
+      "/ontology/automations",
+    ),
+  automation: (id: number) => request<Automation>(`/ontology/automations/${id}`),
+  saveAutomation: (
+    id: number | null,
+    body: { name: string; description: string; enabled: boolean; automation: AutomationDef },
+  ) =>
+    request<Automation>(id === null ? "/ontology/automations" : `/ontology/automations/${id}`, {
+      method: id === null ? "POST" : "PUT",
+      ...json(body),
+    }),
+  deleteAutomation: (id: number) => request<void>(`/ontology/automations/${id}`, { method: "DELETE" }),
+  checkAutomation: (id: number) =>
+    request<{ queued: boolean }>(`/ontology/automations/${id}/check`, { method: "POST" }),
   appTypes: () => request<PublishedType[]>("/ontology/apps/types"),
   apps: () => request<{ available: boolean; apps: SavedApp[] }>("/ontology/apps"),
   app: (id: number) => request<SavedApp>(`/ontology/apps/${id}`),
@@ -257,6 +276,20 @@ export function usePublish() {
   })
 }
 
+export const useAutomations = () =>
+  useQuery({
+    queryKey: ["ontology", "automations"],
+    queryFn: api.automations,
+    // while a check runs, look again every few seconds
+    refetchInterval: (q) => (q.state.data?.automations.some((a) => a.running) ? 2000 : false),
+  })
+export const useAutomation = (id: number | null) =>
+  useQuery({
+    queryKey: ["ontology", "automations", id],
+    queryFn: () => api.automation(id!),
+    enabled: id !== null,
+    refetchInterval: (q) => (q.state.data?.running ? 2000 : false),
+  })
 export const useObjectTypes = () => useQuery({ queryKey: ["ontology", "objects", "types"], queryFn: api.objectTypes })
 export const useSearch = (q: string, type?: string) =>
   useQuery({

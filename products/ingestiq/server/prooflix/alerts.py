@@ -21,7 +21,8 @@ Sending happens on background threads, so a slow mail server never slows a run,
 and the outcome per channel is kept in ``PROOFLIX_HOME/alerts-history.json``.
 
 The Monitoring product's CPU and memory limits (``monitoring.py``) raise their alerts through
-the same engine, channels and history (``AlertEngine.fire``, events with ``source: "monitoring"``).
+the same engine, channels and history (``AlertEngine.fire``, events with ``source: "monitoring"``), and
+so do InsightIQ's automations (``object_automations.py``, ``source: "automation"``).
 """
 
 from __future__ import annotations
@@ -333,7 +334,7 @@ def _post_json(url: str, payload: dict, headers: dict | None = None) -> None:
 
 
 def _title(event: dict) -> str:
-    kind = "Kubernetes alert" if event.get("source") == "monitoring" else "alert"
+    kind = {"monitoring": "Kubernetes alert", "automation": "automation"}.get(event.get("source"), "alert")
     return f"[{event['severity'].upper()}] Prooflix {kind}: {event['rule']}"
 
 

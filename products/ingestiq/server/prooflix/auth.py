@@ -80,6 +80,7 @@ TAB_PATHS: dict[str, tuple[str, ...]] = {
     "/api/ontology/objects": ("objects", "ontology"),  # search and read objects
     "/api/ontology/sets": ("objects", "ontology"),  # object sets: build, run, save, share
     "/api/ontology/exports": ("objects", "ontology"),  # exports of object sets
+    "/api/ontology/automations": ("ontology",),  # automations: when objects enter a set, notify or run an action
     "/api/ontology/apps": ("apps",),  # apps on the object model: build, share and use them (data with your own access)
     "/api/mcp": ("objects", "ontology"),  # the MCP server's status and personal tokens (/mcp itself takes tokens)
     "/api/system": ("system",),

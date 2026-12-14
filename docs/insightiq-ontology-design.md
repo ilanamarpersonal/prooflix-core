@@ -562,3 +562,32 @@ Not built: filtering by a function's values, and function columns in exports.
 
 Not built yet: object details and linked objects of a selected row, metric tiles and charts, action
 buttons, filter values kept in the address.
+
+## 20. Automations
+
+- **Where**: Object Model → **Automations** (`/ontology/automations`; the Object Model tab, routes under
+  `/api/ontology/automations`). Each automation belongs to its maker; users see their own, admins all.
+- **Trigger, objects enter a set**: an object set (a type, filters, links followed, as in Object sets)
+  checked on a cron schedule (UTC, every 5 minutes by default) and on **Check now**. A check lists the
+  keys of the set's last step and compares them with the last check's (`prooflix_automation_member`):
+  objects new in the set have *entered* it. The first check, and the first after the set changes, only
+  takes note of the objects already there. Filters see actions' edits (each step's view lays the type's
+  edited values over the table's), so a change by a pipeline or by an action both make an object enter.
+  An object that enters and leaves between two checks isn't seen; a set may hold up to 100,000 objects.
+- **Notify**: an alert to Notifications channels (Settings & Management → Notifications; none chosen:
+  all) through the alert engine, with the automation's name, its message and severity, how many objects
+  entered and their titles. Sensitive values are never sent.
+- **Run an action**: an action of the type or a published action function, with fixed values, on each
+  object that entered (at most 100 per check). It runs **as the owner**, with the owner's access as it is
+  when it runs: a disabled owner, one without the Object Model tab, or one who may no longer run the action
+  makes the check fail. The edits are the owner's, with the reason naming the automation, and are audited
+  as a person's.
+- **Recorded**: every check (`prooflix_automation_run`: objects in the set, entered, acted on, failures,
+  the first objects' titles) on the automation's page; saving, deleting and each firing are audited
+  (`automation_saved`, `automation_deleted`, `automation_fired`). Checks run one at a time on a worker
+  thread (`object_automations.py`), started with the server's scheduler.
+
+Not built: other triggers (a number crossing a threshold, an action applied, objects leaving a set), a
+check right after an edit (the next scheduled check sees it), webhooks into Prooflix, writeback to
+outside systems.
+

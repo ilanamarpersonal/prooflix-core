@@ -497,3 +497,48 @@ export interface AppTablePage {
   more: boolean
   total: number
 }
+
+/** An automation: when objects enter a set, notify channels and/or run an action on each (as its owner) */
+export interface AutomationDef {
+  trigger: { kind: "enters_set"; set: ObjectSetDef; schedule: string }
+  notify: { channels: string[]; severity: "info" | "warning" | "critical"; message: string } | null
+  action: { kind: "action" | "function"; name: string; values: Record<string, unknown>; reason: string } | null
+}
+
+export interface AutomationRun {
+  id: number
+  started: string
+  finished: string | null
+  state: "running" | "baseline" | "done" | "partial" | "failed" | "reset" | "interrupted"
+  /** objects in the set at this check */
+  members: number | null
+  entered: number
+  acted: number
+  errors: number
+  detail: string
+  /** the objects that entered (the first 100), titles masked */
+  objects: { key: string; title: unknown }[]
+  by: string | null
+}
+
+export interface Automation {
+  id: number
+  name: string
+  description: string
+  owner: string | null
+  enabled: boolean
+  automation: AutomationDef
+  created: string
+  updated: string
+  last: AutomationRun | null
+  next: string | null
+  running: boolean
+  /** one automation: its last 20 checks */
+  runs?: AutomationRun[]
+}
+
+export interface AutomationChannel {
+  id: string
+  name: string
+  kind: string
+}

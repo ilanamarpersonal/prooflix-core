@@ -582,7 +582,7 @@ function Field({ label, children, hint }: { label: string; children: React.React
 }
 
 /** Which objects a widget shows: a type, its filters, and the links followed from it (Search around) */
-function SetPicker({
+export function SetPicker({
   set,
   types,
   byName,

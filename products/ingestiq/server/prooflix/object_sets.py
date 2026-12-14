@@ -98,15 +98,18 @@ def _where(t: ObjectType, filters: list[Filter], alias: str, user, sensitive_ok:
     return out
 
 
-def compile(s: ObjectSet, visible: dict[str, ObjectType], user, sensitive_ok: bool | None = None) -> list[dict]:
+def compile(s: ObjectSet, visible: dict[str, ObjectType], user, sensitive_ok: bool | None = None,
+            views: dict[str, str] | None = None) -> list[dict]:
     """[{type, link, sql}] for each step: the base type, then each link followed. SetError when the set
     names a type, link or property the viewer can't use. ``sensitive_ok=False``: no filters on sensitive
-    properties whatever the user may see (AI Assist)."""
+    properties whatever the user may see (AI Assist). ``views``: a type's view in place of its object view
+    (automations: the view with actions' edits laid over, so filters see edited values)."""
+    view = lambda x: (views or {}).get(x.api_name) or object_view(x)  # noqa: E731
     t = visible.get(s.type)
     if t is None:
         raise SetError(f"No object type {s.type}")
     where = _where(t, s.filters, "s0", user, sensitive_ok)
-    sql = f"SELECT * FROM ({object_view(t)}) AS s0" + (f" WHERE {' AND '.join(where)}" if where else "")
+    sql = f"SELECT * FROM ({view(t)}) AS s0" + (f" WHERE {' AND '.join(where)}" if where else "")
     out = [{"type": t.api_name, "link": None, "sql": sql}]
     for i, step in enumerate(s.steps, start=1):
         k = next((x for x in ontology.links_of(t.api_name, visible) if x["name"] == step.link), None)
@@ -121,7 +124,7 @@ def compile(s: ObjectSet, visible: dict[str, ObjectType], user, sensitive_ok: bo
                     f"WHERE CAST({q(via['here'])} AS VARCHAR) IN ({here})")
         conds = [f"CAST({alias}.{q(k['there'])} AS VARCHAR) IN ({here})"] + _where(target, step.filters, alias, user,
                                                                                     sensitive_ok)
-        sql = f"SELECT * FROM ({object_view(target)}) AS {alias} WHERE {' AND '.join(conds)}"
+        sql = f"SELECT * FROM ({view(target)}) AS {alias} WHERE {' AND '.join(conds)}"
         out.append({"type": target.api_name, "link": step.link, "sql": sql, "k": k})
         t = target
     return out

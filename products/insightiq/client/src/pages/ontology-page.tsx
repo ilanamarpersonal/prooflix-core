@@ -16,6 +16,7 @@ import {
   Trash2,
   X,
   Zap,
+  Workflow,
 } from "lucide-react"
 import { useQueryClient } from "@tanstack/react-query"
 
@@ -154,6 +155,9 @@ export function OntologyPage() {
             )}
             <Button variant="outline" onClick={() => navigate("/ontology/functions")}>
               <Sigma /> Functions
+            </Button>
+            <Button variant="outline" onClick={() => navigate("/ontology/automations")}>
+              <Workflow /> Automations
             </Button>
             {status.data?.admin && db?.ok && (
               <Button variant="outline" onClick={() => navigate("/ontology/audit")}>

@@ -131,6 +131,19 @@ class OntologyStore:
                     "finished TEXT, state TEXT NOT NULL, objects INTEGER, errors INTEGER, detail TEXT, "
                     "started_by TEXT)",
                     "CREATE INDEX IF NOT EXISTS prooflix_function_run_fn ON prooflix_function_run (workspace, function, id)",
+                    # automations (object_automations.py): their definitions, the objects last in each one's
+                    # set (to see which enter it), and their checks
+                    f"CREATE TABLE IF NOT EXISTS prooflix_automation (id {serial}, workspace TEXT NOT NULL, "
+                    "name TEXT NOT NULL, description TEXT, owner TEXT, enabled INTEGER NOT NULL, definition TEXT NOT NULL, "
+                    "created TEXT NOT NULL, updated TEXT NOT NULL)",
+                    "CREATE TABLE IF NOT EXISTS prooflix_automation_member (workspace TEXT NOT NULL, "
+                    "automation INTEGER NOT NULL, pk TEXT NOT NULL, PRIMARY KEY (workspace, automation, pk))",
+                    f"CREATE TABLE IF NOT EXISTS prooflix_automation_run (id {serial}, workspace TEXT NOT NULL, "
+                    "automation INTEGER NOT NULL, started TEXT NOT NULL, finished TEXT, state TEXT NOT NULL, "
+                    "members INTEGER, entered INTEGER, acted INTEGER, errors INTEGER, detail TEXT, objects TEXT, "
+                    "started_by TEXT)",
+                    "CREATE INDEX IF NOT EXISTS prooflix_automation_run_a ON prooflix_automation_run "
+                    "(workspace, automation, id)",
                 ):
                     cur.execute(stmt)
                 cur.execute("SELECT version FROM prooflix_schema")
@@ -218,6 +231,17 @@ class OntologyStore:
                 )
                 for pk, prop, value, by, at, action, _ in cur.fetchall():
                     out.setdefault(pk, {})[prop] = {"value": json.loads(value), "by": by, "at": at, "action": action}
+        return out
+
+    def type_edits(self, workspace: str, object_type: str) -> dict[str, dict]:
+        """{pk: {property: value}}: the newest edited value of each property of every edited object of a type."""
+        self._ensure()
+        out: dict[str, dict] = {}
+        with self._cursor() as cur:
+            cur.execute(self._sql("SELECT pk, property, value FROM prooflix_edit WHERE workspace = ? "
+                                  "AND object_type = ? ORDER BY id"), (workspace, object_type))
+            for pk, prop, value in cur.fetchall():
+                out.setdefault(pk, {})[prop] = json.loads(value)
         return out
 
     def history(self, workspace: str, object_type: str, pk: str) -> list[dict]:
@@ -490,6 +514,131 @@ class OntologyStore:
             rows = cur.fetchall()
         return {f: {"started": s, "finished": e, "state": st, "objects": o, "errors": er, "detail": d or "", "by": by}
                 for f, s, e, st, o, er, d, by in rows}
+
+    # ------------------------------------------------------------ automations
+    _AUTOMATION_COLS = "id, name, description, owner, enabled, definition, created, updated"
+
+    @staticmethod
+    def _automation_row(row) -> dict:
+        i, name, description, owner, enabled, definition, created, updated = row
+        return {"id": int(i), "name": name, "description": description or "", "owner": owner,
+                "enabled": bool(enabled), "automation": json.loads(definition), "created": created,
+                "updated": updated}
+
+    def list_automations(self, workspace: str, owner: str | None = None) -> list[dict]:
+        """Every automation of the workspace (``owner``: only theirs)."""
+        self._ensure()
+        with self._cursor() as cur:
+            if owner is None:
+                cur.execute(self._sql(f"SELECT {self._AUTOMATION_COLS} FROM prooflix_automation WHERE workspace = ? "
+                                      "ORDER BY name, id"), (workspace,))
+            else:
+                cur.execute(self._sql(f"SELECT {self._AUTOMATION_COLS} FROM prooflix_automation WHERE workspace = ? "
+                                      "AND owner = ? ORDER BY name, id"), (workspace, owner))
+            return [self._automation_row(r) for r in cur.fetchall()]
+
+    def get_automation(self, workspace: str, aid: int) -> dict | None:
+        self._ensure()
+        with self._cursor() as cur:
+            cur.execute(self._sql(f"SELECT {self._AUTOMATION_COLS} FROM prooflix_automation WHERE workspace = ? "
+                                  "AND id = ?"), (workspace, aid))
+            rows = cur.fetchall()
+        return self._automation_row(rows[0]) if rows else None
+
+    def save_automation(self, workspace: str, aid: int | None, name: str, description: str, owner: str | None,
+                        enabled: bool, definition: dict, reset: bool = False) -> int:
+        """Create or change one. ``reset``: its trigger changed, so the objects last seen in its set are
+        forgotten (the next check takes them as they are, without firing)."""
+        self._ensure()
+        now = _now()
+        with self._cursor() as cur:
+            if aid is None:
+                cur.execute(self._sql("INSERT INTO prooflix_automation (workspace, name, description, owner, enabled, "
+                                      "definition, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"),
+                            (workspace, name, description, owner, int(enabled), json.dumps(definition), now, now))
+                cur.execute(self._sql("SELECT MAX(id) FROM prooflix_automation WHERE workspace = ? AND name = ?"),
+                            (workspace, name))
+                return int(cur.fetchall()[0][0])
+            cur.execute(self._sql("UPDATE prooflix_automation SET name = ?, description = ?, enabled = ?, "
+                                  "definition = ?, updated = ? WHERE workspace = ? AND id = ?"),
+                        (name, description, int(enabled), json.dumps(definition), now, workspace, aid))
+            if reset:
+                cur.execute(self._sql("DELETE FROM prooflix_automation_member WHERE workspace = ? AND automation = ?"),
+                            (workspace, aid))
+                cur.execute(self._sql("UPDATE prooflix_automation_run SET state = 'reset' WHERE workspace = ? "
+                                      "AND automation = ? AND state IN ('baseline', 'done', 'partial')"),
+                            (workspace, aid))
+            return aid
+
+    def delete_automation(self, workspace: str, aid: int) -> None:
+        self._ensure()
+        with self._cursor() as cur:
+            for table, col in (("prooflix_automation_member", "automation"), ("prooflix_automation_run", "automation"),
+                               ("prooflix_automation", "id")):
+                cur.execute(self._sql(f"DELETE FROM {table} WHERE workspace = ? AND {col} = ?"), (workspace, aid))
+
+    def automation_members(self, workspace: str, aid: int) -> set[str] | None:
+        """The objects in its set at its last check; None before its first check (or after a reset)."""
+        self._ensure()
+        with self._cursor() as cur:
+            cur.execute(self._sql("SELECT count(*) FROM prooflix_automation_run WHERE workspace = ? AND automation = ? "
+                                  "AND state IN ('baseline', 'done', 'partial')"), (workspace, aid))
+            if not int(cur.fetchall()[0][0]):
+                return None
+            cur.execute(self._sql("SELECT pk FROM prooflix_automation_member WHERE workspace = ? AND automation = ?"),
+                        (workspace, aid))
+            return {r[0] for r in cur.fetchall()}
+
+    def replace_automation_members(self, workspace: str, aid: int, pks: list[str]) -> None:
+        self._ensure()
+        with self._cursor() as cur:
+            cur.execute(self._sql("DELETE FROM prooflix_automation_member WHERE workspace = ? AND automation = ?"),
+                        (workspace, aid))
+            sql = self._sql("INSERT INTO prooflix_automation_member (workspace, automation, pk) VALUES (?, ?, ?)")
+            for i in range(0, len(pks), 1000):
+                cur.executemany(sql, [(workspace, aid, pk) for pk in pks[i:i + 1000]])
+
+    def start_automation_run(self, workspace: str, aid: int, by: str | None) -> int:
+        self._ensure()
+        with self._cursor() as cur:
+            cur.execute(self._sql("INSERT INTO prooflix_automation_run (workspace, automation, started, state, "
+                                  "started_by) VALUES (?, ?, ?, 'running', ?)"), (workspace, aid, _now(), by))
+            cur.execute(self._sql("SELECT MAX(id) FROM prooflix_automation_run WHERE workspace = ? AND automation = ?"),
+                        (workspace, aid))
+            return int(cur.fetchall()[0][0])
+
+    def finish_automation_run(self, run_id: int, state: str, members: int | None, entered: int, acted: int,
+                              errors: int, detail: str = "", objects: list | None = None) -> None:
+        self._ensure()
+        with self._cursor() as cur:
+            cur.execute(self._sql("UPDATE prooflix_automation_run SET finished = ?, state = ?, members = ?, "
+                                  "entered = ?, acted = ?, errors = ?, detail = ?, objects = ? WHERE id = ?"),
+                        (_now(), state, members, entered, acted, errors, detail[:2000],
+                         json.dumps(objects or []), run_id))
+
+    _RUN_COLS = "r.id, r.automation, r.started, r.finished, r.state, r.members, r.entered, r.acted, r.errors, " \
+                "r.detail, r.objects, r.started_by"
+
+    @staticmethod
+    def _run_row(row) -> dict:
+        i, aid, started, finished, state, members, entered, acted, errors, detail, objects, by = row
+        return {"id": int(i), "automation": int(aid), "started": started, "finished": finished, "state": state,
+                "members": members, "entered": entered or 0, "acted": acted or 0, "errors": errors or 0,
+                "detail": detail or "", "objects": json.loads(objects) if objects else [], "by": by}
+
+    def automation_runs(self, workspace: str, aid: int | None = None, limit: int = 20) -> list[dict]:
+        """Checks, newest first: one automation's last ``limit``, or (no ``aid``) each one's latest."""
+        self._ensure()
+        with self._cursor() as cur:
+            if aid is None:
+                cur.execute(self._sql(
+                    f"SELECT {self._RUN_COLS} FROM prooflix_automation_run r WHERE r.workspace = ? AND r.id = "
+                    "(SELECT MAX(id) FROM prooflix_automation_run s WHERE s.workspace = r.workspace "
+                    "AND s.automation = r.automation)"), (workspace,))
+            else:
+                cur.execute(self._sql(f"SELECT {self._RUN_COLS} FROM prooflix_automation_run r WHERE r.workspace = ? "
+                                      f"AND r.automation = ? ORDER BY r.id DESC LIMIT {int(limit)}"), (workspace, aid))
+            return [self._run_row(r) for r in cur.fetchall()]
 
     def audit_log(self, workspace: str, limit: int = 200, event: str | None = None,
                   object_type: str | None = None, user: str | None = None) -> list[dict]:

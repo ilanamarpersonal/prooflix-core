@@ -32,13 +32,14 @@ from .api import auth as auth_api
 from .api import workspaces as workspaces_api
 from .api import mcp as mcp_api
 from .api import trigger as trigger_api
-from .api import functions as functions_api
+from .api import automations as automations_api, functions as functions_api
 from .api import monitoring as monitoring_api
 from .monitoring import Monitor, MonitoringFileError, MonitoringStore, alerts_notifier
 from .mcp_tokens import TokenStore
 from .search_index import Indexer
 from .exports import Exports
 from .function_schedule import FunctionScheduler
+from .object_automations import AutomationRunner
 from .auth import COOKIE, PUBLIC_PATHS, TOKEN_PATHS, UserStore, UsersFileError, can_access
 from .connections import ConnectionsFileError
 from .config import Settings
@@ -63,11 +64,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.scheduler.start()
             app.state.indexer.start(app)  # keeps fast-search indexes up to date with their tables
             app.state.fn_scheduler.start(app)  # computes scheduled read functions on their schedule
+            app.state.automations.start(app)  # checks automations on their schedule
             app.state.monitor.start(alerts_notifier(app))  # polls the Kubernetes metrics API
         yield
         app.state.monitor.stop()
         app.state.indexer.stop()
         app.state.fn_scheduler.stop()
+        app.state.automations.stop()
         app.state.exports.stop()
         # the services in app.state may have been replaced by a workspace switch
         await app.state.scheduler.stop()
@@ -83,6 +86,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.indexer = Indexer()  # the object model's fast-search indexes (search_index.py)
     app.state.exports = Exports()  # background exports of object sets (exports.py)
     app.state.fn_scheduler = FunctionScheduler()  # scheduled read functions (function_schedule.py)
+    app.state.automations = AutomationRunner()  # automations on the object model (object_automations.py)
     app.state.ai_assist = AiAssistStore(settings.home)  # PROOFLIX_HOME/ai_assist.json
     app.state.mcp_tokens = TokenStore(settings.home)  # PROOFLIX_HOME/mcp_tokens.json: MCP personal tokens
     # PROOFLIX_HOME/monitoring.json: the limits; samples in the object model's database
@@ -152,6 +156,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(monitoring_api.router)
     app.include_router(semantic_api.router)
     app.include_router(functions_api.router)  # functions on objects (before the object routes)
+    app.include_router(automations_api.router)  # automations on the object model (before the object routes)
     app.include_router(ontology_api.router)
     app.include_router(ai_assist_api.router)
     app.include_router(mcp_api.router)  # /mcp: the MCP server over the Object API (PROOFLIX_MCP)

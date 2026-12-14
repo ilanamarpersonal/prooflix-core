@@ -1,0 +1,167 @@
+"""``/api/ontology/automations``: automations on the object model (InsightIQ → Object Model → Automations).
+
+The Object Model tab's users make automations; each belongs to its maker (its owner), whose access it runs
+with (``object_automations.py``). Users see and change their own, admins every one. Saving checks the set
+and the action with the owner's access now; each check checks them again.
+"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel, Field, ValidationError
+
+from .. import object_automations as oa, ontology
+from ..ontology_store import StoreError
+from . import functions as functions_api, ontology as objects_api
+
+router = APIRouter(prefix="/api/ontology/automations", tags=["automations"])
+
+
+class AutomationIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    description: str = Field("", max_length=1000)
+    enabled: bool = True
+    automation: dict
+
+
+def _is_admin(request: Request) -> bool:
+    user = objects_api._user(request)
+    return user is None or user.role == "admin"
+
+
+def _mine(request: Request, a: dict) -> bool:
+    return _is_admin(request) or a["owner"] == objects_api._username(request)
+
+
+def _get(request: Request, aid: int) -> dict:
+    store = objects_api._need_store(request)
+    try:
+        a = store.get_automation(objects_api._workspace(request), aid)
+    except StoreError as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
+    if a is None or not _mine(request, a):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No automation {aid}")
+    return a
+
+
+def _public(request: Request, a: dict, last: dict | None) -> dict:
+    try:
+        nxt = oa.next_check(oa.AutomationDef.model_validate(a["automation"]), last) if a["enabled"] else None
+    except ValueError:
+        nxt = None
+    running = request.app.state.automations.is_running(request.app, a["id"])
+    if last and last["state"] == "running" and not running:
+        last = {**last, "state": "interrupted"}  # the server stopped during it
+    return {**a, "last": last, "running": running, "next": nxt.isoformat(timespec="seconds") if nxt else None}
+
+
+def _checked(request: Request, body: AutomationIn, engine) -> oa.AutomationDef:
+    """The definition, checked with the user's access: the set runs, the action exists and they may run it."""
+    try:
+        d = oa.AutomationDef.model_validate(body.automation)
+    except ValidationError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, ontology.errors(e)) from None
+    stages, visible = objects_api._compile(request, d.trigger.set, engine.tables)
+    t = visible[stages[-1]["type"]]
+    if d.action is not None:
+        if d.action.kind == "action":
+            reason = d.action.reason.strip() or f"Automation “{body.name}”"
+            try:
+                objects_api._checked_action(t, d.action.name, d.action.values, reason, objects_api._user(request))
+            except objects_api._ActionRefused as e:
+                raise HTTPException(e.status, str(e)) from None
+        else:
+            f, _ = functions_api._published_def(request, d.action.name)
+            if f.kind != "action" or f.on != t.api_name:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                                    f"{f.name} isn't an action function on {t.api_name}")
+            if not ontology.allows(objects_api._user(request), f.allowed, False):
+                raise HTTPException(status.HTTP_403_FORBIDDEN, f"You may not run {f.label or f.name}")
+            unknown = sorted(set(d.action.values) - set(f.params))
+            if unknown:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                                    f"{f.name} has no parameter {', '.join(unknown)}")
+    if d.notify is not None:
+        channels = request.app.state.alert_store.snapshot()["channels"]
+        unknown = [c for c in d.notify.channels if c not in channels]
+        if unknown:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"No channel {', '.join(unknown)}")
+    return d
+
+
+@router.get("")
+def list_automations(request: Request) -> dict:
+    """The user's automations (an admin's: every one), each with its last check and next one, and the
+    Notifications channels they can notify (names only)."""
+    store = objects_api._store(request)
+    channels = [{"id": cid, "name": ch["name"], "kind": ch["kind"]}
+                for cid, ch in sorted(request.app.state.alert_store.snapshot()["channels"].items())]
+    if store is None:
+        return {"available": False, "admin": _is_admin(request), "automations": [], "channels": channels}
+    ws = objects_api._workspace(request)
+    try:
+        autos = store.list_automations(ws, None if _is_admin(request) else objects_api._username(request))
+        last = {r["automation"]: r for r in store.automation_runs(ws)}
+    except StoreError as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
+    return {"available": True, "admin": _is_admin(request), "channels": channels,
+            "automations": [_public(request, a, last.get(a["id"])) for a in autos]}
+
+
+@router.get("/{aid}")
+def get_automation(aid: int, request: Request) -> dict:
+    """One automation with its last 20 checks."""
+    a = _get(request, aid)
+    runs = objects_api._need_store(request).automation_runs(objects_api._workspace(request), aid, 20)
+    return {**_public(request, a, runs[0] if runs else None), "runs": runs}
+
+
+@router.post("", status_code=status.HTTP_201_CREATED)
+def create_automation(body: AutomationIn, request: Request, engine=Depends(objects_api._engine)) -> dict:
+    store = objects_api._need_store(request)
+    d = _checked(request, body, engine)
+    ws = objects_api._workspace(request)
+    try:
+        aid = store.save_automation(ws, None, body.name.strip(), body.description.strip(),
+                                    objects_api._username(request), body.enabled, d.model_dump())
+    except StoreError as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
+    objects_api._audit(request, "automation_saved", d.trigger.set.type, detail={"automation": aid, "name": body.name})
+    if body.enabled:  # its first check notes the objects already in the set
+        request.app.state.automations.request(request.app, aid, objects_api._username(request))
+    return get_automation(aid, request)
+
+
+@router.put("/{aid}")
+def update_automation(aid: int, body: AutomationIn, request: Request, engine=Depends(objects_api._engine)) -> dict:
+    """Change one (its owner or an admin). A changed set starts again from the objects in it now."""
+    a = _get(request, aid)
+    d = _checked(request, body, engine)
+    reset = d.trigger.set.model_dump() != oa.AutomationDef.model_validate(a["automation"]).trigger.set.model_dump()
+    store = objects_api._need_store(request)
+    try:
+        store.save_automation(objects_api._workspace(request), aid, body.name.strip(), body.description.strip(),
+                              a["owner"], body.enabled, d.model_dump(), reset=reset)
+    except StoreError as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
+    objects_api._audit(request, "automation_saved", d.trigger.set.type, detail={"automation": aid, "name": body.name})
+    if body.enabled and reset:
+        request.app.state.automations.request(request.app, aid, objects_api._username(request))
+    return get_automation(aid, request)
+
+
+@router.delete("/{aid}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_automation(aid: int, request: Request) -> None:
+    a = _get(request, aid)
+    try:
+        objects_api._need_store(request).delete_automation(objects_api._workspace(request), aid)
+    except StoreError as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
+    objects_api._audit(request, "automation_deleted", detail={"automation": aid, "name": a["name"]})
+
+
+@router.post("/{aid}/check")
+def check_now(aid: int, request: Request) -> dict:
+    """Check one now (queued; one check at a time), enabled or not."""
+    _get(request, aid)
+    return {"queued": request.app.state.automations.request(request.app, aid, objects_api._username(request))}
