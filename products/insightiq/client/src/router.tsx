@@ -29,7 +29,10 @@ export const router = createBrowserRouter(
   [
     {
       path: "/",
-      element: <ProductApp productId="insightiq" useCommands={useInsightiqCommands} />,
+      element: (
+        // Entity Guard opens its list of guards from the menu, not the guard last open
+        <ProductApp productId="insightiq" useCommands={useInsightiqCommands} alwaysHome={["entity-guard"]} />
+      ),
       children: [
         { path: "ontology", element: <OntologyPage /> },
         { path: "ontology/new", element: <OntologyWizardPage key="new" /> },
