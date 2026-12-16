@@ -232,7 +232,7 @@ export function EntityGuardPage() {
                       {list.data?.admin && <td className="text-muted-foreground py-2 pr-3">{a.owner ?? "—"}</td>}
                       <td className="py-2 text-right whitespace-nowrap">
                         <RunGuard guard={a} onError={setRunError} />
-                        <Button asChild variant="ghost" size="icon" className="text-muted-foreground size-7">
+                        <Button asChild variant="ghost" size="icon" className="text-muted-foreground ml-6 size-7">
                           <Link
                             to={`/entity-guard/${a.id}/settings`}
                             aria-label={`Settings of ${a.name}`}
