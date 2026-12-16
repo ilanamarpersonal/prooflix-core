@@ -100,11 +100,44 @@ function useGuards() {
   return { list, problem }
 }
 
+/** Run a guard's check now, from its row in the list; it spins while the check runs. */
+function RunGuard({ guard, onError }: { guard: Automation; onError: (e: unknown) => void }) {
+  const qc = useQueryClient()
+  const [sending, setSending] = useState(false)
+  const busy = sending || guard.running
+  const run = async () => {
+    setSending(true)
+    onError(null)
+    try {
+      await api.checkAutomation(guard.id)
+    } catch (e) {
+      onError(e)
+    } finally {
+      await qc.invalidateQueries({ queryKey: ["ontology", "automations"] })
+      setSending(false)
+    }
+  }
+  return (
+    <Button
+      variant="ghost"
+      size="icon"
+      className="text-muted-foreground size-7"
+      disabled={busy}
+      aria-label={`Check ${guard.name} now`}
+      title={busy ? "Checking…" : "Check now"}
+      onClick={run}
+    >
+      {busy ? <Loader2 className="animate-spin" /> : <Play />}
+    </Button>
+  )
+}
+
 /** Entity Guard (``/entity-guard``): the guards, each opening its own Settings and Checks screens. */
 export function EntityGuardPage() {
   const { list, problem } = useGuards()
   const navigate = useNavigate()
   const [params] = useSearchParams()
+  const [runError, setRunError] = useState<unknown>(null)
   const old = params.get("id") // the address before each guard had its own screen: /entity-guard?id=3
   if (old) return <Navigate replace to={`/entity-guard/${old}`} />
   const guards = list.data?.automations ?? []
@@ -122,6 +155,11 @@ export function EntityGuardPage() {
           )
         }
       />
+      {!!runError && (
+        <div className="mb-4">
+          <ErrorAlert title="The check didn't start" error={runError} />
+        </div>
+      )}
       {problem ??
         (guards.length === 0 ? (
           <Card className="max-w-3xl">
@@ -179,7 +217,6 @@ export function EntityGuardPage() {
                               digest
                             </Badge>
                           )}
-                          {a.running && <Loader2 className="size-3.5 animate-spin" />}
                         </Link>
                         {a.description && <p className="text-muted-foreground pl-6 text-xs">{a.description}</p>}
                       </td>
@@ -194,6 +231,7 @@ export function EntityGuardPage() {
                       </td>
                       {list.data?.admin && <td className="text-muted-foreground py-2 pr-3">{a.owner ?? "—"}</td>}
                       <td className="py-2 text-right whitespace-nowrap">
+                        <RunGuard guard={a} onError={setRunError} />
                         <Button asChild variant="ghost" size="icon" className="text-muted-foreground size-7">
                           <Link
                             to={`/entity-guard/${a.id}/settings`}
