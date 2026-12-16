@@ -83,6 +83,54 @@
       "port": 9092
     },
     {
+      "name": "prooflix-clickhouse",
+      "runtimeExecutable": "docker",
+      "runtimeArgs": [
+        "run",
+        "--rm",
+        "--name",
+        "prooflix-clickhouse",
+        "-p",
+        "127.0.0.1:8123:8123",
+        "-p",
+        "127.0.0.1:9000:9000",
+        "--ulimit",
+        "nofile=262144:262144",
+        "-e",
+        "CLICKHOUSE_USER=prooflix",
+        "-e",
+        "CLICKHOUSE_PASSWORD=prooflix-dev",
+        "-e",
+        "CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1",
+        "-e",
+        "CLICKHOUSE_READER_PASSWORD=reader-dev",
+        "-v",
+        "prooflix-clickhouse-data:/var/lib/clickhouse",
+        "-v",
+        "/Users/ilan.amar/github/prooflix-core/deploy/helm/prooflix/files/clickhouse-reader.xml:/etc/clickhouse-server/users.d/reader.xml:ro",
+        "clickhouse/clickhouse-server:26.8.30"
+      ],
+      "port": 8123
+    },
+    {
+      "name": "prooflix-uc",
+      "runtimeExecutable": "docker",
+      "runtimeArgs": [
+        "run",
+        "--rm",
+        "--name",
+        "prooflix-uc",
+        "-p",
+        "127.0.0.1:8080:8080",
+        "-v",
+        "prooflix-uc-db:/home/unitycatalog/etc/db",
+        "-v",
+        "/Users/ilan.amar/github/prooflix-assets-bundle/data:/Users/ilan.amar/github/prooflix-assets-bundle/data",
+        "unitycatalog/unitycatalog:v0.7.0"
+      ],
+      "port": 8080
+    },
+    {
       "name": "prooflix-client",
       "runtimeExecutable": "npm",
       "runtimeArgs": [
