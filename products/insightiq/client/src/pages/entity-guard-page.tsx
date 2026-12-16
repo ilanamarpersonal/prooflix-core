@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router"
 import { useQueryClient } from "@tanstack/react-query"
 import {
@@ -56,7 +56,9 @@ import type {
 } from "@/lib/types"
 import { cn, formatDateTime } from "@/lib/utils"
 import { groupChoices, SetPicker } from "@/pages/apps-page"
+import { GuardActivity } from "@/components/guard-activity"
 import { ObjectAssistPanel } from "@/components/object-assist-panel"
+import { useFitToWindow } from "@/lib/use-fit-to-window"
 
 const DEFAULT_SCHEDULE = "*/5 * * * *"
 const DIGEST_SCHEDULE = "0 7 * * *" // every day at 07:00 UTC
@@ -100,6 +102,63 @@ function useGuards() {
   return { list, problem }
 }
 
+/** The tabs of a screen, each with its own address. */
+function TabLinks({
+  label,
+  current,
+  tabs,
+}: {
+  label: string
+  current: string
+  tabs: { id: string; label: string; to: string; count?: number }[]
+}) {
+  return (
+    <nav className="flex gap-1 border-b" aria-label={label}>
+      {tabs.map((t) => (
+        <Link
+          key={t.id}
+          to={t.to}
+          replace
+          aria-current={current === t.id ? "page" : undefined}
+          className={cn(
+            "-mb-px border-b-2 px-3 py-2 text-sm",
+            current === t.id
+              ? "border-primary text-foreground font-medium"
+              : "text-muted-foreground hover:text-foreground border-transparent",
+          )}
+        >
+          {t.label}
+          {!!t.count && <span className="text-muted-foreground ml-1.5 text-xs">{t.count.toLocaleString()}</span>}
+        </Link>
+      ))}
+    </nav>
+  )
+}
+
+/** How many objects a guard's action was applied to: in total (opening its activity) and at its last check. */
+function ActedOn({ guard }: { guard: Automation }) {
+  const total = guard.acted_total ?? 0
+  if (!guard.automation.action && !total)
+    return (
+      <span className="text-muted-foreground" title="It runs no action">
+        —
+      </span>
+    )
+  return (
+    <>
+      <Link to={`/entity-guard/${guard.id}/activity`} className="font-medium tabular-nums hover:underline">
+        {total.toLocaleString()}
+      </Link>
+      {guard.last && !guard.running && (
+        <span className="text-muted-foreground text-xs"> · last check {guard.last.acted.toLocaleString()}</span>
+      )}
+      {!!guard.last?.errors && !!guard.automation.action && (
+        <span className="text-destructive text-xs"> · {guard.last.errors.toLocaleString()} failed</span>
+      )}
+    </>
+  )
+}
+
 /** Run a guard's check now, from its row in the list; it spins while the check runs. */
 function RunGuard({ guard, onError }: { guard: Automation; onError: (e: unknown) => void }) {
   const qc = useQueryClient()
@@ -132,8 +191,11 @@ function RunGuard({ guard, onError }: { guard: Automation; onError: (e: unknown)
   )
 }
 
-/** Entity Guard (``/entity-guard``): the guards, each opening its own Settings and Checks screens. */
-export function EntityGuardPage() {
+/**
+ * Entity Guard: the guards (``/entity-guard``), each opening its own screens, and what they all did
+ * (``/entity-guard/activity``).
+ */
+export function EntityGuardPage({ view = "guards" }: { view?: "guards" | "activity" }) {
   const { list, problem } = useGuards()
   const navigate = useNavigate()
   const [params] = useSearchParams()
@@ -155,13 +217,27 @@ export function EntityGuardPage() {
           )
         }
       />
-      {!!runError && (
+      {!problem && (
+        <div className="mb-4">
+          <TabLinks
+            label="Entity Guard"
+            current={view}
+            tabs={[
+              { id: "guards", label: "Guards", to: "/entity-guard", count: guards.length },
+              { id: "activity", label: "Activity", to: "/entity-guard/activity" },
+            ]}
+          />
+        </div>
+      )}
+      {!!runError && view === "guards" && (
         <div className="mb-4">
           <ErrorAlert title="The check didn't start" error={runError} />
         </div>
       )}
       {problem ??
-        (guards.length === 0 ? (
+        (view === "activity" ? (
+          <GuardActivity />
+        ) : guards.length === 0 ? (
           <Card className="max-w-3xl">
             <CardHeader>
               <CardTitle className="text-sm">What a guard does</CardTitle>
@@ -194,6 +270,12 @@ export function EntityGuardPage() {
                   <tr>
                     <th className="pr-3 pb-2 font-medium">Guard</th>
                     <th className="pr-3 pb-2 font-medium">Last check</th>
+                    <th
+                      className="pr-3 pb-2 font-medium"
+                      title="How many times its action was applied to an object, and at the last check"
+                    >
+                      Acted on
+                    </th>
                     <th className="pr-3 pb-2 font-medium">Checked</th>
                     <th className="pr-3 pb-2 font-medium">Next</th>
                     {list.data?.admin && <th className="pr-3 pb-2 font-medium">Owner</th>}
@@ -222,6 +304,9 @@ export function EntityGuardPage() {
                       </td>
                       <td className="py-2 pr-3">
                         {a.enabled ? <StateBadge run={a.last} /> : <Badge variant="outline">off</Badge>}
+                      </td>
+                      <td className="py-2 pr-3 whitespace-nowrap">
+                        <ActedOn guard={a} />
                       </td>
                       <td className="text-muted-foreground py-2 pr-3 whitespace-nowrap">
                         {a.last ? formatDateTime(a.last.started) : "—"}
@@ -272,8 +357,8 @@ export function NewGuardPage() {
   )
 }
 
-/** One guard's screens: Checks (``/entity-guard/3``) and Settings (``/entity-guard/3/settings``). */
-export function GuardPage({ view }: { view: "settings" | "checks" }) {
+/** One guard's screens: Checks (``/entity-guard/3``), Activity (``…/activity``) and Settings (``…/settings``). */
+export function GuardPage({ view }: { view: "settings" | "checks" | "activity" }) {
   const { id } = useParams()
   const { list, problem } = useGuards()
   const valid = /^\d+$/.test(id ?? "")
@@ -345,34 +430,19 @@ export function GuardPage({ view }: { view: "settings" | "checks" }) {
               {a.next && !a.running && a.enabled && <span>Next {formatDateTime(a.next)}</span>}
             </div>
             {!!error && <ErrorAlert title="That didn't work" error={error} />}
-            <nav className="flex gap-1 border-b" aria-label="Guard">
-              {(
-                [
-                  ["checks", "Checks", `/entity-guard/${a.id}`],
-                  ["settings", "Settings", `/entity-guard/${a.id}/settings`],
-                ] as const
-              ).map(([v, label, to]) => (
-                <Link
-                  key={v}
-                  to={to}
-                  replace
-                  aria-current={view === v ? "page" : undefined}
-                  className={cn(
-                    "-mb-px border-b-2 px-3 py-2 text-sm",
-                    view === v
-                      ? "border-primary text-foreground font-medium"
-                      : "text-muted-foreground hover:text-foreground border-transparent",
-                  )}
-                >
-                  {label}
-                  {v === "checks" && !!a.run_count && (
-                    <span className="text-muted-foreground ml-1.5 text-xs">{a.run_count.toLocaleString()}</span>
-                  )}
-                </Link>
-              ))}
-            </nav>
+            <TabLinks
+              label="Guard"
+              current={view}
+              tabs={[
+                { id: "checks", label: "Checks", to: `/entity-guard/${a.id}`, count: a.run_count },
+                { id: "activity", label: "Activity", to: `/entity-guard/${a.id}/activity` },
+                { id: "settings", label: "Settings", to: `/entity-guard/${a.id}/settings` },
+              ]}
+            />
             {view === "settings" ? (
               <Editor key={a.id} automation={a} channels={list.data!.channels} onSaved={() => one.refetch()} />
+            ) : view === "activity" ? (
+              <GuardActivity key={a.id} guard={a.id} />
             ) : (
               <Runs
                 id={a.id}
@@ -662,33 +732,6 @@ function Runs({
       </CardContent>
     </Card>
   )
-}
-
-/**
- * Keeps a card within the window: its height ends at the window's bottom edge (less the page's padding), so the
- * page itself doesn't scroll and the card's own list does. On short windows (or small screens) it isn't limited.
- */
-function useFitToWindow<T extends HTMLElement>(bottom = 24, min = 320) {
-  const ref = useRef<T>(null)
-  const [height, setHeight] = useState<number | null>(null)
-  useLayoutEffect(() => {
-    const el = ref.current
-    if (!el) return
-    const measure = () => {
-      const top = el.getBoundingClientRect().top + window.scrollY
-      const room = window.innerHeight - top - bottom
-      setHeight(room >= min ? room : null)
-    }
-    measure()
-    window.addEventListener("resize", measure)
-    const seen = new ResizeObserver(measure) // what is above it can change height (an error, the header wrapping)
-    if (el.parentElement) seen.observe(el.parentElement)
-    return () => {
-      window.removeEventListener("resize", measure)
-      seen.disconnect()
-    }
-  }, [bottom, min])
-  return { ref, style: height ? { maxHeight: height } : undefined }
 }
 
 function blank(type: string): AutomationDef {

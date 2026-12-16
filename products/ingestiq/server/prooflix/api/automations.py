@@ -7,6 +7,9 @@ and the action with the owner's access now; each check checks them again.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, ValidationError
 
@@ -98,8 +101,8 @@ def _checked(request: Request, body: AutomationIn, engine) -> oa.AutomationDef:
 
 @router.get("")
 def list_automations(request: Request) -> dict:
-    """The user's automations (an admin's: every one), each with its last check and next one, and the
-    Notifications channels they can notify (names only)."""
+    """The user's automations (an admin's: every one), each with its last check, next one and how many
+    times its action was applied, and the Notifications channels they can notify (names only)."""
     store = objects_api._store(request)
     channels = [{"id": cid, "name": ch["name"], "kind": ch["kind"]}
                 for cid, ch in sorted(request.app.state.alert_store.snapshot()["channels"].items())]
@@ -109,10 +112,43 @@ def list_automations(request: Request) -> dict:
     try:
         autos = store.list_automations(ws, None if _is_admin(request) else objects_api._username(request))
         last = {r["automation"]: r for r in store.automation_runs(ws)}
+        acted = store.acted_totals(ws)
     except StoreError as e:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
     return {"available": True, "admin": _is_admin(request), "channels": channels,
-            "automations": [_public(request, a, last.get(a["id"])) for a in autos]}
+            "automations": [{**_public(request, a, last.get(a["id"])), "acted_total": acted.get(a["id"], 0)}
+                            for a in autos]}
+
+
+def _utc(value: datetime | None) -> str | None:
+    """A time as the store writes them: UTC, to the second (one without a zone is UTC)."""
+    if value is None:
+        return None
+    value = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+@router.get("/activity")  # before /{aid}
+def automation_activity(request: Request, guard: int | None = None,
+                        kind: Literal["action", "entered", "digest"] | None = None,
+                        state: Literal["done", "failed"] | None = None, type: str | None = None,
+                        since: datetime | None = None, until: datetime | None = None,
+                        offset: int = Query(0, ge=0), limit: int = Query(25, ge=1, le=100)) -> dict:
+    """What the user's automations did (an admin's: every one), newest first, a page at a time: actions on objects,
+    objects that entered a set, digests sent. With the automations and object types there are to filter by."""
+    store, ws = objects_api._need_store(request), objects_api._workspace(request)
+    owner = None if _is_admin(request) else objects_api._username(request)
+    try:
+        rows, total = store.automation_activity(ws, owner, aid=guard, kind=kind, state=state, object_type=type,
+                                                since=_utc(since), until=_utc(until), limit=limit, offset=offset)
+        past, types = store.activity_filters(ws, owner)
+        now = {a["id"]: a["name"] for a in store.list_automations(ws, owner)}
+    except StoreError as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
+    guards = [{"id": i, "name": n, "deleted": i not in now} for i, n in {**past, **now}.items()]
+    return {"total": total, "types": types, "guards": sorted(guards, key=lambda g: (g["deleted"], g["name"], g["id"])),
+            "activity": [{**r, "name": now.get(r["automation"], r["name"]), "deleted": r["automation"] not in now}
+                         for r in rows]}
 
 
 @router.get("/{aid}")

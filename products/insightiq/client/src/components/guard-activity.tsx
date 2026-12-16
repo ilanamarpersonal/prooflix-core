@@ -1,0 +1,310 @@
+import { useEffect, useState } from "react"
+import { Link } from "react-router"
+
+import { ErrorAlert } from "@prooflix/ui/app/error-alert"
+import { Pager } from "@prooflix/ui/components/pager"
+import { Badge } from "@prooflix/ui/components/ui/badge"
+import { Button } from "@prooflix/ui/components/ui/button"
+import { Card, CardContent } from "@prooflix/ui/components/ui/card"
+import { Input } from "@prooflix/ui/components/ui/input"
+import { Skeleton } from "@prooflix/ui/components/ui/skeleton"
+import type { Pagination } from "@prooflix/ui/lib/use-pagination"
+import { show } from "@/components/ontology-ui"
+import { selectClass } from "@/components/set-filters"
+import { useGuardActivity } from "@/lib/api"
+import type { GuardActivityRow } from "@/lib/types"
+import { useFitToWindow } from "@/lib/use-fit-to-window"
+import { cn, formatDateTime } from "@/lib/utils"
+
+const KIND: Record<GuardActivityRow["kind"], { label: string; className: string }> = {
+  action: { label: "Action", className: "bg-violet-500/15 text-violet-700 dark:text-violet-300" },
+  entered: { label: "Entered", className: "bg-sky-500/15 text-sky-700 dark:text-sky-300" },
+  digest: { label: "Digest", className: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" },
+}
+
+/** The start of a day picked in a date field (the viewer's own day), ``days`` later, as a UTC time. */
+function dayStart(value: string, days = 0): string | undefined {
+  const [y, m, d] = value.split("-").map(Number)
+  return value ? new Date(y, m - 1, d + days).toISOString() : undefined
+}
+
+const NONE = { guard: "", kind: "", state: "", type: "", from: "", to: "" }
+
+/**
+ * What guards did, newest first: each object an action ran on (or failed on), each object that entered a guard that
+ * only notifies, and each digest sent. ``guard``: one guard's; without it, every guard's the user sees.
+ */
+export function GuardActivity({ guard }: { guard?: number }) {
+  const [picked, setPicked] = useState(NONE)
+  const [page, setPage] = useState(1)
+  const [size, setSize] = useState(25)
+  const list = useGuardActivity(
+    {
+      guard: guard ?? (picked.guard ? Number(picked.guard) : undefined),
+      kind: picked.kind,
+      state: picked.state,
+      type: picked.type,
+      since: dayStart(picked.from),
+      until: dayStart(picked.to, 1),
+    },
+    page,
+    size,
+  )
+  const rows = list.data?.activity ?? []
+  const total = list.data?.total ?? 0
+  const pageCount = Math.max(1, Math.ceil(total / size))
+  useEffect(() => {
+    if (page > pageCount) setPage(pageCount)
+  }, [page, pageCount])
+  const pagination: Pagination<GuardActivityRow> = {
+    items: rows,
+    page,
+    pageSize: size,
+    pageCount,
+    total,
+    from: rows.length ? (page - 1) * size + 1 : 0,
+    to: (page - 1) * size + rows.length,
+    setPage: (p) => setPage(Math.min(Math.max(1, p), pageCount)),
+    setPageSize: (n) => {
+      setSize(n)
+      setPage(1)
+    },
+  }
+  const pick = (change: Partial<typeof NONE>) => {
+    setPicked((was) => ({ ...was, ...change }))
+    setPage(1)
+  }
+  const filtered = Object.values(picked).some(Boolean)
+  const fit = useFitToWindow<HTMLDivElement>()
+  return (
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        {guard === undefined && (
+          <select
+            className={cn(selectClass, "max-w-56")}
+            aria-label="Guard"
+            value={picked.guard}
+            onChange={(e) => pick({ guard: e.target.value })}
+          >
+            <option value="">Every guard</option>
+            {list.data?.guards.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.name}
+                {g.deleted ? " (deleted)" : ""}
+              </option>
+            ))}
+          </select>
+        )}
+        <select
+          className={selectClass}
+          aria-label="What"
+          value={picked.kind}
+          onChange={(e) => pick({ kind: e.target.value })}
+        >
+          <option value="">Everything</option>
+          <option value="action">Actions on objects</option>
+          <option value="entered">Objects that entered</option>
+          <option value="digest">Digests</option>
+        </select>
+        <select
+          className={selectClass}
+          aria-label="Result"
+          value={picked.state}
+          onChange={(e) => pick({ state: e.target.value })}
+        >
+          <option value="">Any result</option>
+          <option value="done">ok</option>
+          <option value="failed">failed</option>
+        </select>
+        {guard === undefined && (
+          <select
+            className={selectClass}
+            aria-label="Object type"
+            value={picked.type}
+            onChange={(e) => pick({ type: e.target.value })}
+          >
+            <option value="">Every type</option>
+            {list.data?.types.map((t) => (
+              <option key={t}>{t}</option>
+            ))}
+          </select>
+        )}
+        <label className="text-muted-foreground flex items-center gap-1.5 text-xs">
+          From
+          <Input
+            type="date"
+            className="h-9 w-auto"
+            value={picked.from}
+            max={picked.to || undefined}
+            onChange={(e) => pick({ from: e.target.value })}
+          />
+        </label>
+        <label className="text-muted-foreground flex items-center gap-1.5 text-xs">
+          to
+          <Input
+            type="date"
+            className="h-9 w-auto"
+            value={picked.to}
+            min={picked.from || undefined}
+            onChange={(e) => pick({ to: e.target.value })}
+          />
+        </label>
+        {filtered && (
+          <Button variant="ghost" size="sm" onClick={() => pick(NONE)}>
+            Clear
+          </Button>
+        )}
+      </div>
+      {list.error && <ErrorAlert title="The activity can't be read" error={list.error} />}
+      <Card ref={fit.ref} style={fit.style} className="min-h-0">
+        <CardContent className="flex min-h-0 flex-1 flex-col gap-2">
+          <div className="min-h-0 flex-1 overflow-auto">
+            {!list.data ? (
+              !list.error && <Skeleton className="h-24" />
+            ) : rows.length === 0 ? (
+              <p className="text-muted-foreground text-sm">
+                {filtered
+                  ? "Nothing matches these filters."
+                  : "Nothing yet. What a guard does shows here: each object its action ran on, each object that entered its set, and each digest it sent. Checks that found nothing new are only on the guard's Checks screen."}
+              </p>
+            ) : (
+              <table className="w-full text-sm">
+                <thead className="text-muted-foreground bg-card sticky top-0 z-10 text-left text-xs">
+                  <tr>
+                    <th className="pr-3 pb-2 font-medium">When</th>
+                    {guard === undefined && <th className="pr-3 pb-2 font-medium">Guard</th>}
+                    <th className="pr-3 pb-2 font-medium">What</th>
+                    <th className="pr-3 pb-2 font-medium">Object</th>
+                    <th className="min-w-56 pr-3 pb-2 font-medium">Details</th>
+                    <th className="pb-2 font-medium">Result</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((r) => (
+                    <tr key={r.id} className="border-t align-top">
+                      <td className="py-2 pr-3 whitespace-nowrap">{formatDateTime(r.at)}</td>
+                      {guard === undefined && (
+                        <td className="py-2 pr-3">
+                          {r.deleted ? (
+                            <span className="text-muted-foreground">{r.name} (deleted)</span>
+                          ) : (
+                            <Link to={`/entity-guard/${r.automation}`} className="font-medium hover:underline">
+                              {r.name}
+                            </Link>
+                          )}
+                        </td>
+                      )}
+                      <td className="py-2 pr-3">
+                        <Badge className={cn("border-transparent", KIND[r.kind].className)}>{KIND[r.kind].label}</Badge>
+                      </td>
+                      <td className="py-2 pr-3">
+                        <ActivityObject row={r} />
+                      </td>
+                      <td className="py-2 pr-3">
+                        <ActivityDetail row={r} />
+                      </td>
+                      <td className="py-2">
+                        <Badge
+                          variant="outline"
+                          className={
+                            r.state === "done"
+                              ? "border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
+                              : "border-red-500/40 text-red-700 dark:text-red-300"
+                          }
+                        >
+                          {r.state === "done" ? "ok" : "failed"}
+                        </Badge>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+          <Pager pagination={pagination} label="entries" />
+        </CardContent>
+      </Card>
+    </div>
+  )
+}
+
+function ObjectLink({ type, pk, title }: { type: string; pk: string; title?: string | null }) {
+  return (
+    <Link
+      to={`/objects/${encodeURIComponent(type)}/${encodeURIComponent(pk)}`}
+      className="text-violet-700 hover:underline dark:text-violet-300"
+    >
+      {type} {title || pk}
+      {title && title !== pk && <span className="text-muted-foreground"> ({pk})</span>}
+    </Link>
+  )
+}
+
+/** The object it is about; for a digest, its type; for objects counted together, how many. */
+function ActivityObject({ row }: { row: GuardActivityRow }) {
+  const { type, key, title, detail } = row
+  if (type && key) return <ObjectLink type={type} pk={key} title={title} />
+  if (detail.count)
+    return (
+      <span>
+        {detail.count.toLocaleString()} {detail.more ? "more " : ""}
+        {type}
+      </span>
+    )
+  return <span className="text-muted-foreground">{type ?? "—"}</span>
+}
+
+function ActivityDetail({ row }: { row: GuardActivityRow }) {
+  const d = row.detail
+  const values = Object.entries(d.values ?? {})
+  const changes = d.changes ?? []
+  const count = d.change_count ?? changes.length
+  return (
+    <div className="grid gap-0.5">
+      {row.kind === "digest" && (
+        <>
+          <span>{d.headline}</span>
+          {d.summary && <span className="text-muted-foreground text-xs">{d.summary}</span>}
+        </>
+      )}
+      {row.kind === "entered" && (
+        <span>
+          {d.more ? "Entered too: only counted, past a check's 100 objects" : "Entered the set"}
+          {d.notified && <span className="text-muted-foreground"> · notified</span>}
+        </span>
+      )}
+      {row.kind === "action" && (
+        <>
+          <span>
+            <span className="font-medium">{d.action}</span>
+            {values.length > 0 && `: ${values.map(([k, v]) => `${k} → ${show(v)}`).join(", ")}`}
+            {d.notified && <span className="text-muted-foreground"> · notified</span>}
+          </span>
+          {changes.length > 0 ? (
+            <details className="text-xs">
+              <summary className="text-muted-foreground cursor-pointer">
+                {count.toLocaleString()} {count === 1 ? "change" : "changes"}
+              </summary>
+              <ul className="mt-1 grid gap-0.5">
+                {changes.map((c, i) => (
+                  <li key={i}>
+                    <ObjectLink type={c.type} pk={c.key} />: {c.property} → {show(c.value)}
+                  </li>
+                ))}
+                {count > changes.length && <li>and {(count - changes.length).toLocaleString()} more</li>}
+              </ul>
+            </details>
+          ) : (
+            d.change_count != null && (
+              <span className="text-muted-foreground text-xs">
+                {count.toLocaleString()} {count === 1 ? "change" : "changes"}
+              </span>
+            )
+          )}
+          {d.reason && <span className="text-muted-foreground text-xs">{d.reason}</span>}
+        </>
+      )}
+      {d.error && <span className="text-destructive text-xs">{d.error}</span>}
+    </div>
+  )
+}

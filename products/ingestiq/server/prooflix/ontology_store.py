@@ -144,12 +144,55 @@ class OntologyStore:
                     "started_by TEXT)",
                     "CREATE INDEX IF NOT EXISTS prooflix_automation_run_a ON prooflix_automation_run "
                     "(workspace, automation, id)",
+                    # what guards did (the Activity screen): an action on an object, an object that entered, a digest
+                    f"CREATE TABLE IF NOT EXISTS prooflix_automation_activity (id {serial}, workspace TEXT NOT NULL, "
+                    "automation INTEGER NOT NULL, name TEXT NOT NULL, owner TEXT, run INTEGER, at TEXT NOT NULL, "
+                    "kind TEXT NOT NULL, state TEXT NOT NULL, object_type TEXT, pk TEXT, title TEXT, detail TEXT)",
+                    "CREATE INDEX IF NOT EXISTS prooflix_automation_activity_w ON prooflix_automation_activity "
+                    "(workspace, id)",
+                    "CREATE INDEX IF NOT EXISTS prooflix_automation_activity_a ON prooflix_automation_activity "
+                    "(workspace, automation, id)",
                 ):
                     cur.execute(stmt)
                 cur.execute("SELECT version FROM prooflix_schema")
                 if not cur.fetchall():
                     cur.execute(self._sql("INSERT INTO prooflix_schema (version) VALUES (?)"), (SCHEMA_VERSION,))
+                self._import_activity(cur)
             self._ready = True
+
+    def _import_activity(self, cur) -> None:
+        """While no activity is recorded: what the audit log has of it, from before guards recorded their activity
+        (no failures, nor the objects of guards that only notify: only how many entered)."""
+        cur.execute("SELECT COUNT(*) FROM prooflix_automation_activity")
+        if int(cur.fetchall()[0][0]):
+            return
+        cur.execute("SELECT id, name FROM prooflix_automation")
+        names = {int(i): n for i, n in cur.fetchall()}
+        cur.execute(self._sql("SELECT workspace, at, username, event, object_type, pk, detail FROM prooflix_audit "
+                              "WHERE event IN ('action', 'function_action', 'automation_fired') AND detail LIKE ? "
+                              "ORDER BY id"), ('%"automation": %',))
+        for ws, at, owner, event, object_type, pk, detail in cur.fetchall():
+            d = json.loads(detail or "{}")
+            aid = d.get("automation")
+            if not isinstance(aid, int):
+                continue
+            row = {"type": object_type, "key": pk, "state": "done"}
+            if event == "action":
+                row |= {"kind": "action", "detail": {"action": d.get("action"), "reason": d.get("reason"),
+                                                     "values": d.get("values") or {}}}
+            elif event == "function_action":
+                row |= {"kind": "action", "detail": {"action": d.get("function"), "reason": d.get("reason"),
+                                                     "change_count": d.get("edits")}}
+            elif d.get("digest"):
+                n = d.get("findings") or 0
+                row |= {"kind": "digest", "detail": {"headline": f"{n} thing{'' if n == 1 else 's'} stood out"
+                                                     if n else "A digest was sent", "findings": n}}
+            elif d.get("acted") or d.get("errors"):
+                continue  # its objects have their own rows
+            else:
+                row |= {"kind": "entered", "detail": {"count": d.get("entered") or 0, "notified": True}}
+            self._insert_activity(cur, ws, aid, d.get("name") or names.get(aid) or f"Guard {aid}", owner, None, at,
+                                  [row])
 
     def status(self) -> dict:
         try:
@@ -676,6 +719,70 @@ class OntologyStore:
             cur.execute(self._sql("SELECT COUNT(*) FROM prooflix_automation_run "
                                   "WHERE workspace = ? AND automation = ?"), (workspace, aid))
             return int(cur.fetchone()[0])
+
+    def _insert_activity(self, cur, workspace: str, aid: int, name: str, owner: str | None, run: int | None, at: str,
+                         rows: list[dict]) -> None:
+        cur.executemany(
+            self._sql("INSERT INTO prooflix_automation_activity (workspace, automation, name, owner, run, at, kind, "
+                      "state, object_type, pk, title, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+            [(workspace, aid, name, owner, run, at, r["kind"], r["state"], r.get("type"), r.get("key"),
+              None if r.get("title") is None else str(r["title"]), json.dumps(r.get("detail") or {}, default=str))
+             for r in rows])
+
+    def record_activity(self, workspace: str, aid: int, name: str, owner: str | None, run: int,
+                        rows: list[dict]) -> None:
+        """What one check of an automation did: rows of {kind: action, entered or digest; state: done or failed;
+        type, key, title, detail}. They stay when its checks, or the automation itself, are deleted."""
+        if not rows:
+            return
+        self._ensure()
+        with self._cursor() as cur:
+            self._insert_activity(cur, workspace, aid, name, owner, run, _now(), rows)
+
+    def automation_activity(self, workspace: str, owner: str | None = None, *, aid: int | None = None,
+                            kind: str | None = None, state: str | None = None, object_type: str | None = None,
+                            since: str | None = None, until: str | None = None, limit: int = 25,
+                            offset: int = 0) -> tuple[list[dict], int]:
+        """What automations did, newest first (``owner``: only theirs), a page at a time, and how many there are.
+        ``since`` and ``until`` (not included) are times as ``_now`` writes them."""
+        self._ensure()
+        where, args = ["workspace = ?"], [workspace]
+        for test, value in (("owner = ?", owner), ("automation = ?", aid), ("kind = ?", kind), ("state = ?", state),
+                            ("object_type = ?", object_type), ("at >= ?", since), ("at < ?", until)):
+            if value is not None:
+                where.append(test)
+                args.append(value)
+        tests = " AND ".join(where)
+        with self._cursor() as cur:
+            cur.execute(self._sql(f"SELECT COUNT(*) FROM prooflix_automation_activity WHERE {tests}"), tuple(args))
+            total = int(cur.fetchall()[0][0])
+            cur.execute(self._sql("SELECT id, automation, name, at, kind, state, object_type, pk, title, detail "
+                                  f"FROM prooflix_automation_activity WHERE {tests} ORDER BY id DESC "
+                                  f"LIMIT {int(limit)} OFFSET {int(offset)}"), tuple(args))
+            return [{"id": int(i), "automation": int(a), "name": n, "at": at, "kind": k, "state": st, "type": t,
+                     "key": pk, "title": title, "detail": json.loads(d or "{}")}
+                    for i, a, n, at, k, st, t, pk, title, d in cur.fetchall()], total
+
+    def acted_totals(self, workspace: str) -> dict[int, int]:
+        """How many times each automation's action was applied to an object (an object acted on twice counts twice)."""
+        self._ensure()
+        with self._cursor() as cur:
+            cur.execute(self._sql("SELECT automation, COUNT(*) FROM prooflix_automation_activity WHERE workspace = ? "
+                                  "AND kind = 'action' AND state = 'done' GROUP BY automation"), (workspace,))
+            return {int(a): int(n) for a, n in cur.fetchall()}
+
+    def activity_filters(self, workspace: str, owner: str | None = None) -> tuple[dict[int, str], list[str]]:
+        """What there is to filter the activity by: its automations (id: a name it had) and object types."""
+        self._ensure()
+        where, args = ("workspace = ? AND owner = ?", (workspace, owner)) if owner is not None \
+            else ("workspace = ?", (workspace,))
+        with self._cursor() as cur:
+            cur.execute(self._sql(f"SELECT automation, MAX(name) FROM prooflix_automation_activity WHERE {where} "
+                                  "GROUP BY automation"), args)
+            names = {int(a): n for a, n in cur.fetchall()}
+            cur.execute(self._sql(f"SELECT DISTINCT object_type FROM prooflix_automation_activity WHERE {where} "
+                                  "AND object_type IS NOT NULL ORDER BY object_type"), args)
+            return names, [r[0] for r in cur.fetchall()]
 
     def audit_log(self, workspace: str, limit: int = 200, event: str | None = None,
                   object_type: str | None = None, user: str | None = None) -> list[dict]:

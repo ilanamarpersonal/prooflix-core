@@ -20,6 +20,9 @@ A guard (InsightIQ → Act → Entity Guard; called an automation in the code, A
   the Object Model tab or may no longer run the action makes the check fail), recorded as the owner's
   edits with the reason naming the automation, and audited like a person's.
 
+What a check did is recorded for the Activity screen (``prooflix_automation_activity``): a row per object acted on
+(done or failed, and why), per object that entered a guard that only notifies, and per digest sent.
+
 Every check is recorded (``prooflix_automation_run``: objects in the set, entered, acted on, failures)
 and a check that fires is audited (``automation_fired``). Checks run one at a time on a worker thread.
 
@@ -55,6 +58,7 @@ log = logging.getLogger(__name__)
 
 MAX_MEMBERS = 100_000  # objects a set may hold for an automation to follow it
 MAX_ACT = 100  # objects one check acts on (and names in its notification)
+MAX_CHANGES = 20  # an action function's changes kept with an object's activity (all are counted)
 DEFAULT_SCHEDULE = "*/5 * * * *"
 TICK_SECONDS = 30
 SEVERITIES = ("info", "warning", "critical")
@@ -270,6 +274,10 @@ def check(app, automation: dict, by: str | None = None) -> dict:
                     notes.append(f"notify: {e}")
                 store.audit(ws, user.username if user else None, "automation_fired", t.api_name, None,
                             {"automation": aid, "name": name, "digest": True, "findings": len(dg["findings"])})
+                store.record_activity(ws, aid, name, automation["owner"], run_id, [{
+                    "kind": "digest", "state": "done" if dg["sent"] else "failed", "type": t.api_name,
+                    "detail": {"headline": dg["headline"], "summary": dg["summary"], "findings": len(dg["findings"]),
+                               "error": "" if dg["sent"] else notes[-1]}}])
             return finish("partial" if summary["errors"] else "done", "; ".join([dg["headline"], *notes]))
         pk = ontology.q(t.primary_key)
         _, rows = engine.query(f"SELECT DISTINCT CAST(r.{pk} AS VARCHAR) FROM ({stages[-1]['sql']}) AS r "
@@ -299,15 +307,31 @@ def check(app, automation: dict, by: str | None = None) -> dict:
         problems: list[str] = []
         owner = user.username if user else None
 
+        activity = [{"kind": "entered", "state": "done", "type": t.api_name, "key": o["key"], "title": o["title"],
+                     "detail": {}} for o in summary["objects"]]
         if d.action is not None:
-            acted, failed = _act(ctx, engine, store, ws, t, d.action, name, aid, some, owner, problems)
-            summary["acted"], summary["errors"] = acted, failed
+            results = _act(ctx, engine, store, ws, t, d.action, name, aid, some, owner, problems)
+            for row in activity:
+                row.update(kind="action", detail=results[row["key"]],
+                           state="failed" if results[row["key"]].get("error") else "done")
+            summary["errors"] = sum(1 for r in results.values() if r.get("error"))
+            summary["acted"] = len(results) - summary["errors"]
+        if len(entered) > len(some):  # the rest are counted: not listed, nor acted on
+            activity.append({"kind": "entered", "state": "done", "type": t.api_name,
+                             "detail": {"count": len(entered) - len(some), "more": True}})
         if d.notify is not None:
+            problem = ""
             try:
                 _notify(app, d.notify, name, aid, t, summary)
             except Exception as e:  # noqa: BLE001 - recorded with the check
                 summary["errors"] += 1
-                problems.append(f"notify: {e}")
+                problem = f"notify: {e}"
+                problems.append(problem)
+            for row in activity:
+                row["detail"]["notified"] = not problem
+                if problem and row["kind"] == "entered":
+                    row["state"], row["detail"]["error"] = "failed", problem
+        store.record_activity(ws, aid, name, automation["owner"], run_id, activity)
         store.audit(ws, owner, "automation_fired", t.api_name, None,
                     {"automation": aid, "name": name, "entered": len(entered), "acted": summary["acted"],
                      "errors": summary["errors"]})
@@ -332,8 +356,9 @@ def check(app, automation: dict, by: str | None = None) -> dict:
 
 
 def _act(ctx, engine, store, ws, t, effect: ActionEffect, name: str, aid: int, keys: list[str], owner,
-         problems: list[str]) -> tuple[int, int]:
-    """Apply the action (or action function) to each object, as the owner; (acted, failed)."""
+         problems: list[str]) -> dict[str, dict]:
+    """Apply the action (or action function) to each object, as the owner: what was done to each, by key
+    ({action, reason, values or changes, error}; sensitive values masked)."""
     from fastapi import HTTPException
 
     from . import ontology
@@ -341,37 +366,41 @@ def _act(ctx, engine, store, ws, t, effect: ActionEffect, name: str, aid: int, k
 
     user = ctx.state.user
     reason = effect.reason.strip() or f"Entity Guard “{name}”"
+
+    def refused(problem: str, label: str = "") -> dict[str, dict]:  # none of them
+        problems.append(problem)
+        return {k: {"action": label or effect.name, "reason": reason, "error": problem} for k in keys}
+
+    results: dict[str, dict] = {}
     if effect.kind == "action":
         try:
             a, values = objects_api._checked_action(t, effect.name, effect.values, reason, user)
         except objects_api._ActionRefused as e:
-            problems.append(f"{effect.name}: {e}")
-            return 0, len(keys)
-        acted = 0
+            return refused(f"{effect.name}: {e}")
+        shown = {p: (ontology.MASK if t.prop(p).sensitive else v) for p, v in values.items()}
         for k in keys:
+            results[k] = {"action": a.label or a.api_name, "reason": reason, "values": shown}
             try:
                 store.apply_edit(ws, t.api_name, k, a.api_name, values, reason, owner)
                 store.audit(ws, owner, "action", t.api_name, k, {
                     "action": a.api_name, "reason": reason, "automation": aid,
-                    "values": {p: (ontology.MASK if t.prop(p).sensitive else v) for p, v in values.items()}})
-                acted += 1
+                    "values": shown})
             except StoreError as e:
                 problems.append(f"{k}: {e}")
-        return acted, len(keys) - acted
+                results[k]["error"] = str(e)
+        return results
 
     try:
         f, code = functions_api._published_def(ctx, effect.name)
     except HTTPException as e:
-        problems.append(_detail(e))
-        return 0, len(keys)
+        return refused(_detail(e))
     if f.kind != "action" or f.on != t.api_name:
-        problems.append(f"{f.name} isn't an action function on {t.api_name}")
-        return 0, len(keys)
+        return refused(f"{f.name} isn't an action function on {t.api_name}", f.label)
     if not ontology.allows(user, f.allowed, False):
-        problems.append(f"its owner may not run {f.label or f.name}")
-        return 0, len(keys)
-    acted = 0
+        return refused(f"its owner may not run {f.label or f.name}", f.label)
+    visible = objects_api._visible(ctx)
     for k in keys:
+        results[k] = {"action": f.label or f.name, "reason": reason}
         try:
             obj = functions_api._object(ctx, engine, t.api_name, k)
             edits, _ = functions_api._run_action(ctx, engine, f, code, obj, effect.values)
@@ -383,11 +412,14 @@ def _act(ctx, engine, store, ws, t, effect: ActionEffect, name: str, aid: int, k
             store.audit(ws, owner, "function_action", t.api_name, k, {
                 "function": f.name, "module": f.module, "params": effect.values, "reason": reason,
                 "objects": len(grouped), "edits": len(edits), "automation": aid})
-            acted += 1
+            results[k] |= {"change_count": len(edits), "changes": [
+                {**e, "value": ontology.MASK if visible[e["type"]].prop(e["property"]).sensitive else e["value"]}
+                for e in edits[:MAX_CHANGES]]}
         except (HTTPException, StoreError) as e:
+            results[k]["error"] = _detail(e)
             if len(problems) < 3:
                 problems.append(f"{k}: {_detail(e)}")
-    return acted, len(keys) - acted
+    return results
 
 
 def _notify(app, effect: NotifyEffect, name: str, aid: int, t, summary: dict) -> None:

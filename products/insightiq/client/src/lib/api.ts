@@ -16,6 +16,8 @@ import type {
   SavedApp,
   AssistReply,
   FunctionEdit,
+  GuardActivityFilter,
+  GuardActivityPage,
   FunctionModule,
   FunctionResult,
   ObjectFunction,
@@ -197,6 +199,11 @@ export const api = {
     request<{ runs: AutomationRun[]; total: number }>(
       `/ontology/automations/${id}/runs?offset=${offset}&limit=${limit}`,
     ),
+  guardActivity: (filter: GuardActivityFilter, offset: number, limit: number) => {
+    const given = Object.entries(filter).filter(([, v]) => v !== undefined && v !== "")
+    const query = new URLSearchParams(given.map(([k, v]) => [k, String(v)]))
+    return request<GuardActivityPage>(`/ontology/automations/activity?${query}&offset=${offset}&limit=${limit}`)
+  },
   saveAutomation: (
     id: number | null,
     body: { name: string; description: string; enabled: boolean; automation: AutomationDef },
@@ -309,6 +316,14 @@ export const useAutomationRuns = (id: number, page: number, size: number, live: 
     queryFn: () => api.automationRuns(id, (page - 1) * size, size),
     placeholderData: keepPreviousData,
     refetchInterval: live && page === 1 ? 10_000 : false,
+  })
+/** What guards did, a page at a time; the first page follows new activity (only while visible) */
+export const useGuardActivity = (filter: GuardActivityFilter, page: number, size: number) =>
+  useQuery({
+    queryKey: ["ontology", "automations", "activity", filter, page, size],
+    queryFn: () => api.guardActivity(filter, (page - 1) * size, size),
+    placeholderData: keepPreviousData,
+    refetchInterval: page === 1 ? 10_000 : false,
   })
 export const useObjectTypes = () => useQuery({ queryKey: ["ontology", "objects", "types"], queryFn: api.objectTypes })
 export const useSearch = (q: string, type?: string) =>

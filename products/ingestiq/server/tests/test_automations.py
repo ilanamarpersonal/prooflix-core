@@ -277,3 +277,159 @@ def test_a_digest_finds_outlier_segments():
     dg = oa.digest(Engine(), s, stages, [t], oa.Digest(measures=["avg_balance"], segment_by="branch"), None)
     assert [(f["kind"], f["segment"]) for f in dg["findings"]] == [("outlier", "F")]
     assert "far above the others" in dg["findings"][0]["text"]
+
+
+def test_activity_lists_what_every_kind_of_guard_did(client):  # noqa: F811
+    """Actions (done or failed), objects that entered a guard that only notifies, and digests: your own guards', an
+    admin's all; kept after the checks or the guard are deleted."""
+    c = client
+    url = "/api/ontology/automations/activity"
+    c.app.state.alert_store.save_channel("ops", "webhook", "Ops", {"url": "https://example.invalid/hook"})
+    c.app.state.alerts.sender = lambda ch, ev: None
+    _login(c, "olga")
+    freeze = _make(c, "Freeze big", BIG, action={"kind": "action", "name": "freeze", "values": {"status": "frozen"},
+                                                 "reason": "Too big"}, notify={"channels": ["ops"]})
+    watch = _make(c, "Frozen", FROZEN, notify={})
+    r = c.post("/api/ontology/automations", json={"name": "Daily", "enabled": False, "automation": {
+        "trigger": {"kind": "digest", "set": {"type": "Account"}, "digest": {"measures": [""]}}, "notify": {}}})
+    daily = r.json()["id"]
+    assert _check(c, freeze)["state"] == _check(c, watch)["state"] == "baseline"
+    empty = c.get(url).json()
+    assert empty["activity"] == [] and empty["total"] == 0 and len(empty["guards"]) == 3
+
+    _accounts(c, [2000.0, 25000.0, 5000.0])  # A1 enters
+    assert _check(c, freeze)["acted"] == 1
+    assert _check(c, watch)["entered"] == 1
+    totals = {a["id"]: (a["acted_total"], a["last"] and a["last"]["acted"])
+              for a in c.get("/api/ontology/automations").json()["automations"]}
+    assert totals == {freeze: (1, 1), watch: (0, 0), daily: (0, None)}
+    assert _check(c, freeze)["entered"] == 0  # the latest check acted on none; the total stays
+    again = next(a for a in c.get("/api/ontology/automations").json()["automations"] if a["id"] == freeze)
+    assert again["acted_total"] == 1 and again["last"]["acted"] == 0
+    assert _check(c, daily)["digest"]["sent"]
+    assert not _check(c, daily)["digest"]["sent"]  # nothing new: not sent, not listed
+    got = c.get(url).json()
+    assert [(a["kind"], a["state"], a["name"], a["key"]) for a in got["activity"]] == [
+        ("digest", "done", "Daily", None), ("entered", "done", "Frozen", "A1"), ("action", "done", "Freeze big", "A1")]
+    acted = got["activity"][2]
+    assert acted["type"] == "Account" and acted["title"] == "A1" and acted["detail"]["values"] == {"status": "frozen"}
+    assert acted["detail"]["reason"] == "Too big" and acted["detail"]["notified"] is True
+    assert "First digest" in got["activity"][0]["detail"]["headline"] and got["types"] == ["Account"]
+
+    # filters and pages
+    def keys(q):
+        x = c.get(f"{url}?{q}")
+        assert x.status_code == 200, x.text
+        return x.json()["total"], [a["automation"] for a in x.json()["activity"]]
+
+    assert keys(f"guard={watch}") == (1, [watch]) and keys("kind=digest") == (1, [daily])
+    assert keys("state=failed") == (0, []) and keys("type=Nope") == (0, [])
+    assert keys("offset=1&limit=1") == (3, [watch])
+    assert keys("since=2000-01-01T00:00:00Z")[0] == 3 and keys("until=2000-01-01T02:00:00%2B02:00")[0] == 0
+    for bad in ("kind=nope", "limit=101", "since=yesterday"):
+        assert c.get(f"{url}?{bad}").status_code == 422
+
+    # deleting its checks, or the guard, keeps what it did
+    assert c.post(f"/api/ontology/automations/{freeze}/runs/delete", json={"all": True}).status_code == 200
+    assert c.delete(f"/api/ontology/automations/{freeze}").status_code == 204
+    gone = c.get(f"{url}?guard={freeze}").json()
+    assert gone["total"] == 1 and gone["activity"][0]["deleted"] and gone["activity"][0]["name"] == "Freeze big"
+    assert {"id": freeze, "name": "Freeze big", "deleted": True} in gone["guards"]
+
+    # others see theirs only; an admin sees all; without the tab, nothing
+    _login(c, "boss")
+    boss = _make(c, "Boss", BIG, notify={})
+    assert _check(c, boss)["state"] == "baseline"
+    _accounts(c, [10.0, 25000.0, 5000.0])
+    _check(c, boss)
+    _accounts(c, [2000.0, 25000.0, 5000.0])
+    assert _check(c, boss)["entered"] == 1
+    assert c.get(url).json()["total"] == 4
+    _login(c, "olga")
+    mine = c.get(url).json()
+    assert mine["total"] == 3 and boss not in [g["id"] for g in mine["guards"]]
+    assert c.get(f"{url}?guard={boss}").json()["total"] == 0
+    _login(c, "dana")
+    assert c.get(url).status_code == 403
+
+
+def test_activity_of_action_functions_and_failures(client, monkeypatch):  # noqa: F811
+    from prooflix.ontology_store import OntologyStore, StoreError
+
+    c = client
+    c.app.state.alerts.sender = lambda ch, ev: None
+    url = "/api/ontology/automations/activity"
+    assert c.post("/api/ontology/functions/risk/publish").status_code == 200
+    cust = {"type": "Customer", "filters": [{"property": "city", "op": "eq", "value": "Tel Aviv"}]}
+    aid = _make(c, "Freeze movers", cust, action={"kind": "function", "name": "freeze_all",
+                                                  "values": {"status": "frozen"}})
+    big = _make(c, "Freeze big", BIG, action={"kind": "action", "name": "freeze", "values": {"status": "frozen"}})
+    note = _make(c, "Tell me", BIG, notify={})
+    for a in (aid, big, note):
+        assert _check(c, a)["state"] == "baseline"
+    data = c.ws / "data" / "tenant1" / "silver" / "customers"
+    pq.write_table(pa.table({"customer_id": [1, 2], "full_name": ["Dana Cohen", "Avi Levi"],
+                             "city": ["Haifa", "Tel Aviv"], "email": ["d@x.io", "a@x.io"]}), data / "part-0.parquet")
+    assert _check(c, aid)["acted"] == 1
+    row = c.get(url).json()["activity"][0]
+    assert row["type"] == "Customer" and row["key"] == "2" and row["detail"]["change_count"] == 1
+    assert row["detail"]["changes"] == [{"type": "Account", "key": "A3", "property": "status", "value": "frozen"}]
+
+    # an action that fails, and a notification that does, say so on the object
+    _accounts(c, [2000.0, 25000.0, 5000.0])
+
+    def down(*a, **k):
+        raise StoreError("the database is down")
+
+    with monkeypatch.context() as m:
+        m.setattr(OntologyStore, "apply_edit", down)
+        failed = _check(c, big)
+    assert failed["state"] == "failed" and failed["acted"] == 0 and failed["errors"] == 1
+    row = c.get(f"{url}?state=failed").json()["activity"][0]
+    assert row["kind"] == "action" and row["key"] == "A1" and row["detail"]["error"] == "the database is down"
+    listed = {a["id"]: a["acted_total"] for a in c.get("/api/ontology/automations").json()["automations"]}
+    assert listed == {aid: 1, big: 0, note: 0}  # a failed one isn't counted
+
+    def broken(*a, **k):
+        raise RuntimeError("no channel answers")
+
+    with monkeypatch.context() as m:
+        m.setattr(oa, "_notify", broken)
+        assert _check(c, note)["errors"] == 1
+    row = c.get(f"{url}?guard={note}").json()["activity"][0]
+    assert row["state"] == "failed" and "no channel answers" in row["detail"]["error"]
+
+
+def test_more_objects_than_a_check_acts_on_are_counted(client, monkeypatch):  # noqa: F811
+    c = client
+    c.app.state.alerts.sender = lambda ch, ev: None
+    monkeypatch.setattr(oa, "MAX_ACT", 1)
+    _accounts(c, [1.0, 1.0, 1.0])
+    aid = _make(c, "Freeze big", BIG, action={"kind": "action", "name": "freeze", "values": {"status": "frozen"}})
+    assert _check(c, aid)["state"] == "baseline"
+    _accounts(c, [2000.0, 3000.0, 4000.0])
+    assert _check(c, aid)["acted"] == 1
+    rows = c.get("/api/ontology/automations/activity").json()["activity"]
+    assert [(r["kind"], r["key"]) for r in rows] == [("entered", None), ("action", "A1")]
+    assert rows[0]["detail"] == {"count": 2, "more": True}
+
+
+def test_activity_starts_with_what_the_audit_log_has(tmp_path):
+    """Before guards recorded their activity, their effects were only in the audit log: they are brought over once."""
+    from prooflix.ontology_store import OntologyStore
+
+    url = f"sqlite:{tmp_path / 'om.db'}"
+    old = OntologyStore(url)
+    aid = old.save_automation("ws", None, "Big", "", "olga", True, {})
+    old.audit("ws", "olga", "action", "Account", "A1", {"action": "freeze", "reason": "r", "automation": aid,
+                                                        "values": {"status": "frozen"}})
+    old.audit("ws", "olga", "action", "Account", "A2", {"action": "freeze", "reason": 'by hand "automation": 1'})
+    old.audit("ws", "olga", "automation_fired", "Account", None, {"automation": aid, "name": "Big", "entered": 1,
+                                                                   "acted": 1, "errors": 0})
+    old.audit("ws", "olga", "automation_fired", "Account", None, {"automation": 9, "name": "Gone", "digest": True,
+                                                                   "findings": 2})
+    for _ in range(2):  # opened again: not brought over twice
+        rows, total = OntologyStore(url).automation_activity("ws")
+        assert total == 2
+        assert [(r["kind"], r["name"], r["key"]) for r in rows] == [("digest", "Gone", None), ("action", "Big", "A1")]
+        assert rows[0]["detail"]["headline"] == "2 things stood out"

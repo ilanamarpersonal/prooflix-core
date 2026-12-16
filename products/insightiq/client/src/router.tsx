@@ -43,12 +43,22 @@ export const router = createBrowserRouter(
         { path: "ontology/audit", caseSensitive: true, element: <AuditPage /> }, // a type named Audit stays /ontology/Audit
         { path: "functions", caseSensitive: true, element: <FunctionsPage /> },
         { path: "entity-guard", caseSensitive: true, element: <EntityGuardPage /> },
+        {
+          path: "entity-guard/activity",
+          caseSensitive: true,
+          element: <EntityGuardPage key="activity" view="activity" />,
+        },
         { path: "entity-guard/new", caseSensitive: true, element: <NewGuardPage /> },
         { path: "entity-guard/:id", caseSensitive: true, element: <GuardPage key="checks" view="checks" /> },
         {
           path: "entity-guard/:id/settings",
           caseSensitive: true,
           element: <GuardPage key="settings" view="settings" />,
+        },
+        {
+          path: "entity-guard/:id/activity",
+          caseSensitive: true,
+          element: <GuardPage key="activity" view="activity" />,
         },
         { path: "entity-guard/:id/checks", element: <Navigate replace to=".." relative="path" /> },
         // the addresses they had under the Object Model

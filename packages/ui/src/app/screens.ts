@@ -230,6 +230,7 @@ export const SCREENS: Screen[] = [
       "How do I get notified when objects enter a set?",
       "How do I run an action on new objects automatically?",
       "Why didn't my guard fire?",
+      "Where do I see the objects my guards acted on?",
     ],
   },
   {

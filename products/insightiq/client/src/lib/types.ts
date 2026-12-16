@@ -637,10 +637,60 @@ export interface Automation {
   last: AutomationRun | null
   next: string | null
   running: boolean
+  /** in the list: how many times its action was applied to an object, over all its checks */
+  acted_total?: number
   /** one automation: its last 20 checks */
   runs?: AutomationRun[]
   /** how many checks it has had (one automation read alone) */
   run_count?: number
+}
+
+/** One thing a guard did (the Activity screen). */
+export interface GuardActivityRow {
+  id: number
+  automation: number
+  /** the guard's name (the one it had, once deleted) */
+  name: string
+  deleted: boolean
+  at: string
+  /** an action on an object, an object that entered (a guard that only notifies), or an insight digest */
+  kind: "action" | "entered" | "digest"
+  state: "done" | "failed"
+  type: string | null
+  key: string | null
+  title: string | null
+  detail: {
+    action?: string
+    reason?: string
+    /** the properties an action set (sensitive values masked) */
+    values?: Record<string, unknown>
+    /** an action function's changes: the first 20, and how many there were */
+    changes?: FunctionEdit[]
+    change_count?: number | null
+    /** objects that entered without a row of their own */
+    count?: number
+    more?: boolean
+    notified?: boolean
+    headline?: string
+    summary?: string
+    error?: string
+  }
+}
+
+export interface GuardActivityFilter {
+  guard?: number
+  kind?: string
+  state?: string
+  type?: string
+  since?: string
+  until?: string
+}
+
+export interface GuardActivityPage {
+  activity: GuardActivityRow[]
+  total: number
+  guards: { id: number; name: string; deleted: boolean }[]
+  types: string[]
 }
 
 export interface AutomationChannel {

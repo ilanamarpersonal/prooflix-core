@@ -599,6 +599,15 @@ Not built yet: object details and linked objects of a selected row, action butto
   (`automation_saved`, `automation_deleted`, `automation_fired`). Checks run one at a time on a worker
   thread (`object_automations.py`), started with the server's scheduler.
 
+- **Activity** (`/entity-guard/activity`, and an **Activity** tab on each guard; `GET /api/ontology/automations/activity`):
+  what guards of every type did, newest first, a page at a time, filtered by guard, kind, result, object type and
+  dates: a row per object an action ran on (the values set, or an action function's first 20 changes, the reason,
+  and why it failed), per object that entered a guard that only notifies, and per digest sent. Objects past a
+  check's 100 are one row with their count; a check that found nothing new adds none. Users see their own guards',
+  admins all. Kept in `prooflix_automation_activity` (sensitive values masked), also after the checks or the guard
+  are deleted; the first time, it is filled from the audit log, which has no failures and no objects of guards that
+  only notify.
+
 - **Insight digest** (trigger `digest`): on its schedule (daily at 07:00 UTC by default) the guard measures up to 5
   metrics of its set's type (§21; or the count of objects) over the set, in total and per segment (a property, or
   `Type.property` of an earlier step: the 50 largest), and compares them with its last digest, kept with that
