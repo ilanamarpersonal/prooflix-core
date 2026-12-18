@@ -105,6 +105,7 @@ class OntologyStore:
                     "object_type TEXT NOT NULL, pk TEXT NOT NULL, property TEXT NOT NULL, value TEXT, "
                     "action TEXT NOT NULL, run TEXT NOT NULL, reason TEXT, username TEXT, at TEXT NOT NULL)",
                     "CREATE INDEX IF NOT EXISTS prooflix_edit_object ON prooflix_edit (workspace, object_type, pk)",
+                    "CREATE INDEX IF NOT EXISTS prooflix_edit_last ON prooflix_edit (workspace, object_type, id)",
                     f"CREATE TABLE IF NOT EXISTS prooflix_audit (id {serial}, at TEXT NOT NULL, username TEXT, "
                     "workspace TEXT NOT NULL, event TEXT NOT NULL, object_type TEXT, pk TEXT, detail TEXT)",
                     "CREATE INDEX IF NOT EXISTS prooflix_audit_workspace ON prooflix_audit (workspace, id)",
@@ -138,6 +139,10 @@ class OntologyStore:
                     "created TEXT NOT NULL, updated TEXT NOT NULL)",
                     "CREATE TABLE IF NOT EXISTS prooflix_automation_member (workspace TEXT NOT NULL, "
                     "automation INTEGER NOT NULL, pk TEXT NOT NULL, PRIMARY KEY (workspace, automation, pk))",
+                    # the watched values of those objects, for guards on changes (as a JSON list)
+                    "CREATE TABLE IF NOT EXISTS prooflix_automation_mark (workspace TEXT NOT NULL, "
+                    "automation INTEGER NOT NULL, pk TEXT NOT NULL, mark TEXT NOT NULL, "
+                    "PRIMARY KEY (workspace, automation, pk))",
                     f"CREATE TABLE IF NOT EXISTS prooflix_automation_run (id {serial}, workspace TEXT NOT NULL, "
                     "automation INTEGER NOT NULL, started TEXT NOT NULL, finished TEXT, state TEXT NOT NULL, "
                     "members INTEGER, entered INTEGER, acted INTEGER, errors INTEGER, detail TEXT, objects TEXT, "
@@ -244,7 +249,8 @@ class OntologyStore:
     # ------------------------------------------------------------ edits
     def apply_edit(self, workspace: str, object_type: str, pk: str, action: str, values: dict,
                    reason: str, user: str | None) -> str:
-        """One row per property the action sets, sharing one run id and time. Returns the time."""
+        """One row per property the action sets, sharing one run id and time. Returns the time. A created, deleted
+        or restored object and a linked pair are rows too, under names no property has (``object_changes.py``)."""
         self._ensure()
         at = _now()
         run = uuid.uuid4().hex
@@ -273,22 +279,30 @@ class OntologyStore:
                     (workspace, object_type, *chunk),
                 )
                 for pk, prop, value, by, at, action, _ in cur.fetchall():
+                    if prop.startswith("$"):  # created, deleted, a pair linked: not a property
+                        continue
                     out.setdefault(pk, {})[prop] = {"value": json.loads(value), "by": by, "at": at, "action": action}
         return out
 
-    def type_edits(self, workspace: str, object_type: str) -> dict[str, dict]:
-        """{pk: {property: value}}: the newest edited value of each property of every edited object of a type."""
+    def edit_versions(self, workspace: str) -> dict[str, int]:
+        """Each type's newest edit: its objects changed since when this number grew."""
         self._ensure()
-        out: dict[str, dict] = {}
         with self._cursor() as cur:
-            cur.execute(self._sql("SELECT pk, property, value FROM prooflix_edit WHERE workspace = ? "
-                                  "AND object_type = ? ORDER BY id"), (workspace, object_type))
-            for pk, prop, value in cur.fetchall():
-                out.setdefault(pk, {})[prop] = json.loads(value)
-        return out
+            cur.execute(self._sql("SELECT object_type, MAX(id) FROM prooflix_edit WHERE workspace = ? "
+                                  "GROUP BY object_type"), (workspace,))
+            return {t: int(i) for t, i in cur.fetchall()}
+
+    def type_changes(self, workspace: str, object_type: str, last: int) -> list[tuple]:
+        """Every edit of a type's objects up to ``last``, oldest first: (key, property, value, by, at)."""
+        self._ensure()
+        with self._cursor() as cur:
+            cur.execute(self._sql("SELECT pk, property, value, username, at FROM prooflix_edit WHERE workspace = ? "
+                                  "AND object_type = ? AND id <= ? ORDER BY id"), (workspace, object_type, last))
+            return [(pk, prop, json.loads(v), by, at) for pk, prop, v, by, at in cur.fetchall()]
 
     def history(self, workspace: str, object_type: str, pk: str) -> list[dict]:
-        """Every action run on one object, newest first, with the values it set."""
+        """Every action run on one object, newest first, with the values it set, what it did to the object itself
+        (``event``: created, deleted, restored) and the pairs it linked or unlinked (``links``)."""
         self._ensure()
         with self._cursor() as cur:
             cur.execute(
@@ -299,11 +313,15 @@ class OntologyStore:
             rows = cur.fetchall()
         runs: list[dict] = []
         for prop, value, action, reason, by, at, run in rows:
-            if runs and runs[-1]["run"] == run:
-                runs[-1]["values"][prop] = json.loads(value)
+            if not runs or runs[-1]["run"] != run:
+                runs.append({"run": run, "action": action, "reason": reason, "by": by, "at": at, "values": {},
+                             "event": None, "links": []})
+            if prop == "$object":
+                runs[-1]["event"] = json.loads(value)
+            elif prop.startswith("$link:"):
+                runs[-1]["links"].append({"link": prop[6:], **json.loads(value)})
             else:
-                runs.append({"run": run, "action": action, "reason": reason, "by": by, "at": at,
-                             "values": {prop: json.loads(value)}})
+                runs[-1]["values"][prop] = json.loads(value)
         return runs
 
     # ------------------------------------------------------------ audit
@@ -606,8 +624,7 @@ class OntologyStore:
                                   "definition = ?, updated = ? WHERE workspace = ? AND id = ?"),
                         (name, description, int(enabled), json.dumps(definition), now, workspace, aid))
             if reset:
-                cur.execute(self._sql("DELETE FROM prooflix_automation_member WHERE workspace = ? AND automation = ?"),
-                            (workspace, aid))
+                self._forget_members(cur, workspace, aid)
                 cur.execute(self._sql("UPDATE prooflix_automation_run SET state = 'reset' WHERE workspace = ? "
                                       "AND automation = ? AND state IN ('baseline', 'done', 'partial')"),
                             (workspace, aid))
@@ -616,8 +633,8 @@ class OntologyStore:
     def delete_automation(self, workspace: str, aid: int) -> None:
         self._ensure()
         with self._cursor() as cur:
-            for table, col in (("prooflix_automation_member", "automation"), ("prooflix_automation_run", "automation"),
-                               ("prooflix_automation", "id")):
+            self._forget_members(cur, workspace, aid)
+            for table, col in (("prooflix_automation_run", "automation"), ("prooflix_automation", "id")):
                 cur.execute(self._sql(f"DELETE FROM {table} WHERE workspace = ? AND {col} = ?"), (workspace, aid))
 
     def delete_automation_runs(self, workspace: str, aid: int, ids: list[int] | None) -> int:
@@ -636,12 +653,16 @@ class OntologyStore:
             cur.execute(self._sql("SELECT count(*) FROM prooflix_automation_run WHERE workspace = ? AND automation = ? "
                                   "AND state IN ('baseline', 'done', 'partial')"), (workspace, aid))
             if not int(cur.fetchall()[0][0]):
-                cur.execute(self._sql("DELETE FROM prooflix_automation_member WHERE workspace = ? AND automation = ?"),
-                            (workspace, aid))
+                self._forget_members(cur, workspace, aid)
             return gone
 
-    def automation_members(self, workspace: str, aid: int) -> set[str] | None:
-        """The objects in its set at its last check; None before its first check (or after a reset)."""
+    def _forget_members(self, cur, workspace: str, aid: int) -> None:
+        for table in ("prooflix_automation_member", "prooflix_automation_mark"):
+            cur.execute(self._sql(f"DELETE FROM {table} WHERE workspace = ? AND automation = ?"), (workspace, aid))
+
+    def automation_members(self, workspace: str, aid: int) -> dict[str, list] | None:
+        """The objects in its set at its last check, each with its watched values; None before its first check
+        (or after a reset)."""
         self._ensure()
         with self._cursor() as cur:
             cur.execute(self._sql("SELECT count(*) FROM prooflix_automation_run WHERE workspace = ? AND automation = ? "
@@ -650,16 +671,24 @@ class OntologyStore:
                 return None
             cur.execute(self._sql("SELECT pk FROM prooflix_automation_member WHERE workspace = ? AND automation = ?"),
                         (workspace, aid))
-            return {r[0] for r in cur.fetchall()}
+            out: dict[str, list] = {r[0]: [] for r in cur.fetchall()}
+            cur.execute(self._sql("SELECT pk, mark FROM prooflix_automation_mark WHERE workspace = ? "
+                                  "AND automation = ?"), (workspace, aid))
+            out.update({pk: json.loads(mark) for pk, mark in cur.fetchall()})
+            return out
 
-    def replace_automation_members(self, workspace: str, aid: int, pks: list[str]) -> None:
+    def replace_automation_members(self, workspace: str, aid: int, members: dict[str, list]) -> None:
         self._ensure()
         with self._cursor() as cur:
-            cur.execute(self._sql("DELETE FROM prooflix_automation_member WHERE workspace = ? AND automation = ?"),
-                        (workspace, aid))
+            self._forget_members(cur, workspace, aid)
             sql = self._sql("INSERT INTO prooflix_automation_member (workspace, automation, pk) VALUES (?, ?, ?)")
-            for i in range(0, len(pks), 1000):
-                cur.executemany(sql, [(workspace, aid, pk) for pk in pks[i:i + 1000]])
+            marks = self._sql("INSERT INTO prooflix_automation_mark (workspace, automation, pk, mark) "
+                              "VALUES (?, ?, ?, ?)")
+            rows = list(members.items())
+            for i in range(0, len(rows), 1000):
+                cur.executemany(sql, [(workspace, aid, pk) for pk, _ in rows[i:i + 1000]])
+                if watched := [(workspace, aid, pk, json.dumps(v)) for pk, v in rows[i:i + 1000] if v]:
+                    cur.executemany(marks, watched)
 
     def start_automation_run(self, workspace: str, aid: int, by: str | None) -> int:
         self._ensure()
@@ -672,15 +701,16 @@ class OntologyStore:
 
     def finish_automation_run(self, run_id: int, state: str, members: int | None, entered: int, acted: int,
                               errors: int, detail: str = "", objects: list | None = None,
-                              digest: dict | None = None) -> None:
-        """``digest``: an insight digest's values and findings, kept in the objects column (the next digest
-        compares with it)."""
+                              digest: dict | None = None, threshold: dict | None = None) -> None:
+        """``digest``: an insight digest's values and findings, and ``threshold``: a number's value and whether it
+        is past its line, kept in the objects column (the next check compares with it)."""
         self._ensure()
         with self._cursor() as cur:
             cur.execute(self._sql("UPDATE prooflix_automation_run SET finished = ?, state = ?, members = ?, "
                                   "entered = ?, acted = ?, errors = ?, detail = ?, objects = ? WHERE id = ?"),
                         (_now(), state, members, entered, acted, errors, detail[:2000],
-                         json.dumps({"digest": digest} if digest is not None else objects or [], default=str),
+                         json.dumps({"digest": digest} if digest is not None else
+                                    {"threshold": threshold} if threshold is not None else objects or [], default=str),
                          run_id))
 
     _RUN_COLS = "r.id, r.automation, r.started, r.finished, r.state, r.members, r.entered, r.acted, r.errors, " \
@@ -694,7 +724,7 @@ class OntologyStore:
         return {"id": int(i), "automation": int(aid), "started": started, "finished": finished, "state": state,
                 "members": members, "entered": entered or 0, "acted": acted or 0, "errors": errors or 0,
                 "detail": detail or "", "objects": kept if isinstance(kept, list) else [], "by": by,
-                "digest": digest}
+                "digest": digest, "threshold": kept.get("threshold") if isinstance(kept, dict) else None}
 
     def automation_runs(self, workspace: str, aid: int | None = None, limit: int = 20, offset: int = 0) -> list[dict]:
         """Checks, newest first: one automation's ``limit`` after the newest ``offset``, or (no ``aid``) each

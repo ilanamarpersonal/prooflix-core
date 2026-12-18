@@ -57,6 +57,10 @@ export interface Action {
   api_name: string
   label?: string
   description?: string
+  /** edit (the default) sets properties, create makes an object, delete removes one; link, unlink: a link table's pair */
+  kind?: "edit" | "create" | "delete" | "link" | "unlink"
+  /** link, unlink: which link of the type */
+  link?: string
   parameters: ActionParam[]
   allowed: string[]
   require_reason?: boolean
@@ -228,6 +232,9 @@ export interface HistoryRun {
   by: string | null
   at: string
   values: Record<string, unknown>
+  /** what it did to the object itself */
+  event?: "created" | "deleted" | "restored" | null
+  links?: { link: string; to: string; linked: boolean }[]
 }
 
 export interface AuditEvent {
@@ -471,6 +478,10 @@ export interface AppTableWidget extends AppWidgetBase {
   sort: string
   desc: boolean
   page_size: number
+  /** buttons: actions of the type by name, action functions as fn:<name> */
+  actions?: string[]
+  /** a row opens its object in a side panel */
+  details?: boolean
 }
 
 /** Narrows the tables it targets: a value from a list, a text search or a number range on one property */
@@ -556,6 +567,15 @@ export interface AppTablePage {
   total: number
 }
 
+export type GuardTrigger = "enters_set" | "leaves_set" | "changes" | "threshold" | "digest"
+
+/** A measure over the set ("" is the count of objects) and the line it crosses */
+export interface GuardThreshold {
+  measure: string
+  op: "gt" | "gte" | "lt" | "lte"
+  value: number
+}
+
 /** What an insight digest measures, and what counts as standing out */
 export interface GuardDigest {
   /** metrics of the set's last type; "" is the count of objects */
@@ -602,7 +622,15 @@ export interface DigestResult {
  * insight digest of metrics over a set, sent to channels
  */
 export interface AutomationDef {
-  trigger: { kind: "enters_set" | "digest"; set: ObjectSetDef; schedule: string; digest?: GuardDigest | null }
+  trigger: {
+    kind: GuardTrigger
+    set: ObjectSetDef
+    schedule: string
+    /** changes: the properties whose new values fire it */
+    watch?: string[]
+    threshold?: GuardThreshold | null
+    digest?: GuardDigest | null
+  }
   notify: { channels: string[]; severity: "info" | "warning" | "critical"; message: string } | null
   action: { kind: "action" | "function"; name: string; values: Record<string, unknown>; reason: string } | null
 }
@@ -653,8 +681,8 @@ export interface GuardActivityRow {
   name: string
   deleted: boolean
   at: string
-  /** an action on an object, an object that entered (a guard that only notifies), or an insight digest */
-  kind: "action" | "entered" | "digest"
+  /** an action on an object, an object that entered, left or changed, a number that crossed its line, or a digest */
+  kind: "action" | "entered" | "left" | "changed" | "threshold" | "digest"
   state: "done" | "failed"
   type: string | null
   key: string | null
@@ -671,6 +699,10 @@ export interface GuardActivityRow {
     count?: number
     more?: boolean
     notified?: boolean
+    /** a guard on changes: the watched properties that have another value */
+    changed?: { property: string; before: string | null; after: string | null }[]
+    /** it left because it is gone (deleted) */
+    gone?: boolean
     headline?: string
     summary?: string
     error?: string
@@ -697,4 +729,31 @@ export interface AutomationChannel {
   id: string
   name: string
   kind: string
+}
+
+/** The workspace's lineage: what each thing is made from, and how that is known */
+export interface LineageNode {
+  id: string
+  kind: "source" | "pipeline" | "table" | "type" | "function" | "guard" | "set" | "app"
+  key: string
+  label: string
+  layer?: Layer
+  /** a table something names that isn't in the catalog */
+  missing?: boolean
+  rows?: number | null
+  connection?: string
+  schedule?: string | null
+  /** the pipelines a pipeline runs */
+  runs?: string[]
+  columns?: string[]
+  module?: string
+  action?: boolean
+  enabled?: boolean
+}
+
+export interface Lineage {
+  nodes: LineageNode[]
+  edges: { from: string; to: string; how: "declared" | "known" | "inferred" }[]
+  /** types, guards, sets and apps the user may not see */
+  hidden: number
 }

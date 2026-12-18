@@ -10,8 +10,7 @@ of its own::
 ``compile`` turns it into one SELECT per step over the object views (so row rules, casts and link
 tables all apply) and the API counts each step and pages through the last. A set runs with the
 viewer's own access: a type they don't see can't be a step, and they can't filter on sensitive
-properties they don't see. Filters compare the table's values (actions' edits are shown, not
-filtered on).
+properties they don't see. Filters see objects as actions left them (``object_changes.py``).
 """
 
 from __future__ import annotations
@@ -77,18 +76,18 @@ def _where(t: ObjectType, filters: list[Filter], alias: str, user, sensitive_ok:
 
 
 def compile(s: ObjectSet, visible: dict[str, ObjectType], user, sensitive_ok: bool | None = None,
-            views: dict[str, str] | None = None) -> list[dict]:
+            plain: bool = False) -> list[dict]:
     """[{type, link, sql}] for each step: the base type, then each link followed. SetError when the set
     names a type, link or property the viewer can't use. ``sensitive_ok=False``: no filters on sensitive
-    properties whatever the user may see (AI Assist). ``views``: a type's view in place of its object view
-    (automations: the view with actions' edits laid over, so filters see edited values)."""
-    view = lambda x: (views or {}).get(x.api_name) or object_view(x)  # noqa: E731
+    properties whatever the user may see (AI Assist). ``plain``: over the tables alone, without what actions
+    changed (SQL to show people, which names only tables). Each step keeps the types its SQL reads (``refs``)."""
+    view = lambda x: object_view(x, plain)  # noqa: E731
     t = visible.get(s.type)
     if t is None:
         raise SetError(f"No object type {s.type}")
     where = _where(t, s.filters, "s0", user, sensitive_ok)
     sql = f"SELECT * FROM ({view(t)}) AS s0" + (f" WHERE {' AND '.join(where)}" if where else "")
-    out = [{"type": t.api_name, "link": None, "sql": sql}]
+    out = [{"type": t.api_name, "link": None, "sql": sql, "refs": [t]}]
     for i, step in enumerate(s.steps, start=1):
         k = next((x for x in ontology.links_of(t.api_name, visible) if x["name"] == step.link), None)
         if k is None or k["target"] not in visible:
@@ -98,12 +97,13 @@ def compile(s: ObjectSet, visible: dict[str, ObjectType], user, sensitive_ok: bo
         here = f"SELECT CAST(p.{q(k['here'])} AS VARCHAR) FROM ({sql}) AS p"
         if k["via"]:
             via = k["via"]
-            here = (f"SELECT CAST({q(via['there'])} AS VARCHAR) FROM {ontology.table_sql(via['table'])} "
+            here = (f"SELECT CAST({q(via['there'])} AS VARCHAR) FROM "
+                    f"{ontology.table_sql(via['table']) if plain else ontology.via_sql(via)} "
                     f"WHERE CAST({q(via['here'])} AS VARCHAR) IN ({here})")
         conds = [f"CAST({alias}.{q(k['there'])} AS VARCHAR) IN ({here})"] + _where(target, step.filters, alias, user,
                                                                                     sensitive_ok)
         sql = f"SELECT * FROM ({view(target)}) AS {alias} WHERE {' AND '.join(conds)}"
-        out.append({"type": target.api_name, "link": step.link, "sql": sql, "k": k})
+        out.append({"type": target.api_name, "link": step.link, "sql": sql, "k": k, "refs": [*out[-1]["refs"], target]})
         t = target
     return out
 
@@ -170,7 +170,7 @@ def _joined(stages: list[dict], back_to: int) -> str:
         k, child, parent = stages[i]["k"], f"r{i}", f"r{i - 1}"
         if k["via"]:
             v = f"v{i}"
-            sql += (f" JOIN {ontology.table_sql(k['via']['table'])} AS {v} "
+            sql += (f" JOIN {ontology.via_sql(k['via'])} AS {v} "
                     f"ON CAST({v}.{q(k['via']['there'])} AS VARCHAR) = CAST({child}.{q(k['there'])} AS VARCHAR)"
                     f" JOIN ({stages[i - 1]['sql']}) AS {parent} "
                     f"ON CAST({parent}.{q(k['here'])} AS VARCHAR) = CAST({v}.{q(k['via']['here'])} AS VARCHAR)")

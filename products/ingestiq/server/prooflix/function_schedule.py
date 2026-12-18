@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import object_functions as fx
+from . import object_changes, object_functions as fx
 from .ontology_store import StoreError, store_for
 
 log = logging.getLogger(__name__)
@@ -168,6 +168,7 @@ def run(app, f: fx.FunctionDef, code: str, by: str | None = None, stop: threadin
         t = types.get(f.on)
         if t is None:
             return finish("failed", f"{f.on} isn't a published object type")
+        object_changes.attach(types.values(), store, ws)
         engine = objects_api._Engine(CatalogPaths(settings.workspace, settings.catalog_dir))
         # the system's reads: every published type, sensitive values always masked
         reader = functions_api._Reader(_System(app), engine, types, lambda _t: False)

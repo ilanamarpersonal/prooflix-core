@@ -54,6 +54,8 @@ class TaskBase(_Model):
     key: str = Field(pattern=TASK_KEY_PATTERN, description="Unique task key within the pipeline")
     description: str | None = None
     depends_on: list[str] = Field(default_factory=list, description="Upstream task keys")
+    reads: list[str] = Field(default_factory=list, max_length=200, description="Tables it reads, for lineage")
+    writes: list[str] = Field(default_factory=list, max_length=200, description="Tables it writes, for lineage")
     retries: int = Field(default=0, ge=0, le=10, description="Extra attempts after a failure")
     timeout_seconds: float | None = Field(default=None, gt=0)
 

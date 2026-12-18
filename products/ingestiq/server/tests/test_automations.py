@@ -433,3 +433,71 @@ def test_activity_starts_with_what_the_audit_log_has(tmp_path):
         assert total == 2
         assert [(r["kind"], r["name"], r["key"]) for r in rows] == [("digest", "Gone", None), ("action", "Big", "A1")]
         assert rows[0]["detail"]["headline"] == "2 things stood out"
+
+
+def _guard(c, trigger: dict, **effects) -> int:
+    r = c.post("/api/ontology/automations", json={"name": trigger["kind"], "enabled": False,
+                                                  "automation": {"trigger": trigger, **effects}})
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+def test_objects_leaving_a_set_and_changing(client):  # noqa: F811
+    c = client
+    leaves = _guard(c, {"kind": "leaves_set", "set": BIG}, notify={},
+                    action={"name": "freeze", "values": {"status": "frozen"}})
+    changes = _guard(c, {"kind": "changes", "set": {"type": "Account"}, "watch": ["status", "balance"]},
+                     action={"name": "freeze", "values": {"status": "active"}})
+    assert _check(c, leaves)["state"] == _check(c, changes)["state"] == "baseline"
+    _accounts(c, [100.0, 10.0, 5000.0])
+    left = _check(c, leaves)  # A2 left, and is frozen
+    assert left["entered"] == left["acted"] == 1 and left["objects"] == [{"key": "A2", "title": "A2"}]
+    event = c.app.state.alert_store.history()[0]
+    assert event["fields"]["Left"].startswith("1 ") and "left the set" in event["line"]
+
+    changed = _check(c, changes)
+    assert changed["entered"] == changed["acted"] == 1
+    row = c.get("/api/ontology/automations/activity", params={"guard": changes}).json()["activity"][0]
+    assert row["kind"] == "action" and row["detail"]["changed"] == [
+        {"property": "status", "before": "active", "after": "frozen"},
+        {"property": "balance", "before": "25000.0", "after": "10.0"}]
+    assert _check(c, changes)["entered"] == 0  # its own action doesn't fire it again
+
+    store = oa.store_for(c.app.state.settings)
+    store.apply_edit(str(c.ws.resolve()), "Account", "A3", "x", {"$object": "deleted"}, "", "boss")
+    gone = _check(c, leaves)  # a deleted object leaves; there is nothing to act on
+    assert gone["entered"] == 1 and gone["acted"] == 0 and gone["errors"] == 0
+    row = c.get("/api/ontology/automations/activity", params={"kind": "left"}).json()["activity"][0]
+    assert row["key"] == "A3" and row["detail"]["gone"]
+
+
+def test_a_number_crossing_a_line(client):  # noqa: F811
+    c = client
+    aid = _guard(c, {"kind": "threshold", "set": BIG, "threshold": {"op": "gte", "value": 3}}, notify={})
+    first = _check(c, aid)
+    assert first["state"] == "baseline" and first["threshold"]["value"] == 2
+    _accounts(c, [2000.0, 25000.0, 5000.0])
+    assert _check(c, aid)["entered"] == 1
+    assert c.app.state.alert_store.history()[0]["fields"]["Crossed"].endswith("at least 3")
+    assert _check(c, aid)["entered"] == 0  # still past it
+    _accounts(c, [2.0, 25000.0, 5000.0])
+    assert _check(c, aid)["entered"] == 0  # back
+    _accounts(c, [2000.0, 25000.0, 5000.0])
+    assert _check(c, aid)["entered"] == 1
+    assert c.get("/api/ontology/automations/activity", params={"kind": "threshold"}).json()["total"] == 2
+
+
+def test_what_the_new_triggers_may_be(client):  # noqa: F811
+    c = client
+    for trigger, effects in (
+        ({"kind": "changes", "set": BIG}, {"notify": {}}),  # nothing to watch
+        ({"kind": "changes", "set": BIG, "watch": ["nope"]}, {"notify": {}}),
+        ({"kind": "changes", "set": {"type": "Customer"}, "watch": ["email"]}, {"notify": {}}),  # sensitive
+        ({"kind": "threshold", "set": BIG}, {"notify": {}}),
+        ({"kind": "threshold", "set": BIG, "threshold": {"value": 1, "measure": "nope"}}, {"notify": {}}),
+        ({"kind": "threshold", "set": BIG, "threshold": {"value": 1}}, {"action": {"name": "freeze"}}),
+        ({"kind": "enters_set", "set": BIG, "watch": ["status"]}, {"notify": {}}),
+    ):
+        r = c.post("/api/ontology/automations", json={"name": "x", "enabled": False,
+                                                      "automation": {"trigger": trigger, **effects}})
+        assert r.status_code == 422, (trigger, r.text)

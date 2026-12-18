@@ -7,6 +7,7 @@ import { AuditPage } from "@/pages/audit-page"
 import { ConnectPage } from "@/pages/connect-page"
 import { EntityGuardPage, GuardPage, NewGuardPage } from "@/pages/entity-guard-page"
 import { FunctionsPage } from "@/pages/functions-page"
+import { LineagePage } from "@/pages/lineage-page"
 import { ObjectRoute, ObjectsPage } from "@/pages/objects-page"
 import { OntologyPage } from "@/pages/ontology-page"
 import { OntologyWizardPage } from "@/pages/ontology-wizard-page"
@@ -30,11 +31,11 @@ export const router = createBrowserRouter(
     {
       path: "/",
       element: (
-        // Functions and Entity Guard open their lists from the menu, not the module or guard last open
+        // Objects, Functions and Entity Guard open their start screen from the menu, not the one last open
         <ProductApp
           productId="insightiq"
           useCommands={useInsightiqCommands}
-          alwaysHome={["functions", "entity-guard"]}
+          alwaysHome={["objects", "functions", "entity-guard"]}
         />
       ),
       children: [
@@ -42,6 +43,7 @@ export const router = createBrowserRouter(
         { path: "ontology/new", element: <OntologyWizardPage key="new" /> },
         { path: "ontology/audit", caseSensitive: true, element: <AuditPage /> }, // a type named Audit stays /ontology/Audit
         { path: "functions", caseSensitive: true, element: <FunctionsPage /> },
+        { path: "lineage", caseSensitive: true, element: <LineagePage /> },
         { path: "entity-guard", caseSensitive: true, element: <EntityGuardPage /> },
         {
           path: "entity-guard/activity",

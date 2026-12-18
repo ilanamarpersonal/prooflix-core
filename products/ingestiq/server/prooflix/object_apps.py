@@ -10,12 +10,13 @@ object set)::
          "set": {"type": "Customer", "steps": [{"link": "accounts"}]}, "columns": ["balance", "status"],
          "sort": "balance", "desc": true, "page_size": 25}]}
 
-A **table** shows an object set's last step; a **number** one value over it (one of its type's metrics, a
+A **table** shows an object set's last step, with buttons for the actions it offers (on a row, or to create an
+object) and a row's object beside it when ``details`` is on; a **number** one value over it (one of its type's metrics, a
 count, or a sum, average, minimum or maximum of a property); a **chart** that value per group (a property's values, or a date's
 day, week, month, quarter or year) as bars, a line, an area or a pie; a **filter** narrows the widgets it
 targets (a value from a list, a text search, or a number range on one property of a type in their chain);
 **text** is a heading or a note. The definition holds no data and no code: the widgets run through the object API with the
-viewer's own access (row rules, masking, links), so sharing an app shares only its layout.
+viewer's own access (row rules, masking, links, who may run an action), so sharing an app shares only its layout.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from .ontology import FIELD_NAME, TYPE_NAME
 
 MAX_WIDGETS = 40
 MAX_COLUMNS = 12
+MAX_ACTIONS = 8
 WIDGET_ID = r"^[a-z][a-z0-9_-]{0,31}$"
 COLUMN = r"^(fn:)?[a-z][A-Za-z0-9_]{0,63}$"  # a property, or fn:<a read function>
 # a property of the last step's type, or Type.property of a type an earlier step reached it from
@@ -66,6 +68,16 @@ class TableWidget(_Widget):
     sort: str = Field("", pattern=r"^(|(fn:)?[a-z][A-Za-z0-9_]{0,63})$")
     desc: bool = False
     page_size: int = Field(25, ge=5, le=100)
+    # buttons: actions of the last step's type, and action functions on it as fn:<name>. They say which are offered:
+    # who may run one is the action's own rule, checked when it runs
+    actions: list[Annotated[str, Field(pattern=COLUMN)]] = Field(default=[], max_length=MAX_ACTIONS)
+    details: bool = False  # a row opens its object: properties, linked objects, history
+
+    @model_validator(mode="after")
+    def _once(self):
+        if len(set(self.actions)) != len(self.actions):
+            raise ValueError("an action has one button")
+        return self
 
 
 class FilterWidget(_Widget):

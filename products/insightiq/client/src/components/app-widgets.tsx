@@ -21,6 +21,7 @@ import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { Button } from "@prooflix/ui/components/ui/button"
 import { Input } from "@prooflix/ui/components/ui/input"
 import { Skeleton } from "@prooflix/ui/components/ui/skeleton"
+import { ObjectPanel, RunButtons, RunDialog, useWidgetActions } from "@/components/app-object-panel"
 import { show } from "@/components/ontology-ui"
 import { FnLabel, showFn, useFunctionColumns } from "@/components/function-columns"
 import { selectClass } from "@/components/set-filters"
@@ -36,6 +37,7 @@ import type {
   AppWidget,
   Metric,
   ObjectSetDef,
+  OntologyObject,
   PublishedType,
   SetFilter,
 } from "@/lib/types"
@@ -108,11 +110,14 @@ function TableView({
   set,
   byName,
   canOpen,
+  preview = false,
 }: {
   widget: AppTableWidget
   set: ObjectSetDef
   byName: Map<string, PublishedType>
   canOpen: boolean
+  /** in the editor: the buttons show but don't run */
+  preview?: boolean
 }) {
   const [offset, setOffset] = useState(0)
   // rows per page: the app's setting, which whoever opens it can change for themselves (never saved)
@@ -137,6 +142,10 @@ function TableView({
         return fc.shown.filter((f) => f.name === c.slice(3)).map((f) => ({ key: c, fn: f }))
       })
     : props.map((p) => ({ key: p.api_name, prop: p }))
+  const buttons = useWidgetActions(widget, t)
+  const [run, setRun] = useState<{ run: (typeof buttons.row)[number]; obj: OntologyObject | null } | null>(null)
+  const [open, setOpen] = useState<OntologyObject | null>(null)
+  const select = widget.details && !preview ? setOpen : undefined
   const sortBy = (by: string) => setSort((s) => (s.by === by ? { by, desc: !s.desc } : { by, desc: false }))
   const head = (by: string, label: ReactNode) => (
     <th key={by || "title"} className="bg-card sticky top-0 px-3 py-2 font-medium">
@@ -151,6 +160,21 @@ function TableView({
   const data = page.data
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      {buttons.create.length > 0 && (
+        <div className="flex flex-wrap gap-2 px-3 pb-2">
+          <RunButtons runs={buttons.create} disabled={preview} onRun={(r) => setRun({ run: r, obj: null })} />
+        </div>
+      )}
+      {run && t && <RunDialog run={run.run} type={t} obj={run.obj} onClose={() => setRun(null)} />}
+      {open && (
+        <ObjectPanel
+          target={{ type: open.type, pk: open.pk ?? "" }}
+          widget={widget}
+          byName={byName}
+          canOpen={canOpen}
+          onClose={() => setOpen(null)}
+        />
+      )}
       <div className={cn("min-h-0 flex-1 overflow-auto", page.isFetching && "opacity-60")}>
         {data.objects.length === 0 ? (
           <p className="text-muted-foreground p-3 text-sm">No objects.</p>
@@ -174,16 +198,33 @@ function TableView({
                     </th>
                   ),
                 )}
+                {buttons.row.length > 0 && <th className="bg-card sticky top-0 px-3 py-2 font-medium">Actions</th>}
               </tr>
             </thead>
             <tbody>
               {data.objects.map((o) => (
-                <tr key={o.pk} className="hover:bg-muted/40 border-t">
+                <tr
+                  key={o.pk}
+                  className={cn("hover:bg-muted/40 border-t", select && "cursor-pointer")}
+                  onClick={select && (() => select(o))}
+                >
                   <td className="px-3 py-1.5">
-                    {canOpen ? (
+                    {select ? (
+                      // a button too, so the keyboard opens it
+                      <button
+                        type="button"
+                        className="text-left font-medium text-violet-700 hover:underline dark:text-violet-300"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          select(o)
+                        }}
+                      >
+                        {show(o.title)}
+                      </button>
+                    ) : canOpen ? (
                       <Link
                         to={`/objects/${o.type}/${encodeURIComponent(o.pk ?? "")}`}
-                        className="font-medium text-violet-700 hover:underline dark:text-violet-300"
+                        className="text-left font-medium text-violet-700 hover:underline dark:text-violet-300"
                       >
                         {show(o.title)}
                       </Link>
@@ -209,6 +250,13 @@ function TableView({
                             : "…"}
                       </td>
                     ),
+                  )}
+                  {buttons.row.length > 0 && (
+                    <td className="px-3 py-1">
+                      <div className="flex gap-1.5">
+                        <RunButtons runs={buttons.row} disabled={preview} onRun={(r) => setRun({ run: r, obj: o })} />
+                      </div>
+                    </td>
                   )}
                 </tr>
               ))}
@@ -977,7 +1025,13 @@ export function AppCanvas({
       last={order.at(-1) === w.id}
     >
       {w.kind === "table" ? (
-        <TableView widget={w} set={tableSet(w, widgets, values, byName)} byName={byName} canOpen={canOpen} />
+        <TableView
+          widget={w}
+          set={tableSet(w, widgets, values, byName)}
+          byName={byName}
+          canOpen={canOpen}
+          preview={editable}
+        />
       ) : w.kind === "metric" ? (
         <MetricView widget={w} set={tableSet(w, widgets, values, byName)} byName={byName} onDrill={onDrill} />
       ) : w.kind === "chart" ? (

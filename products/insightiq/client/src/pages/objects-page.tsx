@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router"
-import { ArrowLeft, ArrowRight, Boxes, ChevronRight, Loader2, Network, Search, Zap } from "lucide-react"
+import { ArrowLeft, ArrowRight, Boxes, ChevronRight, Loader2, Network, Plus, Search, Zap } from "lucide-react"
 
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { PageHeader } from "@prooflix/ui/app/page-header"
@@ -9,13 +9,13 @@ import { Button } from "@prooflix/ui/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@prooflix/ui/components/ui/card"
 import { Input } from "@prooflix/ui/components/ui/input"
 import { Skeleton } from "@prooflix/ui/components/ui/skeleton"
-import { Textarea } from "@prooflix/ui/components/ui/textarea"
 import { FnLabel, FunctionColumnsPicker, showFn, useFunctionColumns } from "@/components/function-columns"
 import { LayerBadge, show, TypeAvatar, useDebounced } from "@/components/ontology-ui"
-import { useHistory, useLinked, useObject, useObjectTypes, useRunAction, useSearch, useSuggest } from "@/lib/api"
+import { useLinked, useObject, useObjectTypes, useSearch, useSuggest } from "@/lib/api"
 import type { Action, ObjectFunction, ObjectLink, OntologyObject, PublishedType } from "@/lib/types"
-import { cn, formatDateTime } from "@/lib/utils"
+import { cn } from "@/lib/utils"
 import { ObjectAssistPanel } from "@/components/object-assist-panel"
+import { ActionDialog, History, myActions, ObjectError } from "@/components/object-actions"
 import { FunctionActions, FunctionDialog, FunctionValues } from "@/components/object-functions"
 import { ObjectsNav } from "@/pages/sets-page"
 
@@ -42,6 +42,9 @@ export function ObjectsPage() {
     else setSubmitted(text)
   }
   const byName = useMemo(() => new Map((types.data ?? []).map((t) => [t.api_name, t])), [types.data])
+  const navigate = useNavigate()
+  const chosen = type ? byName.get(type) : undefined
+  const [making, setMaking] = useState<Action | null>(null) // the action that makes a new object
   // the search text goes in the address too, so Back from an object (or a shared link) returns to the same results
   useEffect(() => {
     setParams(
@@ -149,6 +152,30 @@ export function ObjectsPage() {
                 Search
               </Button>
             </form>
+            {myActions(chosen, true).length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {myActions(chosen, true).map((a) => (
+                  <Button
+                    key={a.api_name}
+                    size="sm"
+                    variant="outline"
+                    title={a.description}
+                    onClick={() => setMaking(a)}
+                  >
+                    <Plus /> {a.label || a.api_name}
+                  </Button>
+                ))}
+              </div>
+            )}
+            {making && chosen && (
+              <ActionDialog
+                type={chosen}
+                obj={null}
+                action={making}
+                onClose={() => setMaking(null)}
+                onDone={(o) => o && navigate(objectPath(o))}
+              />
+            )}
             {search.error && <ErrorAlert title="The search failed" error={search.error} />}
             {search.data && <MatchSummary groups={search.data.groups} q={q} byName={byName} />}
             {search.isLoading && <Skeleton className="h-64" />}
@@ -372,7 +399,7 @@ function ObjectPage() {
   // opened from the search (or another object): go back to it as it was; opened from a link: the Objects tab
   const back = () => (location.key !== "default" ? navigate(-1) : navigate("/objects"))
 
-  if (obj.error) return <ErrorAlert title="The object can't be opened" error={obj.error} />
+  if (obj.error) return <ObjectError type={type} pk={pk} error={obj.error} />
   if (obj.isLoading || !obj.data) return <Skeleton className="h-96" />
   const o = obj.data.object
   const keyProps = (def?.properties ?? []).filter((p) => p.api_name !== def?.title && !p.sensitive).slice(0, 4)
@@ -424,13 +451,11 @@ function ObjectPage() {
           ))}
         </dl>
         <div className="flex flex-wrap gap-2 empty:hidden">
-          {def?.actions
-            ?.filter((a) => def.my_actions.includes(a.api_name))
-            .map((a) => (
-              <Button key={a.api_name} variant="outline" onClick={() => setActing(a.api_name)}>
-                <Zap /> {a.label || a.api_name}
-              </Button>
-            ))}
+          {myActions(def).map((a) => (
+            <Button key={a.api_name} variant="outline" onClick={() => setActing(a.api_name)}>
+              <Zap /> {a.label || a.api_name}
+            </Button>
+          ))}
           <FunctionActions type={type} onRun={setFnRun} />
         </div>
       </div>
@@ -600,149 +625,5 @@ function LinkedObjects({
         {linked.data?.more && <p className="text-muted-foreground mt-2 text-xs">Showing the first 50.</p>}
       </CardContent>
     </Card>
-  )
-}
-
-/** Run an action on one object: its parameters (with choices), a reason, then the changed object. */
-function ActionDialog({
-  type,
-  obj,
-  action,
-  onClose,
-}: {
-  type: PublishedType
-  obj: OntologyObject
-  action: Action
-  onClose: () => void
-}) {
-  const run = useRunAction(type.api_name, obj.pk ?? "")
-  const [values, setValues] = useState<Record<string, string>>(() =>
-    Object.fromEntries(
-      action.parameters.map((x) => [x.property, String(obj.properties[x.property] ?? "").replace("••••", "")]),
-    ),
-  )
-  const [reason, setReason] = useState("")
-  const missing =
-    action.parameters.some((x) => x.required !== false && !values[x.property]?.trim()) ||
-    (action.require_reason !== false && !reason.trim())
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
-      <Card role="dialog" aria-modal className="w-full max-w-md" onClick={(e) => e.stopPropagation()}>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Zap className="size-4 text-violet-500" /> {action.label || action.api_name}
-          </CardTitle>
-          <p className="text-muted-foreground text-sm">
-            {action.description || `On ${type.api_name} ${show(obj.title)}`}. The change is recorded and audited; the
-            table itself is not written.
-          </p>
-        </CardHeader>
-        <CardContent className="grid gap-4">
-          {action.parameters.map((x) => {
-            const p = type.properties.find((q) => q.api_name === x.property)
-            return (
-              <label key={x.property} className="grid gap-1.5 text-sm">
-                <span className="font-medium">
-                  {x.label || p?.label || x.property}
-                  {x.required !== false && <span className="text-status-failed"> *</span>}
-                  <span className="text-muted-foreground ml-2 text-xs font-normal">
-                    now: {show(obj.properties[x.property])}
-                  </span>
-                </span>
-                {x.choices?.length ? (
-                  <select
-                    className="border-input bg-background h-9 rounded-md border px-2 text-sm"
-                    value={values[x.property] ?? ""}
-                    onChange={(e) => setValues({ ...values, [x.property]: e.target.value })}
-                  >
-                    <option value="">Choose…</option>
-                    {x.choices.map((c) => (
-                      <option key={c}>{c}</option>
-                    ))}
-                  </select>
-                ) : (
-                  <Input
-                    value={values[x.property] ?? ""}
-                    onChange={(e) => setValues({ ...values, [x.property]: e.target.value })}
-                  />
-                )}
-              </label>
-            )
-          })}
-          <label className="grid gap-1.5 text-sm">
-            <span className="font-medium">
-              Reason{action.require_reason !== false && <span className="text-status-failed"> *</span>}
-            </span>
-            <Textarea rows={2} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Why" />
-          </label>
-          {run.error && <ErrorAlert title="Not applied" error={run.error} />}
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={onClose}>
-              Cancel
-            </Button>
-            <Button
-              disabled={missing}
-              loading={run.isPending}
-              onClick={() =>
-                run.mutate(
-                  {
-                    action: action.api_name,
-                    values: Object.fromEntries(action.parameters.map((x) => [x.property, values[x.property] ?? ""])),
-                    reason,
-                  },
-                  { onSuccess: onClose },
-                )
-              }
-            >
-              <Zap /> Apply
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
-    </div>
-  )
-}
-
-/** The actions applied to one object, newest first. */
-function History({ type, pk, def }: { type: string; pk: string; def?: PublishedType }) {
-  const history = useHistory(type, pk, true)
-  if (history.isLoading) return <Skeleton className="h-32" />
-  if (history.error) return <ErrorAlert title="The history can't be read" error={history.error} />
-  if (!history.data?.available)
-    return (
-      <p className="text-muted-foreground text-sm">
-        {history.data?.error
-          ? `The history can't be read: ${history.data.error}`
-          : "No history: actions and their history need the object model's database."}
-      </p>
-    )
-  if (history.data.runs.length === 0)
-    return <p className="text-muted-foreground text-sm">No action has changed this object yet.</p>
-  const label = (name: string) => def?.actions?.find((a) => a.api_name === name)?.label || name
-  return (
-    <ol className="relative grid gap-4 border-l pl-6">
-      {history.data.runs.map((r) => (
-        <li key={r.run} className="relative">
-          <span className="absolute top-1 -left-[1.95rem] flex size-5 items-center justify-center rounded-full bg-violet-500 text-white">
-            <Zap className="size-3" />
-          </span>
-          <div className="text-sm">
-            <span className="font-semibold">{label(r.action)}</span>
-            <span className="text-muted-foreground">
-              {" "}
-              by {r.by ?? "(users off)"} · {formatDateTime(r.at)}
-            </span>
-          </div>
-          <div className="mt-1 flex flex-wrap gap-1.5">
-            {Object.entries(r.values).map(([k, v]) => (
-              <Badge key={k} variant="outline">
-                {k} → {show(v)}
-              </Badge>
-            ))}
-          </div>
-          {r.reason && <p className="text-muted-foreground mt-1 text-sm italic">“{r.reason}”</p>}
-        </li>
-      ))}
-    </ol>
   )
 }

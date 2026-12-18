@@ -9,7 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@prooflix/ui/component
 import { Input } from "@prooflix/ui/components/ui/input"
 import { Textarea } from "@prooflix/ui/components/ui/textarea"
 import { show } from "@/components/ontology-ui"
-import { api, useFunctionValues, useObjectFunctions } from "@/lib/api"
+import { api, useFunctionValues, useObjectFunctions, type Via } from "@/lib/api"
 import type { FunctionEdit, ObjectFunction } from "@/lib/types"
 
 /** A function's value as text: numbers with separators, JSON for lists and objects. */
@@ -111,11 +111,14 @@ export function FunctionDialog({
   fn,
   type,
   pk,
+  via = "objects",
   onClose,
 }: {
   fn: ObjectFunction
   type: string
   pk: string
+  /** the tab whose routes it uses */
+  via?: Via
   onClose: () => void
 }) {
   const qc = useQueryClient()
@@ -132,11 +135,12 @@ export function FunctionDialog({
     setBusy(apply ? "apply" : "preview")
     setError(null)
     try {
-      const r = await api.runFunction(type, pk, fn.name, { params, reason, apply })
+      const r = await api.runFunction(type, pk, fn.name, { params, reason, apply }, via)
       setEdits(r.edits)
       if (apply) {
         setApplied(true)
         void qc.invalidateQueries({ queryKey: ["ontology", "objects"] })
+        void qc.invalidateQueries({ queryKey: ["ontology", "apps"] })
       }
     } catch (e) {
       setError(e)
@@ -146,7 +150,7 @@ export function FunctionDialog({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
       <Card role="dialog" aria-modal className="w-full max-w-xl" onClick={(e) => e.stopPropagation()}>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">

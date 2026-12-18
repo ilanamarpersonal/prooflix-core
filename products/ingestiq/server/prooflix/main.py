@@ -31,7 +31,7 @@ from .api import auth as auth_api
 from .api import workspaces as workspaces_api
 from .api import mcp as mcp_api
 from .api import trigger as trigger_api
-from .api import automations as automations_api, functions as functions_api
+from .api import automations as automations_api, functions as functions_api, lineage as lineage_api
 from .api import monitoring as monitoring_api
 from .monitoring import Monitor, MonitoringFileError, MonitoringStore, alerts_notifier
 from .mcp_tokens import TokenStore
@@ -155,6 +155,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(monitoring_api.router)
     app.include_router(functions_api.router)  # functions on objects (before the object routes)
     app.include_router(automations_api.router)  # automations on the object model (before the object routes)
+    app.include_router(lineage_api.router)  # lineage of the object model (its access is the Object Model tab's)
     app.include_router(ontology_api.router)
     app.include_router(ai_assist_api.router)
     app.include_router(mcp_api.router)  # /mcp: the MCP server over the Object API (PROOFLIX_MCP)

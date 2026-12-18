@@ -31,7 +31,7 @@ import { Textarea } from "@prooflix/ui/components/ui/textarea"
 import { AppCanvas, chainOf, measureLabel, moveWidget, PAGE_SIZES, ROW_HEIGHT } from "@/components/app-widgets"
 import { TypeAvatar } from "@/components/ontology-ui"
 import { Filters, selectClass } from "@/components/set-filters"
-import { api, useApp, useApps, useAppTypes, useColumnFunctions } from "@/lib/api"
+import { api, useApp, useApps, useAppTypes, useColumnFunctions, useObjectFunctions } from "@/lib/api"
 import type {
   AppBucket,
   AppChartKind,
@@ -346,6 +346,8 @@ export function AppEditorPage() {
                 sort: "",
                 desc: false,
                 page_size: 25,
+                actions: [],
+                details: true,
               }
             : kind === "filter"
               ? {
@@ -687,11 +689,18 @@ function TableSettings({
     ...props.map((p) => ({ key: p.api_name, label: p.label || p.api_name, fn: false })),
     ...fns.map((f) => ({ key: `fn:${f.name}`, label: `ƒ ${f.label}${f.schedule ? " (stored)" : ""}`, fn: true })),
   ]
-  // a new last type: its own columns and sort
+  // buttons: the type's actions, and the action functions on it. Whoever opens the app sees those they may run
+  const runs = (useObjectFunctions(last?.api_name ?? "", "apps").data ?? []).filter((f) => f.kind === "action")
+  const actions = [
+    ...(last?.actions ?? []).map((a) => ({ key: a.api_name, label: a.label || a.api_name, kind: a.kind ?? "edit" })),
+    ...runs.map((f) => ({ key: `fn:${f.name}`, label: `ƒ ${f.label}`, kind: "edit" })),
+  ]
+  const picked = widget.actions ?? []
+  // a new last type: its own columns, sort and buttons
   const setSet = (next: typeof set) => {
     const lastBefore = chain[chain.length - 1]?.api_name
     const lastAfter = chainOf(next, byName).at(-1)
-    onChange(lastBefore === lastAfter ? { set: next } : { set: next, columns: [], sort: "", desc: false })
+    onChange(lastBefore === lastAfter ? { set: next } : { set: next, columns: [], sort: "", desc: false, actions: [] })
   }
   return (
     <>
@@ -791,6 +800,43 @@ function TableSettings({
           Descending
         </label>
       </div>
+      <Field
+        label="Buttons"
+        hint={
+          actions.length
+            ? "Each shows only to people who may run it, on every row (one that creates an object: above the table). At most 8."
+            : `${last?.api_name ?? "This type"} has no actions yet: add them in the Object Model wizard's Actions step.`
+        }
+      >
+        {actions.length > 0 && (
+          <div className="grid max-h-48 gap-1 overflow-auto rounded-md border p-2">
+            {actions.map((a) => (
+              <label key={a.key} className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  className="size-4 accent-violet-500"
+                  checked={picked.includes(a.key)}
+                  disabled={!picked.includes(a.key) && picked.length >= 8}
+                  onChange={(e) =>
+                    onChange({ actions: e.target.checked ? [...picked, a.key] : picked.filter((x) => x !== a.key) })
+                  }
+                />
+                <span className="min-w-0 flex-1 truncate">{a.label}</span>
+                {a.kind !== "edit" && <Badge variant="outline">{a.kind}</Badge>}
+              </label>
+            ))}
+          </div>
+        )}
+      </Field>
+      <label className="flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          className="size-4 accent-violet-500"
+          checked={!!widget.details}
+          onChange={(e) => onChange({ details: e.target.checked })}
+        />
+        A click on a row opens its object beside the app
+      </label>
       <Field label="Rows per page">
         <select
           className={selectClass}

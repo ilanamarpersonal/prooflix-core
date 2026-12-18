@@ -1,5 +1,6 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { request } from "@prooflix/ui/app/request"
+import { ApiError } from "@prooflix/ui/lib/api-error"
 
 import type {
   MetricRun,
@@ -35,6 +36,7 @@ import type {
   ExportJob,
   IndexJob,
   IndexStatus,
+  Lineage,
   ObjectSetDef,
   SavedSet,
   SetResult,
@@ -49,7 +51,37 @@ export { ApiError } from "@prooflix/ui/lib/api-error"
 const json = (body: unknown) => ({ body: JSON.stringify(body) })
 const enc = encodeURIComponent
 
+/** The tab whose routes a screen uses: a user with only Studio can't call the Objects tab's */
+export type Via = "objects" | "apps"
+
+const post = <T>(path: string, body: unknown) => request<T>(path, { method: "POST", ...json(body) })
+
+type ObjectDetail = {
+  object: OntologyObject
+  layer: Layer
+  table: string
+  links: ObjectLink[]
+  database_error?: string | null
+}
+type LinkedObjects = { link: ObjectLink; layer: Layer; objects: OntologyObject[]; more: boolean }
+type ObjectHistory = { available: boolean; error: string | null; runs: HistoryRun[] }
+
 export const api = {
+  lineage: () => request<Lineage>("/ontology/lineage"),
+  /** an action on an object, or (no pk) one that makes an object; the object after it (null once deleted) */
+  act: (via: Via, type: string, pk: string | null, body: { action: string; values: object; reason: string }) =>
+    via === "apps"
+      ? post<{ object: OntologyObject | null }>("/ontology/apps/action", { type, key: pk, ...body })
+      : pk === null
+        ? post<{ object: OntologyObject | null }>(`/ontology/objects/${enc(type)}/create`, body)
+        : api.runAction(type, pk, body.action, body.values as Record<string, unknown>, body.reason),
+  restore: (via: Via, type: string, pk: string) =>
+    via === "apps"
+      ? post<ObjectDetail>("/ontology/apps/restore", { type, key: pk })
+      : post<ObjectDetail>(`/ontology/objects/${enc(type)}/${enc(pk)}/restore`, {}),
+  appObject: (type: string, key: string) => post<ObjectDetail>("/ontology/apps/object", { type, key }),
+  appLinked: (type: string, key: string, link: string) =>
+    post<LinkedObjects>("/ontology/apps/linked", { type, key, link }),
   sources: () => request<SourceTable[]>("/ontology/sources"),
   types: () =>
     request<{ types: ObjectType[]; drafts: ObjectType[]; broken: string[]; versions: Record<string, number> }>(
@@ -109,14 +141,14 @@ export const api = {
   suggest: (q: string) =>
     request<{ type: string; pk: string; title: string }[]>(`/ontology/objects/suggest?${new URLSearchParams({ q })}`),
   runAction: (type: string, pk: string, action: string, values: Record<string, unknown>, reason: string) =>
-    request<{ object: OntologyObject }>(`/ontology/objects/${enc(type)}/${enc(pk)}/actions/${enc(action)}`, {
+    request<{ object: OntologyObject | null }>(`/ontology/objects/${enc(type)}/${enc(pk)}/actions/${enc(action)}`, {
       method: "POST",
       ...json({ values, reason }),
     }),
-  history: (type: string, pk: string) =>
-    request<{ available: boolean; error: string | null; runs: HistoryRun[] }>(
-      `/ontology/objects/${enc(type)}/${enc(pk)}/history`,
-    ),
+  history: (type: string, pk: string, via: Via = "objects") =>
+    via === "apps"
+      ? post<ObjectHistory>("/ontology/apps/history", { type, key: pk })
+      : request<ObjectHistory>(`/ontology/objects/${enc(type)}/${enc(pk)}/history`),
   publish: (type: ObjectType, modified: number | null) =>
     request<{ type: ObjectType; modified: number; path: string }>("/ontology/publish", {
       method: "POST",
@@ -168,8 +200,8 @@ export const api = {
     request<ObjectFunction[]>(`/ontology/${via}/column-functions?${new URLSearchParams({ type })}`),
   functionColumnValues: (via: "objects" | "apps", body: { type: string; keys: string[]; functions: string[] }) =>
     request<FunctionColumnValues>(`/ontology/${via}/function-values`, { method: "POST", ...json(body) }),
-  objectFunctions: (type: string) =>
-    request<ObjectFunction[]>(`/ontology/objects/functions?${new URLSearchParams({ type })}`),
+  objectFunctions: (type: string, via: Via = "objects") =>
+    request<ObjectFunction[]>(`/ontology/${via}/functions?${new URLSearchParams({ type })}`),
   functionValues: (type: string, pk: string) =>
     request<{ values: Record<string, FunctionResult> }>(`/ontology/objects/${enc(type)}/${enc(pk)}/functions`, {
       method: "POST",
@@ -179,11 +211,14 @@ export const api = {
     pk: string,
     name: string,
     body: { params: Record<string, unknown>; reason: string; apply: boolean },
+    via: Via = "objects",
   ) =>
-    request<{ edits: FunctionEdit[]; applied: boolean }>(
-      `/ontology/objects/${enc(type)}/${enc(pk)}/functions/${enc(name)}`,
-      { method: "POST", ...json(body) },
-    ),
+    via === "apps"
+      ? post<{ edits: FunctionEdit[]; applied: boolean }>("/ontology/apps/function", { type, key: pk, name, ...body })
+      : post<{ edits: FunctionEdit[]; applied: boolean }>(
+          `/ontology/objects/${enc(type)}/${enc(pk)}/functions/${enc(name)}`,
+          body,
+        ),
   mcpStatus: () => request<McpStatus>("/mcp/status"),
   mcpTokens: (everyone = false) => request<McpToken[]>(`/mcp/tokens${everyone ? "?everyone=true" : ""}`),
   createMcpToken: (name: string, days: number) =>
@@ -247,18 +282,9 @@ export const api = {
         total?: number | null
       }[]
     }>(`/ontology/objects/search?${new URLSearchParams({ q, limit: String(limit), ...(type ? { type } : {}) })}`),
-  object: (type: string, pk: string) =>
-    request<{
-      object: OntologyObject
-      layer: Layer
-      table: string
-      links: ObjectLink[]
-      database_error?: string | null
-    }>(`/ontology/objects/${enc(type)}/${enc(pk)}`),
+  object: (type: string, pk: string) => request<ObjectDetail>(`/ontology/objects/${enc(type)}/${enc(pk)}`),
   linked: (type: string, pk: string, link: string) =>
-    request<{ link: ObjectLink; layer: Layer; objects: OntologyObject[]; more: boolean }>(
-      `/ontology/objects/${enc(type)}/${enc(pk)}/links/${enc(link)}`,
-    ),
+    request<LinkedObjects>(`/ontology/objects/${enc(type)}/${enc(pk)}/links/${enc(link)}`),
 }
 
 export const useSources = () => useQuery({ queryKey: ["ontology", "sources"], queryFn: api.sources })
@@ -344,22 +370,51 @@ export const useLinked = (type: string, pk: string, link: string | null) =>
 export const usePrincipals = () => useQuery({ queryKey: ["ontology", "principals"], queryFn: api.principals })
 export const useObjectsStatus = () =>
   useQuery({ queryKey: ["ontology", "objects", "status"], queryFn: api.objectsStatus })
-export const useHistory = (type: string, pk: string, enabled: boolean) =>
-  useQuery({ queryKey: ["ontology", "objects", type, pk, "history"], queryFn: () => api.history(type, pk), enabled })
+export const useHistory = (type: string, pk: string, enabled: boolean, via: Via = "objects") =>
+  useQuery({
+    queryKey: ["ontology", via, type, pk, "history"],
+    queryFn: () => api.history(type, pk, via),
+    enabled,
+  })
 export const useAudit = (params: { event?: string; type?: string; user?: string }) =>
   useQuery({ queryKey: ["ontology", "audit", params], queryFn: () => api.audit(params) })
 
-export function useRunAction(type: string, pk: string) {
+/** After an action every object, number, chart and link may read differently: all that shows objects reads again */
+function useObjectsChanged() {
   const qc = useQueryClient()
+  return () => {
+    void qc.invalidateQueries({ queryKey: ["ontology", "objects"] })
+    void qc.invalidateQueries({ queryKey: ["ontology", "apps"] })
+  }
+}
+
+export function useRunAction(via: Via, type: string, pk: string | null) {
+  const changed = useObjectsChanged()
   return useMutation({
-    mutationFn: ({ action, values, reason }: { action: string; values: Record<string, unknown>; reason: string }) =>
-      api.runAction(type, pk, action, values, reason),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ["ontology", "objects", type, pk] })
-      void qc.invalidateQueries({ queryKey: ["ontology", "objects", "search"] })
-    },
+    mutationFn: (body: { action: string; values: Record<string, unknown>; reason: string }) =>
+      api.act(via, type, pk, body),
+    onSuccess: changed,
   })
 }
+
+export function useRestore(via: Via, type: string, pk: string) {
+  const changed = useObjectsChanged()
+  return useMutation({ mutationFn: () => api.restore(via, type, pk), onSuccess: changed })
+}
+
+export const useAppObject = (type: string, pk: string) =>
+  useQuery({
+    queryKey: ["ontology", "apps", type, pk],
+    queryFn: () => api.appObject(type, pk),
+    retry: (n, e) => n < 2 && !(e instanceof ApiError),
+  })
+export const useAppLinked = (type: string, pk: string, link: string, enabled: boolean) =>
+  useQuery({
+    queryKey: ["ontology", "apps", type, pk, "links", link],
+    queryFn: () => api.appLinked(type, pk, link),
+    enabled,
+  })
+export const useLineage = () => useQuery({ queryKey: ["ontology", "lineage"], queryFn: api.lineage })
 
 /** The fast-search indexes; polled every 2 seconds while a job runs. */
 export const useIndexStatus = () =>
@@ -471,8 +526,12 @@ export const useFunctionColumnValues = (
     enabled: !!type && keys.length > 0 && functions.length > 0,
     placeholderData: keepPreviousData,
   })
-export const useObjectFunctions = (type: string) =>
-  useQuery({ queryKey: ["ontology", "objects", "functions", type], queryFn: () => api.objectFunctions(type) })
+export const useObjectFunctions = (type: string, via: Via = "objects", enabled = true) =>
+  useQuery({
+    queryKey: ["ontology", via, "functions", type],
+    queryFn: () => api.objectFunctions(type, via),
+    enabled: enabled && !!type,
+  })
 export const useFunctionValues = (type: string, pk: string, enabled: boolean) =>
   useQuery({
     queryKey: ["ontology", "objects", type, pk, "function-values"],

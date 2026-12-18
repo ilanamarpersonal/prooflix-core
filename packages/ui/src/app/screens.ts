@@ -12,6 +12,7 @@ import {
   Send,
   ShieldCheck,
   Sigma,
+  Waypoints,
   SlidersHorizontal,
   UsersRound,
   Workflow,
@@ -168,6 +169,22 @@ export const SCREENS: Screen[] = [
       "How do I create a new object type?",
       "How do I link two object types?",
       "How do I add a function on objects?",
+    ],
+  },
+  {
+    id: "lineage",
+    product: "insightiq",
+    group: "model",
+    tab: "ontology", // the Object Model's access
+    label: "Lineage",
+    icon: Waypoints,
+    color: "#4F46E5",
+    home: "/lineage",
+    prefixes: ["/lineage"],
+    suggestions: [
+      "How do I see where an object's data comes from?",
+      "How do I find what breaks if I change a table?",
+      "Why is an arrow of the lineage dashed?",
     ],
   },
   {

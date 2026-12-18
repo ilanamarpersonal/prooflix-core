@@ -80,6 +80,7 @@ schedule:                          # optional: run on a cron schedule (see Sched
 | `type` | `python` \| `shell` \| `pipeline` | required | Task kind |
 | `description` | string | | Shown in the graph |
 | `depends_on` | list of keys | `[]` | Tasks that must succeed first |
+| `reads`, `writes` | lists of table names | `[]` | The tables the task reads and writes (`silver.accounts`, `${params.x}` allowed), for InsightIQ's **Lineage** only: they change nothing in a run. A task with neither has its tables guessed from its parameters and names |
 | `retries` | int 0-10 | `0` | Extra attempts after a failure |
 | `timeout_seconds` | number | none | Fail the attempt after this long |
 

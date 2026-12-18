@@ -73,11 +73,25 @@ def _checked(request: Request, body: AutomationIn, engine) -> oa.AutomationDef:
                 oa.digest_sql(stages, [visible[st["type"]] for st in stages], name, d.trigger.digest.segment_by)
         except object_sets.SetError as e:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from None
+    props = {p.api_name: p for p in t.properties}
+    for name in d.trigger.watch:  # their values are kept between checks
+        if name not in props or props[name].sensitive:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"{t.api_name}.{name} is sensitive: it can't "
+                                "be watched" if name in props else f"{t.api_name} has no property {name}")
+    if d.trigger.threshold is not None:
+        try:
+            oa.measures_of(t, [d.trigger.threshold.measure])
+        except object_sets.SetError as e:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e)) from None
     if d.action is not None:
         if d.action.kind == "action":
             reason = d.action.reason.strip() or f"Entity Guard “{body.name}”"
             try:
-                objects_api._checked_action(t, d.action.name, d.action.values, reason, objects_api._user(request))
+                a, _ = objects_api._checked_action(t, d.action.name, d.action.values, reason,
+                                                   objects_api._user(request))
+                if a.kind == "create":
+                    raise objects_api._ActionRefused(f"{a.label or a.api_name} makes a new object: a guard runs "
+                                                     "actions on the objects it finds", 422)
             except objects_api._ActionRefused as e:
                 raise HTTPException(e.status, str(e)) from None
         else:
@@ -130,7 +144,7 @@ def _utc(value: datetime | None) -> str | None:
 
 @router.get("/activity")  # before /{aid}
 def automation_activity(request: Request, guard: int | None = None,
-                        kind: Literal["action", "entered", "digest"] | None = None,
+                        kind: Literal["action", "entered", "left", "changed", "threshold", "digest"] | None = None,
                         state: Literal["done", "failed"] | None = None, type: str | None = None,
                         since: datetime | None = None, until: datetime | None = None,
                         offset: int = Query(0, ge=0), limit: int = Query(25, ge=1, le=100)) -> dict:
@@ -199,7 +213,7 @@ def update_automation(aid: int, body: AutomationIn, request: Request, engine=Dep
     # a changed set (or what a digest measures) starts again; a new schedule doesn't
     before = oa.AutomationDef.model_validate(a["automation"]).trigger
     def basis(tr: oa.Trigger) -> dict:
-        return tr.model_dump(include={"kind": True, "set": True, "digest": {"measures", "segment_by"}})
+        return tr.model_dump(include={"kind": True, "set": True, "watch": True, "threshold": True, "digest": {"measures", "segment_by"}})
 
     reset = basis(d.trigger) != basis(before)
     store = objects_api._need_store(request)

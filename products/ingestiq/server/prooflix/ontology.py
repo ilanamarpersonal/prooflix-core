@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Any, Callable, Literal
 
 import yaml
-from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, ValidationError, field_validator, model_validator
 
 FOLDER = Path("ontology")
 DRAFTS = FOLDER / ".drafts"
@@ -218,12 +218,17 @@ class ActionParam(BaseModel):
 
 
 class Action(BaseModel):
-    """A controlled change: it sets some properties of one object, with a reason, by allowed people."""
+    """A controlled change, with a reason, by allowed people. ``kind``: **edit** sets some properties of one
+    object; **create** makes a new one from its parameters (its key too, or one is generated); **delete**
+    removes one; **link** and **unlink** pair one with an object of ``link``'s target, for a link kept in a
+    link table (a link on a property is changed by editing that property)."""
 
     api_name: str = Field(pattern=FIELD_NAME)
     label: str = ""
     description: str = ""
-    parameters: list[ActionParam] = Field(min_length=1)
+    kind: Literal["edit", "create", "delete", "link", "unlink"] = "edit"
+    link: str = ""  # link, unlink: which link of the type
+    parameters: list[ActionParam] = []  # edit, create: the properties it sets
     allowed: list[str] = []  # principals who may run it; empty: admins only
     require_reason: bool = True
 
@@ -293,6 +298,7 @@ class ObjectType(BaseModel):
     metrics: list[Metric] = Field(default=[], max_length=50)
     index: bool = False  # "Fast search": an OpenSearch index of its objects (search_index.py)
     ai: bool = False  # open to AI Assist's tools (object_assist.py); only an admin turns it on
+    _changes: Any = PrivateAttr(None)  # what actions did to its objects, in this request (object_changes.attach)
 
     @model_validator(mode="after")
     def _consistent(self):
@@ -320,12 +326,25 @@ class ObjectType(BaseModel):
             raise ValueError("two actions have the same name")
         for a in self.actions:
             props = [x.property for x in a.parameters]
+            if a.kind in ("edit", "create") and not props:
+                raise ValueError(f"action {a.api_name}: give at least one property it sets")
+            if a.kind not in ("edit", "create") and props:
+                raise ValueError(f"action {a.api_name}: to {a.kind} sets no properties")
+            if a.kind in ("link", "unlink"):
+                k = next((k for k in self.links if k.api_name == a.link), None)
+                if k is None:
+                    raise ValueError(f"action {a.api_name}: choose one of the type's links")
+                if k.storage == "property":
+                    raise ValueError(f"action {a.api_name}: {k.api_name} is a link on {k.from_property}: an action "
+                                     "that edits the property changes it")
+            elif a.link:
+                raise ValueError(f"action {a.api_name}: only link and unlink name a link")
             if len(set(props)) != len(props):
                 raise ValueError(f"action {a.api_name}: a property is set twice")
             for x in props:
                 if x not in names:
                     raise ValueError(f"action {a.api_name}: '{x}' isn't one of the properties")
-                if x == self.primary_key:
+                if x == self.primary_key and a.kind != "create":
                     raise ValueError(f"action {a.api_name}: the primary key can't be changed")
         self._check_metrics()
         return self
@@ -359,6 +378,9 @@ class ObjectType(BaseModel):
                     raise ValueError(f"{where}: '{name}' isn't one of the properties")
                 if p.sensitive:
                     raise ValueError(f"{where}: {name} is sensitive: a metric can't measure or filter on it")
+
+    def link(self, name: str) -> Link:
+        return next(k for k in self.links if k.api_name == name)
 
     def prop(self, name: str) -> Property:
         return next(p for p in self.properties if p.api_name == name)
@@ -486,10 +508,17 @@ def rule_rows(t: ObjectType) -> str:
     return inner
 
 
-def object_view(t: ObjectType) -> str:
-    """One object per key: the row rules, then the properties (with casts)."""
+def object_view(t: ObjectType, plain: bool = False) -> str:
+    """One object per key: the row rules, then the properties (with casts), then what actions changed, created
+    and deleted (``object_changes.py``). ``plain``: the table's rows only."""
     cols = ", ".join(f"{prop_sql(p)} AS {q(p.api_name)}" for p in t.properties)
-    return f"SELECT {cols} FROM ({rule_rows(t)}) AS src"
+    base = f"SELECT {cols} FROM ({rule_rows(t)}) AS src"
+    return base if plain or t._changes is None else t._changes.view(base)
+
+
+def via_sql(via: dict) -> str:
+    """A link table as a query reads it: with the pairs actions linked and unlinked."""
+    return via.get("sql") or table_sql(via["table"])
 
 
 # ------------------------------------------------------------ checks
@@ -701,8 +730,17 @@ def check(
             out.append(_check("actions", "No actions", None, "info", "objects of this type can't be changed"))
         for a in t.actions:
             who = ", ".join(a.allowed) if a.allowed else "admins only"
-            out.append(_check("actions", f"Action {a.label or a.api_name}", None, "info",
-                              f"sets {', '.join(x.property for x in a.parameters)}; run by {who}"))
+            sets = ", ".join(x.property for x in a.parameters)
+            does = {"edit": f"sets {sets}", "create": f"creates a {t.api_name} from {sets}",
+                    "delete": f"deletes the {t.api_name} (its table's row stays)",
+                    "link": f"adds a pair to {a.link}", "unlink": f"removes a pair from {a.link}"}[a.kind]
+            out.append(_check("actions", f"Action {a.label or a.api_name}", None, "info", f"{does}; run by {who}"))
+            if a.kind == "create" and t.primary_key not in [x.property for x in a.parameters]:
+                kind = key_type(t, run)
+                out.append(_check("actions", f"{a.label or a.api_name}: the new object's key", kind == "VARCHAR",
+                                  "block", "generated" if kind == "VARCHAR" else
+                                  f"{t.primary_key} is {kind}: add it to the action's parameters (only a text key "
+                                  "can be generated)"))
             if not a.require_reason:
                 out.append(_check("actions", f"{a.label or a.api_name} asks for a reason", False, "warn",
                                   "the audit log is clearer with one"))
@@ -750,20 +788,30 @@ def check(
 MASK = "••••"
 
 
+def _via(t: ObjectType, k: Link, forward: bool) -> dict | None:
+    if k.storage == "property":
+        return None
+    here, there = (k.from_column, k.to_column) if forward else (k.to_column, k.from_column)
+    via = {"table": k.table, "here": here, "there": there}
+    if t._changes is not None and k.api_name in t._changes.links:
+        via["sql"] = t._changes.via(k.api_name, table_sql(k.table), here, there, forward)
+    return via
+
+
 def links_of(api_name: str, types: dict[str, ObjectType]) -> list[dict]:
     """The links of a type, both ways: its own, and those of other types that name a reverse. ``via``:
     the link table and its two columns as seen from this side (None for a link on properties)."""
     out = []
     t = types.get(api_name)
     for k in t.links if t else []:
-        via = {"table": k.table, "here": k.from_column, "there": k.to_column} if k.storage != "property" else None
+        via = _via(t, k, True)
         out.append({"name": k.api_name, "target": k.target, "here": k.from_property, "there": k.to_property,
                     "many": k.cardinality in ("one-to-many", "many-to-many"), "description": k.description,
                     "storage": k.storage, "via": via})
     for other in types.values():
         for k in other.links:
             if k.target == api_name and k.reverse:
-                via = {"table": k.table, "here": k.to_column, "there": k.from_column} if k.storage != "property" else None
+                via = _via(other, k, False)
                 out.append({"name": k.reverse, "target": other.api_name, "here": k.to_property,
                             "there": k.from_property, "many": k.cardinality in ("many-to-one", "many-to-many"),
                             "description": "", "storage": k.storage, "via": via})
@@ -775,7 +823,7 @@ def linked_sql(target: ObjectType, link: dict, value: str, limit: int | None = N
     there = f"CAST(v.{q(link['there'])} AS VARCHAR)"
     if link.get("via"):
         via = link["via"]
-        cond = (f"{there} IN (SELECT CAST({q(via['there'])} AS VARCHAR) FROM {table_sql(via['table'])} "
+        cond = (f"{there} IN (SELECT CAST({q(via['there'])} AS VARCHAR) FROM {via_sql(via)} "
                 f"WHERE CAST({q(via['here'])} AS VARCHAR) = {lit(value)})")
     else:
         cond = f"{there} = {lit(value)}"
@@ -855,6 +903,12 @@ def by_value_sql(t: ObjectType, prop: str, value: str, limit: int) -> str:
             f"ORDER BY {q(t.title)} NULLS LAST LIMIT {int(limit)}")
 
 
+def key_type(t: ObjectType, run: Run) -> str:
+    """The DuckDB type of the type's key (text when the table is empty)."""
+    rows = run(f"SELECT typeof({q(t.primary_key)}) FROM ({object_view(t, plain=True)}) AS v LIMIT 1")
+    return str(rows[0][0]) if rows else "VARCHAR"
+
+
 # ------------------------------------------------------------ access
 def allows(user, principals: list[str], empty_means_everyone: bool) -> bool:
     """Is this user one of these principals? ``user`` None: users are off, so everyone may."""
@@ -903,6 +957,16 @@ def coerce(p: Property, value):
     return value if isinstance(value, (int, float, bool)) else text
 
 
+def _same(seen, edit) -> bool:
+    """Is a value read through the view the edit's (which may be typed as text: 70.0 and "70")?"""
+    if str(seen) == str(edit):
+        return True
+    try:
+        return isinstance(seen, (int, float)) and not isinstance(seen, bool) and float(edit) == float(seen)
+    except (TypeError, ValueError):
+        return False
+
+
 def to_object(t: ObjectType, columns: list[str], row: list, can_see_sensitive: bool,
               edits: dict[str, dict] | None = None) -> dict:
     """An object as the API answers it: actions' edits laid over the table's values, then masking."""
@@ -910,7 +974,8 @@ def to_object(t: ObjectType, columns: list[str], row: list, can_see_sensitive: b
     edited = {}
     for prop, e in (edits or {}).items():
         if prop in values:
-            values[prop] = e["value"]
+            if not _same(values[prop], e["value"]):  # the view mostly has it already, as the column's type
+                values[prop] = e["value"]
             edited[prop] = {"by": e["by"], "at": e["at"], "action": e["action"]}
     if not can_see_sensitive:
         for p in t.properties:

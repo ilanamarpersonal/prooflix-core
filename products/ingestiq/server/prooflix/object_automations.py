@@ -1,21 +1,27 @@
-"""Entity Guard (internally: automations): when objects enter an object set, notify channels and/or run an action on each of them.
+"""Entity Guard (internally: automations): when objects enter or leave an object set or change, or a number
+crosses a line, notify channels and/or run an action on each object.
 
 A guard (InsightIQ → Act → Entity Guard; called an automation in the code, API and tables) has a **trigger** and one or two **effects**:
 
-- **Trigger, objects enter a set**: an object set (a type, filters, links followed: ``object_sets``) checked
-  on a cron schedule (UTC; every 5 minutes by default) and on **Check now**. Each check lists the keys of
-  the set's last step and compares them with the last check's (``prooflix_automation_member``): the
-  objects new in it *entered*. The first check (and the first after the trigger changes) only takes note
-  of the objects already there, so creating "accounts with a negative balance" doesn't fire for every one
-  of them. Filters see actions' edits: each step's view has the type's edited values laid over the table's
-  (``object_sets.compile(views=...)``), so an action that sets ``status = frozen`` makes the object enter
-  "frozen accounts" at the next check, as a pipeline changing the table does.
+- **Trigger**, checked on a cron schedule (UTC; every 5 minutes by default) and on **Check now**, over an
+  object set (a type, filters, links followed: ``object_sets``) read as actions left the objects, so an
+  action that sets ``status = frozen`` counts at the next check as a pipeline changing the table does:
+  - **Objects enter** the set, or **leave** it: its keys are compared with the last check's
+    (``prooflix_automation_member``). An object that left is read from all of its type's; one that is gone
+    (deleted) is told of but not acted on.
+  - **Objects change**: those in the set at both checks whose watched properties have another value (kept as
+    text with the key, so sensitive properties can't be watched). What the guard's own action changes
+    doesn't fire it again.
+  - **A number crosses a line**: a metric of the last type, or the count of objects, over the set; it fires
+    when the value gets past the line, not at every check it stays there. It only notifies.
+  The first check (and the first after the trigger changes) only takes note of what is there, so creating
+  "accounts with a negative balance" doesn't fire for every one of them.
 - **Notify**: an alert to Notifications channels (Settings & Management → Notifications: email, Slack,
   Teams, webhook; none chosen: all of them) through the alert engine (``alerts.py``, ``source:
   "automation"``) with the automation's name, its message, how many objects entered and their titles.
   Sensitive values are never sent: titles are masked as for someone who may not see them.
 - **Run an action**: an action of the type or a published action function, with fixed values, applied to
-  each object that entered (at most ``MAX_ACT`` per check; the rest are counted). It runs **as the
+  each of those objects (at most ``MAX_ACT`` per check; the rest are counted). It runs **as the
   automation's owner**, with the owner's access as it is at that moment (an owner who was disabled, lost
   the Object Model tab or may no longer run the action makes the check fail), recorded as the owner's
   edits with the reason naming the automation, and audited like a person's.
@@ -39,6 +45,7 @@ always, when asked). Each finding keeps the object set behind it, which the guar
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 import uuid
@@ -86,16 +93,37 @@ class Digest(BaseModel):
         return v
 
 
+class Threshold(BaseModel):
+    """A measure over the set, and the line it crosses."""
+
+    measure: str = Field("", pattern=r"^(|[a-z][A-Za-z0-9_]{0,63})$")  # a metric; "" is the count of objects
+    op: Literal["gt", "gte", "lt", "lte"] = "gt"
+    value: float = Field(allow_inf_nan=False)
+
+    def met(self, v: float | None) -> bool:
+        return v is not None and {"gt": v > self.value, "gte": v >= self.value, "lt": v < self.value,
+                                  "lte": v <= self.value}[self.op]
+
+
+OBJECT_TRIGGERS = ("enters_set", "leaves_set", "changes")  # they fire on objects; the others on numbers
+
+
 class Trigger(BaseModel):
-    kind: Literal["enters_set", "digest"] = "enters_set"
+    kind: Literal["enters_set", "leaves_set", "changes", "threshold", "digest"] = "enters_set"
     set: ObjectSet
     schedule: str = Field(DEFAULT_SCHEDULE, max_length=100)
+    watch: list[str] = Field(default=[], max_length=10)  # changes: the properties whose new values fire
+    threshold: Threshold | None = None
     digest: Digest | None = None
 
     @model_validator(mode="after")
-    def _digest(self):
+    def _settings(self):
         if (self.kind == "digest") != (self.digest is not None):
             raise ValueError("an insight digest needs its measures, and only a digest has them")
+        if (self.kind == "threshold") != (self.threshold is not None):
+            raise ValueError("a threshold needs the value to cross, and only a threshold has one")
+        if (self.kind == "changes") != bool(self.watch):
+            raise ValueError("a guard on changes needs the properties to watch, and only it has them")
         return self
 
     @field_validator("schedule")
@@ -139,6 +167,9 @@ class AutomationDef(BaseModel):
         if self.trigger.kind == "digest":
             if self.notify is None or self.action is not None:
                 raise ValueError("an insight digest notifies channels; it runs no action")
+        elif self.trigger.kind == "threshold":
+            if self.notify is None or self.action is not None:
+                raise ValueError("a threshold notifies channels; it runs no action")
         elif self.notify is None and self.action is None:
             raise ValueError("a guard needs an effect: notify, run an action, or both")
         return self
@@ -173,42 +204,6 @@ def owner_context(app, owner: str | None) -> _As:
     return _As(app, user)
 
 
-def _edited_views(engine, ws: str, store, types: list) -> dict[str, str]:
-    """Each type's object view with actions' edits laid over (types without edits keep their view)."""
-    import pyarrow as pa
-
-    from .ontology import object_view, q
-
-    views: dict[str, str] = {}
-    for i, t in enumerate(types):
-        if t.api_name in views:
-            continue
-        edits = store.type_edits(ws, t.api_name)
-        if not edits:
-            continue
-        base = object_view(t)
-        kinds = {r[0]: r[1] for r in engine.conn.execute(f"DESCRIBE SELECT * FROM ({base}) AS v").fetchall()}
-        props = sorted({p for e in edits.values() for p in e if p in kinds and p != t.primary_key})
-        if not props:
-            continue
-        keys = list(edits)
-        cols = {"__pk": pa.array(keys, pa.string())}
-
-        def text(v):
-            return None if v is None else ("true" if v is True else "false" if v is False else str(v))
-
-        for j, p in enumerate(props):
-            cols[f"v{j}"] = pa.array([text(edits[k].get(p)) for k in keys], pa.string())
-            cols[f"s{j}"] = pa.array([p in edits[k] for k in keys], pa.bool_())
-        name = f"prooflix_automation_edits_{i}"
-        engine.conn.register(name, pa.table(cols))
-        replace = ", ".join(f"CASE WHEN e.s{j} THEN TRY_CAST(e.v{j} AS {kinds[p]}) ELSE v.{q(p)} END AS {q(p)}"
-                            for j, p in enumerate(props))
-        views[t.api_name] = (f"SELECT v.* REPLACE ({replace}) FROM ({base}) AS v LEFT JOIN {name} AS e "
-                             f"ON CAST(v.{q(t.primary_key)} AS VARCHAR) = e.__pk")
-    return views
-
-
 def _detail(e: Exception) -> str:
     return str(getattr(e, "detail", None) or e)
 
@@ -235,7 +230,8 @@ def check(app, automation: dict, by: str | None = None) -> dict:
     def finish(state: str, detail: str = "") -> dict:
         summary.update(state=state, detail=detail)
         store.finish_automation_run(run_id, state, summary["members"], summary["entered"], summary["acted"],
-                                    summary["errors"], detail, summary["objects"], summary.get("digest"))
+                                    summary["errors"], detail, summary["objects"], summary.get("digest"),
+                                    summary.get("threshold"))
         return summary
 
     engine = None
@@ -250,8 +246,6 @@ def check(app, automation: dict, by: str | None = None) -> dict:
         missing = [x for x in object_sets.link_tables(s, visible) if x not in engine.tables]
         if missing:
             return finish("failed", f"{', '.join(missing)} isn't built yet: run its pipeline")
-        views = _edited_views(engine, ws, store, [visible[st["type"]] for st in stages])
-        stages = object_sets.compile(s, visible, user, views=views)
         t = visible[stages[-1]["type"]]
         if d.trigger.kind == "digest":
             prev = next((r.get("digest") for r in store.automation_runs(ws, aid, 20)
@@ -279,26 +273,36 @@ def check(app, automation: dict, by: str | None = None) -> dict:
                     "detail": {"headline": dg["headline"], "summary": dg["summary"], "findings": len(dg["findings"]),
                                "error": "" if dg["sent"] else notes[-1]}}])
             return finish("partial" if summary["errors"] else "done", "; ".join([dg["headline"], *notes]))
-        pk = ontology.q(t.primary_key)
-        _, rows = engine.query(f"SELECT DISTINCT CAST(r.{pk} AS VARCHAR) FROM ({stages[-1]['sql']}) AS r "
-                               f"WHERE r.{pk} IS NOT NULL LIMIT {MAX_MEMBERS + 1}")
-        if len(rows) > MAX_MEMBERS:
+        if d.trigger.kind == "threshold":
+            return _check_threshold(app, store, ws, automation, d, engine, stages, visible, run_id, summary, finish)
+        kind = d.trigger.kind
+        now = _members(engine, stages[-1]["sql"], t, d.trigger.watch)
+        if now is None:
             return finish("failed", f"the set holds more than {MAX_MEMBERS:,} objects: narrow it with filters")
-        now = sorted(r[0] for r in rows)
         summary["members"] = len(now)
         before = store.automation_members(ws, aid)
         store.replace_automation_members(ws, aid, now)
         if before is None:
-            return finish("baseline", f"{len(now):,} objects are in the set now: objects that enter it from the "
-                                      "next check on fire it")
-        entered = [k for k in now if k not in before]
-        summary["entered"] = len(entered)
-        if not entered:
+            return finish("baseline", f"{len(now):,} objects are in the set now: " + {
+                "enters_set": "objects that enter it from the next check on fire it",
+                "leaves_set": "objects that leave it from the next check on fire it",
+                "changes": f"changes of {', '.join(d.trigger.watch)} from the next check on fire it"}[kind])
+        if kind == "leaves_set":
+            fired = sorted(k for k in before if k not in now)
+        elif kind == "changes":
+            fired = [k for k in now if k in before and before[k] != now[k]]
+        else:
+            fired = [k for k in now if k not in before]
+        summary["entered"] = len(fired)
+        if not fired:
             return finish("done")
 
-        # the objects, as the owner sees them (edits laid over), and masked for messages
-        some = entered[:MAX_ACT]
-        cols, rows = engine.query(f"SELECT * FROM ({stages[-1]['sql']}) AS r WHERE CAST(r.{pk} AS VARCHAR) IN "
+        # the objects, as the owner sees them (edits laid over), and masked for messages; an object that left
+        # the set is read from all of its type's (a deleted one has no title)
+        some = fired[:MAX_ACT]
+        pk = ontology.q(t.primary_key)
+        of = ontology.object_view(t) if kind == "leaves_set" else stages[-1]["sql"]
+        cols, rows = engine.query(f"SELECT * FROM ({of}) AS r WHERE CAST(r.{pk} AS VARCHAR) IN "
                                   f"({', '.join(ontology.lit(k) for k in some)})")
         edits, _ = objects_api._edits(ctx, t, some)
         at = cols.index(t.primary_key)
@@ -307,36 +311,50 @@ def check(app, automation: dict, by: str | None = None) -> dict:
         problems: list[str] = []
         owner = user.username if user else None
 
-        activity = [{"kind": "entered", "state": "done", "type": t.api_name, "key": o["key"], "title": o["title"],
-                     "detail": {}} for o in summary["objects"]]
+        def facts(k: str) -> dict:
+            if kind == "changes":
+                return {"changed": [{"property": p, "before": x, "after": y}
+                                    for p, x, y in zip(d.trigger.watch, before[k], now[k]) if x != y]}
+            return {"gone": True} if k not in masked else {}
+
+        word = FIRED[kind]
+        activity = [{"kind": word, "state": "done", "type": t.api_name, "key": o["key"], "title": o["title"],
+                     "detail": facts(o["key"])} for o in summary["objects"]]
         if d.action is not None:
-            results = _act(ctx, engine, store, ws, t, d.action, name, aid, some, owner, problems)
+            here = [k for k in some if k in masked]  # an object deleted since can't be acted on
+            results = _act(ctx, engine, store, ws, t, d.action, name, aid, here, owner, problems)
             for row in activity:
-                row.update(kind="action", detail=results[row["key"]],
-                           state="failed" if results[row["key"]].get("error") else "done")
+                if row["key"] in results:
+                    row.update(kind="action", detail={**row["detail"], **results[row["key"]]},
+                               state="failed" if results[row["key"]].get("error") else "done")
+            if kind == "changes":  # what it changed itself isn't a change to fire on
+                after = _members(engine, object_sets.compile(s, objects_api._visible(ctx), user)[-1]["sql"], t,
+                                 d.trigger.watch) or {}
+                store.replace_automation_members(ws, aid, {k: after[k] if k in results and k in after else v
+                                                           for k, v in now.items()})
             summary["errors"] = sum(1 for r in results.values() if r.get("error"))
             summary["acted"] = len(results) - summary["errors"]
-        if len(entered) > len(some):  # the rest are counted: not listed, nor acted on
-            activity.append({"kind": "entered", "state": "done", "type": t.api_name,
-                             "detail": {"count": len(entered) - len(some), "more": True}})
+        if len(fired) > len(some):  # the rest are counted: not listed, nor acted on
+            activity.append({"kind": word, "state": "done", "type": t.api_name,
+                             "detail": {"count": len(fired) - len(some), "more": True}})
         if d.notify is not None:
             problem = ""
             try:
-                _notify(app, d.notify, name, aid, t, summary)
+                _notify(app, d.notify, name, aid, t, summary, word)
             except Exception as e:  # noqa: BLE001 - recorded with the check
                 summary["errors"] += 1
                 problem = f"notify: {e}"
                 problems.append(problem)
             for row in activity:
                 row["detail"]["notified"] = not problem
-                if problem and row["kind"] == "entered":
+                if problem and row["kind"] != "action":
                     row["state"], row["detail"]["error"] = "failed", problem
         store.record_activity(ws, aid, name, automation["owner"], run_id, activity)
         store.audit(ws, owner, "automation_fired", t.api_name, None,
-                    {"automation": aid, "name": name, "entered": len(entered), "acted": summary["acted"],
+                    {"automation": aid, "name": name, "trigger": kind, "entered": len(fired), "acted": summary["acted"],
                      "errors": summary["errors"]})
-        more = f"; {len(entered) - len(some):,} more entered (only the first {MAX_ACT} are acted on)" \
-            if len(entered) > len(some) else ""
+        more = f"; {len(fired) - len(some):,} more {word} (only the first {MAX_ACT} are acted on)" \
+            if len(fired) > len(some) else ""
         state = "partial" if summary["errors"] else "done"
         if d.action is not None and summary["errors"] and not summary["acted"]:
             state = "failed"
@@ -377,17 +395,16 @@ def _act(ctx, engine, store, ws, t, effect: ActionEffect, name: str, aid: int, k
             a, values = objects_api._checked_action(t, effect.name, effect.values, reason, user)
         except objects_api._ActionRefused as e:
             return refused(f"{effect.name}: {e}")
-        shown = {p: (ontology.MASK if t.prop(p).sensitive else v) for p, v in values.items()}
+        if a.kind == "create":
+            return refused(f"{a.label or a.api_name} makes a new object: a guard runs actions on the objects found")
+        shown = {p: (ontology.MASK if p != "to" and t.prop(p).sensitive else v) for p, v in values.items()}
         for k in keys:
             results[k] = {"action": a.label or a.api_name, "reason": reason, "values": shown}
             try:
-                store.apply_edit(ws, t.api_name, k, a.api_name, values, reason, owner)
-                store.audit(ws, owner, "action", t.api_name, k, {
-                    "action": a.api_name, "reason": reason, "automation": aid,
-                    "values": shown})
-            except StoreError as e:
-                problems.append(f"{k}: {e}")
-                results[k]["error"] = str(e)
+                objects_api._apply_action(ctx, engine, store, t, a, values, k, reason, {"automation": aid})
+            except (StoreError, HTTPException, ontology.CheckFailed, objects_api._ActionRefused) as e:
+                problems.append(f"{k}: {_detail(e)}")
+                results[k]["error"] = _detail(e)
         return results
 
     try:
@@ -422,21 +439,93 @@ def _act(ctx, engine, store, ws, t, effect: ActionEffect, name: str, aid: int, k
     return results
 
 
-def _notify(app, effect: NotifyEffect, name: str, aid: int, t, summary: dict) -> None:
+def _members(engine, sql: str, t, watch: list[str]) -> dict[str, list] | None:
+    """The objects of a set now, by key, each with its watched properties' values as text; None when there are
+    too many. A long value is kept as its start and a hash."""
+    from . import ontology
+
+    q = ontology.q
+    cols = "".join(f", CAST(r.{q(p)} AS VARCHAR)" for p in watch)
+    _, rows = engine.query(f"SELECT DISTINCT CAST(r.{q(t.primary_key)} AS VARCHAR){cols} FROM ({sql}) AS r "
+                           f"WHERE r.{q(t.primary_key)} IS NOT NULL ORDER BY ALL LIMIT {MAX_MEMBERS + 1}")
+    if len(rows) > MAX_MEMBERS:
+        return None
+
+    def short(v):
+        return v if v is None or len(v) <= 200 else v[:80] + "…" + hashlib.sha256(v.encode()).hexdigest()[:16]
+
+    return {r[0]: [short(v) for v in r[1:]] for r in rows}
+
+
+OP_WORDS = {"gt": "above", "gte": "at least", "lt": "below", "lte": "at most"}
+
+
+def _check_threshold(app, store, ws: str, automation: dict, d: AutomationDef, engine, stages, visible, run_id: int,
+                     summary: dict, finish) -> dict:
+    """Measure the set now: it fires when the value crosses the line, not at every check it stays past it."""
+    from . import ontology
+
+    aid, name, th = automation["id"], automation["name"], d.trigger.threshold
+    types = [visible[st["type"]] for st in stages]
+    t, m = types[-1], measures_of(types[-1], [th.measure])[0]
+    _, rows = engine.query(digest_sql(stages, types, th.measure, ""))
+    value = rows[0][2] if rows else None
+    if value is None and m.agg in ADDITIVE:
+        value = 0
+    value = None if value is None else float(value)
+    prev = next((r["threshold"] for r in store.automation_runs(ws, aid, 100)
+                 if r["state"] in ("baseline", "done", "partial") and r.get("threshold")), None)
+    label, shown, line = m.label or m.api_name, ontology.show_metric(m, value), ontology.show_metric(m, th.value)
+    scale = 100 if m.format == "percent" else 1  # the line is typed as it is shown: 5 is 5%
+    met = th.met(None if value is None else value * scale)
+    if scale != 1:
+        line = ontology.show_metric(m, th.value / scale)
+    text = f"{label} is {shown}, {'' if met else 'not '}{OP_WORDS[th.op]} {line}"
+    summary["threshold"] = {"value": value, "met": met, "text": text}
+    if prev is None:
+        return finish("baseline", f"{text}: it fires when it " + ("gets there again" if met else "gets there"))
+    if not met or prev["met"]:
+        return finish("done", text)
+    summary["entered"] = 1
+    problem = ""
+    try:
+        fields = {"Guard": name, "Crossed": text}
+        if d.notify.message.strip():
+            fields = {"Message": d.notify.message.strip(), **fields}
+        _fire(app, d.notify, name, aid, fields, d.notify.message.strip() or text)
+    except Exception as e:  # noqa: BLE001 - recorded with the check
+        summary["errors"], problem = 1, f"notify: {e}"
+    store.record_activity(ws, aid, name, automation["owner"], run_id, [{
+        "kind": "threshold", "state": "failed" if problem else "done", "type": t.api_name,
+        "detail": {"headline": text, "notified": not problem, "error": problem}}])
+    store.audit(ws, automation["owner"], "automation_fired", t.api_name, None,
+                {"automation": aid, "name": name, "trigger": "threshold", "value": value})
+    return finish("partial" if problem else "done", "; ".join(x for x in (text, problem) if x))
+
+
+FIRED = {"enters_set": "entered", "leaves_set": "left", "changes": "changed"}  # what happened to its objects
+
+
+def _fire(app, effect: NotifyEffect, name: str, aid: int, fields: dict, line: str) -> None:
     channels = app.state.alert_store.snapshot()["channels"]
     targets = effect.channels or list(channels)
+    event = {"id": uuid.uuid4().hex[:12], "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+             "source": "automation", "rule_id": f"automation:{aid}", "rule": name, "severity": effect.severity,
+             "fields": fields, "line": line}
+    app.state.alerts.fire(event, {c: channels[c] for c in targets if c in channels})
+
+
+def _notify(app, effect: NotifyEffect, name: str, aid: int, t, summary: dict, word: str) -> None:
     titles = [str(o["title"] if o["title"] not in (None, "") else o["key"]) for o in summary["objects"]]
     shown = ", ".join(titles[:20]) + (f" and {summary['entered'] - 20:,} more" if summary["entered"] > 20 else "")
-    fields = {"Guard": name, "Entered": f"{summary['entered']:,} {t.plural or t.api_name}", "Objects": shown}
+    fields = {"Guard": name, word.capitalize(): f"{summary['entered']:,} {t.plural or t.api_name}", "Objects": shown}
     if effect.message.strip():
         fields = {"Message": effect.message.strip(), **fields}
     if summary["acted"] or summary["errors"]:
         fields["Action"] = f"applied to {summary['acted']:,}" + (f", {summary['errors']:,} failed"
                                                                   if summary["errors"] else "")
-    event = {"id": uuid.uuid4().hex[:12], "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-             "source": "automation", "rule_id": f"automation:{aid}", "rule": name, "severity": effect.severity,
-             "fields": fields, "line": effect.message.strip() or f"{summary['entered']} objects entered the set"}
-    app.state.alerts.fire(event, {c: channels[c] for c in targets if c in channels})
+    what = {"entered": "entered the set", "left": "left the set", "changed": "changed"}[word]
+    _fire(app, effect, name, aid, fields, effect.message.strip() or f"{summary['entered']} objects {what}")
 
 
 # ------------------------------------------------------------ insight digest
@@ -608,8 +697,6 @@ def _ai_summary(app, t, name: str, dg: dict) -> tuple[str, str]:
 
 
 def _notify_digest(app, effect: NotifyEffect, name: str, aid: int, dg: dict) -> None:
-    channels = app.state.alert_store.snapshot()["channels"]
-    targets = effect.channels or list(channels)
     fields: dict[str, str] = {}
     if effect.message.strip():
         fields["Message"] = effect.message.strip()
@@ -619,10 +706,7 @@ def _notify_digest(app, effect: NotifyEffect, name: str, aid: int, dg: dict) -> 
         fields["Stands out"] = "\n".join(f"• {f['text']}" for f in dg["findings"])
     fields["Now"] = " · ".join(f"{v['label']}: {v['shown']}" for v in dg["values"].values())
     fields["Guard"] = f"{name}: InsightIQ → Entity Guard (/insightiq/entity-guard/{aid}) opens the objects"
-    event = {"id": uuid.uuid4().hex[:12], "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-             "source": "automation", "rule_id": f"automation:{aid}", "rule": name, "severity": effect.severity,
-             "fields": fields, "line": f"{name}: {dg['headline']}"}
-    app.state.alerts.fire(event, {c: channels[c] for c in targets if c in channels})
+    _fire(app, effect, name, aid, fields, f"{name}: {dg['headline']}")
 
 
 def next_check(d: AutomationDef, last: dict | None) -> datetime | None:

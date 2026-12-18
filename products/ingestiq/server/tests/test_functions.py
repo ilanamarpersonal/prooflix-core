@@ -242,3 +242,20 @@ def test_new_module_creates_the_folder(tmp_path):
     assert (tmp_path / "functions" / "first.py").read_text() == "x = 1\n"
     with pytest.raises(fx.ModuleConflict):
         fx.delete_module(tmp_path, "first", "other")
+
+
+def test_a_studio_button_runs_an_action_function(client):
+    c = client
+    assert c.post("/api/ontology/functions/risk/publish").status_code == 200
+    assert c.post("/api/users", json={"username": "ann", "password": GOOD, "tabs": ["apps"]}).status_code < 300
+    _login(c, "ann")  # the Studio tab only
+    assert "freeze_all" in {f["name"] for f in c.get("/api/ontology/apps/functions?type=Customer").json()}
+    run = {"type": "Customer", "key": "1", "name": "freeze_all", "params": {"status": "frozen"}, "reason": "x"}
+    r = c.post("/api/ontology/apps/function", json={**run, "apply": False})
+    assert r.status_code == 200 and [e["key"] for e in r.json()["edits"]] == ["A1", "A2"], r.text
+    assert c.post("/api/ontology/apps/object", json={"type": "Account", "key": "A1"}
+                  ).json()["object"]["properties"]["status"] == "active"
+    assert c.post("/api/ontology/apps/function", json={**run, "apply": True}).json()["applied"]
+    assert c.post("/api/ontology/apps/object", json={"type": "Account", "key": "A1"}
+                  ).json()["object"]["properties"]["status"] == "frozen"
+    assert c.post("/api/ontology/apps/function", json={**run, "name": "olga_only", "apply": True}).status_code == 403

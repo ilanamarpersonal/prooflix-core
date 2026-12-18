@@ -382,13 +382,13 @@ Different from the design above, for now:
   **History** tab.
 - **Audit log** (admins): publish, unpublish, action (sensitive values masked), sensitive reads
   (object pages, search results, links) and *view as user*.
-- **Edits never touch the lake** (principle 3): they are laid over objects when they are read.
-  Search matches the table's values; it shows the edited ones.
+- **Edits never touch the lake** (principle 3): they are laid over objects when they are read (§22).
+  Fast search (the index) matches the table's values and shows the edited ones.
 - **Busy buttons**: the shared `Button` has `loading` (a spinner, not clickable), used by the
   wizard's Next, Save draft and Publish, *Add link* and the action dialog.
 
 Not built yet: versions as a page of their own (the details panel shows the latest number), a
-pipeline task that writes edits back into a table, and searching on edited values.
+pipeline task that writes edits back into a table, and fast search on edited values.
 
 ## 14. Phase C: what is built
 
@@ -441,7 +441,7 @@ aggregations from the index, and more than one OpenSearch node.
   When the watcher starts, it removes its workspace's indexes that no alias points to (builds cut
   off when the server stopped), keeping any build that is running.
 
-Not built: filters on actions' edited values, graph analytics beyond what the computed SQL expresses.
+Not built: graph analytics beyond what the computed SQL expresses.
 
 ## 16. Phase E: what is built
 
@@ -572,8 +572,17 @@ Not built: filtering by a function's values, and function columns in exports.
 - **Metrics and drill-down** (§21): a number or a chart can use one of its type's metrics. Clicking a number, a bar
   (point, slice) or a row of a chart's table opens a side panel with the objects behind it, and **Open as an object
   set**.
+- **Buttons**: a table can carry up to 8 of its type's actions and action functions (`actions`: api names, or
+  `fn:<name>`), on every row; one that creates an object stands above the table. A button shows only to people who may
+  run it, and opens the same form as on an object page. After it, every widget of the app reads again. In the editor the
+  buttons show but don't run.
+- **Details of the selected object** (`details`; on for new tables): a click on a row opens a panel beside the app with
+  the object's properties, its linked objects (which open in the panel too, with a way back), its history and the
+  table's buttons. These run through `/api/ontology/apps/object`, `/linked`, `/history`, `/action`, `/function` and
+  `/restore`, so a user with only the Studio tab has them, with the viewer's own access to types, rows, sensitive
+  properties and actions.
 
-Not built yet: object details and linked objects of a selected row, action buttons, filter values kept in the address.
+Not built yet: forms of a builder's own making (a button's form is its action's), filter values kept in the address.
 
 ## 20. Entity Guard (automations)
 
@@ -583,9 +592,17 @@ Not built yet: object details and linked objects of a selected row, action butto
   checked on a cron schedule (UTC, every 5 minutes by default) and on **Check now**. A check lists the
   keys of the set's last step and compares them with the last check's (`prooflix_automation_member`):
   objects new in the set have *entered* it. The first check, and the first after the set changes, only
-  takes note of the objects already there. Filters see actions' edits (each step's view lays the type's
-  edited values over the table's), so a change by a pipeline or by an action both make an object enter.
+  takes note of the objects already there. Filters see what actions did (§22), so a change by a pipeline or by an action both make an object enter.
   An object that enters and leaves between two checks isn't seen; a set may hold up to 100,000 objects.
+- **Other triggers** (`trigger.kind`), checked on the same schedule, the first check only taking note of how things are:
+  - `leaves_set`: an object that was in the set at the last check and no longer is, also because its row is gone or an
+    action deleted it. Nothing is run on an object that is gone; it is only told.
+  - `changes`: an object of the set (in it now and at the last check) with another value in one of the **watched**
+    properties (`watch`, up to 10; not sensitive ones, whose values would be kept), by a pipeline or an action. Their
+    last values are kept in `prooflix_automation_mark`. What the guard's own action sets doesn't fire it again.
+  - `threshold`: a number over the set (the count of objects or one of the type's metrics) that gets above, to at
+    least, below or to at most a value. It fires when the line is crossed, not at every check past it, and again after
+    the number has been back. It only notifies.
 - **Notify**: an alert to Notifications channels (Settings & Management → Notifications; none chosen:
   all) through the alert engine, with the automation's name, its message and severity, how many objects
   entered and their titles. Sensitive values are never sent.
@@ -602,7 +619,8 @@ Not built yet: object details and linked objects of a selected row, action butto
 - **Activity** (`/entity-guard/activity`, and an **Activity** tab on each guard; `GET /api/ontology/automations/activity`):
   what guards of every type did, newest first, a page at a time, filtered by guard, kind, result, object type and
   dates: a row per object an action ran on (the values set, or an action function's first 20 changes, the reason,
-  and why it failed), per object that entered a guard that only notifies, and per digest sent. Objects past a
+  and why it failed), per object that entered, left or changed (with the values before and after) in a guard that only
+  notifies, per line crossed, and per digest sent. Objects past a
   check's 100 are one row with their count; a check that found nothing new adds none. Users see their own guards',
   admins all. Kept in `prooflix_automation_activity` (sensitive values masked), also after the checks or the guard
   are deleted; the first time, it is filled from the audit log, which has no failures and no objects of guards that
@@ -622,7 +640,7 @@ Not built yet: object details and linked objects of a selected row, action butto
   stands out, or always when asked. A digest runs no action. Changing its set, metrics or segment starts again from
   today's values; a new threshold or schedule doesn't.
 
-Not built: other triggers (a number crossing a threshold, an action applied, objects leaving a set), a
+Not built: a certain action being applied as a trigger of its own (`changes` sees what it changed), a
 check right after an edit (the next scheduled check sees it), webhooks into Prooflix, writeback to
 outside systems.
 
@@ -665,3 +683,41 @@ metrics:
   numerator's), a chart's group adds the group's value too (`in` the value, `is empty` for "(empty)", a date
   group's range for day…year) on the step it groups by. **Open as an object set** opens that set in Object sets.
 - **AI Assist**: `list_object_types` lists each type's metrics, and `aggregate_objects` takes `measure`.
+
+## 22. Actions that create, delete and link, seen by every read
+
+- **Kinds** (`kind` of an action; `edit` when left out):
+
+  | Kind | What it does | Notes |
+  |---|---|---|
+  | `edit` | Sets properties of one object | Never the primary key |
+  | `create` | Makes an object of the type | Its key is a parameter; a text key left out is generated (a number key must be given). A key in use, or once deleted, is refused (`409`) |
+  | `delete` | Hides the object everywhere | The table's row stays; opening it says who deleted it and when (`410`), with **Restore** for whoever may run one of the type's delete actions |
+  | `link`, `unlink` | Adds or hides a pair of a link kept in a table (`storage` table or computed) | The other object's key is asked. A link kept in a property is changed by an `edit` of that property |
+
+- **Where it is kept**: beside the edits (`prooflix_edit`), as rows named `$object` and `$link:<link>`; the lake isn't
+  written (principle 3). A created object shows until a pipeline adds a row with its key: from then on it is the
+  table's, with the edits still laid over.
+- **Every read sees it** (`object_changes.py`): the edits are attached inside the type's object view, so filters, sorting,
+  links, counts, metrics, charts, object sets, exports, functions and guards all work on the edited, created and deleted
+  objects. Before, edits were laid over an object only once it was read, and a filter missed them. The SQL shown for an
+  object set (and opened in the SQL Editor) names only the tables, so there it returns the table's own rows.
+- **Fast search** holds the table's rows: a type with objects created or deleted by actions is searched in the lake
+  (the result says so) until they are gone.
+- **Limits**: 20,000 objects created by actions per type. Action functions set properties only. AI Assist and the MCP
+  server list and propose only `edit` actions, and a guard can't run a `create`.
+
+## 23. Lineage
+
+- **Where**: Model → **Lineage** (`/lineage`, the Object Model tab's access; `GET /api/ontology/lineage`, `lineage.py`).
+  One graph: source table or topic → pipeline → table → pipeline → table → object type → function, guard, object set,
+  Studio app. Choosing one leaves only what it is joined to, and lists what **a change reaches** and what it is **made
+  from**, each opening its own page.
+- **How an arrow is known**: a pipeline's tasks are code, so an arrow is *declared* (the task's `reads` and `writes` in
+  its YAML, see [pipelines.md](pipelines.md)), *known* (Prooflix's own tasks: ingestion and computed links; the object
+  model's definitions) or *inferred* from the task's parameters and names by the medallion convention. Inferred arrows
+  are dashed: they can be wrong or missing, and declaring the tables replaces the guess.
+- **Access**: types, guards, sets and apps the user may not see are left out and counted, so a change isn't taken for
+  harmless because its users can't be seen. Schemas hidden from the Catalog are left out.
+
+Not built: lineage column by column (a type lists the columns it reads), and of past runs.

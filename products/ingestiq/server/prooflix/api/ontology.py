@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+import uuid
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -24,7 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, ValidationError
 
-from .. import delta_log, link_pipelines, object_apps, object_assist, object_sets, ontology
+from .. import delta_log, link_pipelines, object_apps, object_assist, object_changes, object_sets, ontology
 from ..ai_assist import AiAssistError
 from ..object_assist import ToolError
 from ..exports import Exports
@@ -47,6 +48,7 @@ class _Engine:
 
     def __init__(self, paths: CatalogPaths):
         self.conn, tables = open_database(paths)
+        self._changes: set[str] = set()  # what actions did, registered as queries name it (object_changes.py)
         self.tables = {
             t.qualified: {
                 "columns": [n for n, _ in t.columns],
@@ -66,6 +68,7 @@ class _Engine:
         timer = threading.Timer(QUERY_TIMEOUT_S, self.conn.interrupt)
         timer.start()
         try:
+            object_changes.provide(self.conn, sql, self._changes)
             result = self.conn.sql(sql).to_arrow_table()
         except duckdb.InterruptException:
             raise CheckFailed(f"took longer than {QUERY_TIMEOUT_S:g} seconds and was stopped") from None
@@ -154,9 +157,11 @@ def _published(root: Path) -> dict[str, ObjectType]:
 
 
 def _visible(request: Request) -> dict[str, ObjectType]:
-    """The published types the signed-in user may see."""
+    """The published types the signed-in user may see, with what actions did to their objects."""
     user = _user(request)
-    return {n: t for n, t in _published(_root(request)).items() if ontology.can_view(user, t)}
+    found = {n: t for n, t in _published(_root(request)).items() if ontology.can_view(user, t)}
+    object_changes.attach(found.values(), _store(request), _workspace(request))
+    return found
 
 
 def _published_type(root: Path, name: str) -> ObjectType:
@@ -173,6 +178,7 @@ def _visible_type(request: Request, name: str) -> ObjectType:
     t = _published_type(_root(request), name)
     if not ontology.can_view(_user(request), t):
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"No published object type {name}")  # don't reveal it
+    object_changes.attach([t], _store(request), _workspace(request))
     return t
 
 
@@ -329,6 +335,7 @@ class MetricRunIn(BaseModel):
 def run_metric(body: MetricRunIn, request: Request, engine: _Engine = Depends(_engine)) -> dict:
     """The wizard's **Run** on one metric: its value over every object now, and how long it took."""
     t = _parse(body.type)
+    object_changes.attach([t], _store(request), _workspace(request))  # the same number Studio shows
     started = time.monotonic()
     try:
         value = ontology.metric_value(t, body.metric, engine.run)
@@ -553,7 +560,8 @@ def search(
     engine: _Engine = Depends(_engine),
 ) -> dict:
     """Objects whose key or searchable properties contain ``q``, grouped by type (one type with ``type``).
-    Matching uses the table's values; actions' edits are shown, not searched. Each group's ``total`` is how
+    The index holds the table's values: a type searched through it shows actions' edits but isn't searched by them;
+    the lake is searched as actions left the objects. Each group's ``total`` is how
     many objects match over every page (None when it can't be counted)."""
     visible = _visible(request)
     chosen = [visible[type]] if type in visible else ([] if type else list(visible.values()))
@@ -566,6 +574,9 @@ def search(
         cols = [p.api_name for p in t.properties]
         backend = request.app.state.indexer.ready(request.app, t)
         alias = alias_name(_root(request), t.api_name)
+        made = object_changes.of(t)
+        if backend is not None and (made.created or made.deleted):  # the index holds the table's objects only
+            backend, note = None, "actions created or deleted objects, so the tables were searched, not the index"
         if backend is not None:  # fast search: the type's index (sensitive properties aren't in it)
             try:
                 hits = backend.search(alias, q, search_fields(t), limit + 1, offset)
@@ -605,7 +616,9 @@ def suggest(request: Request, q: str = Query("", max_length=100), limit: int = Q
             hits = backend.search(alias_name(_root(request), t.api_name), q, search_fields(t), 5, 0)
         except SearchError:
             continue
-        out += [{"type": t.api_name, "pk": doc_id, "title": src.get("prooflix_title")} for doc_id, src in hits]
+        gone = object_changes.of(t).deleted
+        out += [{"type": t.api_name, "pk": doc_id, "title": src.get("prooflix_title")} for doc_id, src in hits
+                if doc_id not in gone]
     return out[:limit]
 
 
@@ -682,6 +695,10 @@ def get_object(type: str, pk: str, request: Request, engine: _Engine = Depends(_
         cols, rows = engine.query(ontology.by_value_sql(t, t.primary_key, pk, 2))
     except CheckFailed as e:
         raise _fail(e, "The object can't be read") from None
+    if not rows and (gone := object_changes.of(t).deleted.get(pk)):
+        raise HTTPException(status.HTTP_410_GONE, f"{type} {pk} was deleted by {gone['by'] or 'an action'} on "
+                                                  f"{gone['at'][:16].replace('T', ' ')} UTC",
+                            headers={"Cache-Control": "no-store"})  # else browsers keep a 410, also once restored
     if not rows:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"No {type} {pk}")
     objects, problem = _objects(request, t, cols, rows[:1])
@@ -744,7 +761,7 @@ def linked(
 
 
 class ActionIn(BaseModel):
-    values: dict = {}  # property -> value, for the action's parameters
+    values: dict = {}  # property -> value, for the action's parameters (link, unlink: {"to": the other's key})
     reason: str = Field("", max_length=1000)
 
 
@@ -764,6 +781,11 @@ def _checked_action(t: ObjectType, action: str, given: dict, reason: str, user) 
         raise _ActionRefused(f"You may not run {a.label or a.api_name}", status.HTTP_403_FORBIDDEN)
     if a.require_reason and not reason.strip():
         raise _ActionRefused("Give a reason: it goes into the audit log", status.HTTP_422_UNPROCESSABLE_CONTENT)
+    if a.kind in ("link", "unlink"):
+        to = str(given.get("to") or "").strip()
+        if not to or set(given) != {"to"}:
+            raise _ActionRefused(f"Give the key of the object to {a.kind}", status.HTTP_422_UNPROCESSABLE_CONTENT)
+        return a, {"to": to}
     params = {x.property: x for x in a.parameters}
     unknown = sorted(set(given) - set(params))
     if unknown:
@@ -786,33 +808,130 @@ def _checked_action(t: ObjectType, action: str, given: dict, reason: str, user) 
     return a, values
 
 
+def _new_key(t: ObjectType, values: dict, engine: _Engine) -> str:
+    """The key of an object to create: the one given, as the key's type writes it, or a generated one.
+    _ActionRefused when it isn't a value of that type or is (or was) another object's."""
+    given = values.get(t.primary_key)
+    if given is not None and len(str(given)) > 200:
+        raise _ActionRefused("A key is limited to 200 characters", status.HTTP_422_UNPROCESSABLE_CONTENT)
+    kind = ontology.key_type(t, engine.run)
+    if given is None and kind != "VARCHAR":
+        raise _ActionRefused(f"{t.primary_key} is required: only a text key can be generated",
+                             status.HTTP_422_UNPROCESSABLE_CONTENT)
+    key = uuid.uuid4().hex[:12] if given is None else engine.run(
+        f"SELECT CAST(TRY_CAST({ontology.lit(str(given))} AS {kind}) AS VARCHAR)")[0][0]
+    if key is None:
+        raise _ActionRefused(f"{t.primary_key}: '{given}' isn't a valid key ({kind})",
+                             status.HTTP_422_UNPROCESSABLE_CONTENT)
+    made = object_changes.of(t)
+    if key in made.deleted:
+        raise _ActionRefused(f"{t.api_name} {key} was deleted: restore it, or use another key",
+                             status.HTTP_409_CONFLICT)
+    if key in made.created or engine.run(ontology.by_value_sql(t, t.primary_key, key, 1)):
+        raise _ActionRefused(f"There is already a {t.api_name} {key}", status.HTTP_409_CONFLICT)
+    if len(made.created) >= object_changes.MAX_CREATED:
+        raise _ActionRefused(f"Actions made {object_changes.MAX_CREATED:,} {t.plural or t.api_name} already: load "
+                             "more with a pipeline", status.HTTP_409_CONFLICT)
+    return key
+
+
+def _apply_action(request, engine: _Engine, store: OntologyStore, t: ObjectType, a, values: dict, pk: str | None,
+                  reason: str, extra: dict | None = None) -> str:
+    """Record a checked action (``_checked_action``) on an object, or of a new one (``pk`` None), and audit it.
+    Returns the object's key. _ActionRefused when the object (or the one to link) isn't there."""
+    def there(x: ObjectType, key: str) -> None:
+        if not engine.run(ontology.by_value_sql(x, x.primary_key, key, 1)):
+            raise _ActionRefused(f"No {x.api_name} {key}", status.HTTP_404_NOT_FOUND)
+
+    detail: dict = {"action": a.api_name}
+    if a.kind != "edit":
+        detail["kind"] = a.kind
+    if a.kind == "create":
+        pk = _new_key(t, values, engine)
+        values = {**values, t.primary_key: pk}
+        rows = {object_changes.MARKER: "created", **values}
+    else:
+        there(t, pk)
+        rows = values
+        if a.kind == "delete":
+            rows = {object_changes.MARKER: "deleted"}
+        elif a.kind in ("link", "unlink"):
+            there(_visible_type(request, t.link(a.link).target), values["to"])
+            rows = {object_changes.LINK + a.link: {"to": values["to"], "linked": a.kind == "link"}}
+    shown = {k: (ontology.MASK if k != "to" and t.prop(k).sensitive else v) for k, v in values.items()}
+    store.apply_edit(_workspace(request), t.api_name, pk, a.api_name, rows, reason, _username(request))
+    store.audit(_workspace(request), _username(request), "action", t.api_name, pk,
+                {**detail, "values": shown, "reason": reason, **(extra or {})})
+    return pk
+
+
+def _run_action(type: str, pk: str | None, action: str, body: ActionIn, request: Request, engine: _Engine) -> dict:
+    """Check and apply an action as the user: the object after it (None once deleted)."""
+    store = _need_store(request)
+    t = _visible_type(request, type)
+    try:
+        a, values = _checked_action(t, action, body.values, body.reason, _user(request))
+        if (a.kind == "create") != (pk is None):
+            raise _ActionRefused(f"{a.label or a.api_name} " + ("makes a new object: it doesn't run on one"
+                                 if a.kind == "create" else "runs on an object"), status.HTTP_422_UNPROCESSABLE_CONTENT)
+        pk = _apply_action(request, engine, store, t, a, values, pk, body.reason.strip())
+        if a.kind == "delete":
+            return {"object": None}
+        t = _visible_type(request, type)  # with what it just did
+        cols, rows = engine.query(ontology.by_value_sql(t, t.primary_key, pk, 1))
+    except _ActionRefused as e:
+        raise HTTPException(e.status, str(e)) from None
+    except CheckFailed as e:
+        raise _fail(e, "The object can't be read") from None
+    except StoreError as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
+    objects, _ = _objects(request, t, cols, rows)
+    return {"object": objects[0] if objects else None}
+
+
 @router.post("/objects/{type}/{pk}/actions/{action}")
 def run_action(type: str, pk: str, action: str, body: ActionIn, request: Request,
                engine: _Engine = Depends(_engine)) -> dict:
     """Apply an action to one object: validated, recorded as edits in the database (never in the
     lake), and audited. ``403`` when the user may not run it."""
+    return _run_action(type, pk, action, body, request, engine)
+
+
+class CreateIn(ActionIn):
+    action: str = Field(pattern=ontology.FIELD_NAME)
+
+
+@router.post("/objects/{type}/create", status_code=status.HTTP_201_CREATED)
+def create_object(type: str, body: CreateIn, request: Request, engine: _Engine = Depends(_engine)) -> dict:
+    """Make a new object with an action that creates one (kept in the database, shown with the table's)."""
+    return _run_action(type, None, body.action, body, request, engine)
+
+
+def _restore(type: str, pk: str, reason: str, request: Request, engine: _Engine) -> dict:
     store = _need_store(request)
     t = _visible_type(request, type)
+    if not any(a.kind == "delete" and ontology.can_run(_user(request), a) for a in t.actions):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, f"Only someone who may delete a {type} can restore one")
+    if pk not in object_changes.of(t).deleted:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"{type} {pk} isn't deleted")
     try:
-        a, values = _checked_action(t, action, body.values, body.reason, _user(request))
-    except _ActionRefused as e:
-        raise HTTPException(e.status, str(e)) from None
-    try:
-        cols, rows = engine.query(ontology.by_value_sql(t, t.primary_key, pk, 2))
-    except CheckFailed as e:
-        raise _fail(e, "The object can't be read") from None
-    if not rows:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No {type} {pk}")
-    try:
-        store.apply_edit(_workspace(request), t.api_name, pk, a.api_name, values, body.reason.strip(),
+        store.apply_edit(_workspace(request), t.api_name, pk, "restore", {object_changes.MARKER: "restored"}, reason,
                          _username(request))
         store.audit(_workspace(request), _username(request), "action", t.api_name, pk,
-                    {"action": a.api_name, "values": {k: (ontology.MASK if t.prop(k).sensitive else v)
-                                                      for k, v in values.items()}, "reason": body.reason.strip()})
+                    {"action": "restore", "kind": "restore", "reason": reason})
     except StoreError as e:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
-    objects, _ = _objects(request, t, cols, rows[:1])
-    return {"object": objects[0]}
+    return get_object(type, pk, request, engine)
+
+
+class RestoreIn(BaseModel):
+    reason: str = Field("", max_length=1000)
+
+
+@router.post("/objects/{type}/{pk}/restore")
+def restore_object(type: str, pk: str, body: RestoreIn, request: Request, engine: _Engine = Depends(_engine)) -> dict:
+    """Undo a delete (whoever may run one of the type's delete actions)."""
+    return _restore(type, pk, body.reason.strip(), request, engine)
 
 
 @router.get("/objects/{type}/{pk}/history")
@@ -876,7 +995,8 @@ def run_set(body: SetRunIn, request: Request, engine: _Engine = Depends(_engine)
     objects, _ = _objects(request, t, cols, rows[: body.limit])
     if _shows_sensitive(request, t, objects):
         _audit(request, "read_sensitive", t.api_name, detail={"set": s.model_dump(), "objects": len(objects)})
-    return {"steps": steps, "objects": objects, "more": len(rows) > body.limit, "sql": last["sql"]}
+    return {"steps": steps, "objects": objects, "more": len(rows) > body.limit,
+            "sql": object_sets.compile(s, visible, _user(request), plain=True)[-1]["sql"]}
 
 
 class SetIn(BaseModel):
@@ -1098,6 +1218,52 @@ def app_filter_values(body: AppValuesIn, request: Request, engine: _Engine = Dep
     values = [{"value": g, "count": int(v)} for g, _, v, _ in rows if g != object_sets.EMPTY]
     total = int(rows[0][3]) if rows else 0
     return {"values": sorted(values[:VALUES_LIMIT], key=lambda x: x["value"].lower()), "more": total > VALUES_LIMIT}
+
+
+# A selected row's object and the actions on it, as the Studio tab's own routes: the same checks, masking and
+# audit as the Objects tab's, whose functions they call.
+class AppObjectIn(BaseModel):
+    type: str = Field(pattern=ontology.TYPE_NAME)
+    key: str = Field(min_length=1, max_length=1000)
+
+
+class AppLinkedIn(AppObjectIn):
+    link: str = Field(pattern=ontology.FIELD_NAME)
+
+
+class AppActionIn(ActionIn):
+    type: str = Field(pattern=ontology.TYPE_NAME)
+    key: str | None = Field(None, max_length=1000)  # None: an action that makes a new object
+    action: str = Field(pattern=ontology.FIELD_NAME)
+
+
+class AppRestoreIn(AppObjectIn, RestoreIn):
+    pass
+
+
+@router.post("/apps/object")
+def app_object(body: AppObjectIn, request: Request, engine: _Engine = Depends(_engine)) -> dict:
+    return get_object(body.type, body.key, request, engine)
+
+
+@router.post("/apps/linked")
+def app_linked(body: AppLinkedIn, request: Request, engine: _Engine = Depends(_engine)) -> dict:
+    return linked(body.type, body.key, body.link, request, 50, engine)
+
+
+@router.post("/apps/history")
+def app_history(body: AppObjectIn, request: Request) -> dict:
+    return history(body.type, body.key, request)
+
+
+@router.post("/apps/action")
+def app_action(body: AppActionIn, request: Request, engine: _Engine = Depends(_engine)) -> dict:
+    return _run_action(body.type, body.key, body.action, body, request, engine)
+
+
+@router.post("/apps/restore")
+def app_restore(body: AppRestoreIn, request: Request, engine: _Engine = Depends(_engine)) -> dict:
+    return _restore(body.type, body.key, body.reason.strip(), request, engine)
 
 
 class AppIn(BaseModel):
@@ -1340,7 +1506,7 @@ def object_tools(request: Request, engine: _Engine) -> tuple[dict[str, ObjectTyp
             "actions": [{"name": a.api_name, "label": a.label, "description": a.description,
                          "sets": [{"property": x.property, "choices": x.choices, "required": x.required}
                                   for x in a.parameters], "needs_reason": a.require_reason}
-                        for a in t.actions if ontology.can_run(me, a)],
+                        for a in t.actions if a.kind == "edit" and ontology.can_run(me, a)],
             "functions": [{"name": f.name, "label": f.label, "description": f.description, "returns": f.returns}
                           for f, _ in fns.get(n, [])],
             "metrics": [{"name": m.api_name, "label": m.label, "description": m.description, "agg": m.agg,
@@ -1500,6 +1666,8 @@ def object_tools(request: Request, engine: _Engine) -> tuple[dict[str, ObjectTyp
             a, values = _checked_action(t, i["action"], given, i.get("reason", ""), me)
         except _ActionRefused as e:
             raise ToolError(str(e)) from None
+        if a.kind != "edit":  # creating, deleting and linking stay with people
+            raise ToolError(f"{a.api_name} can't be proposed: only actions that set properties can")
         cols, row = find(t, i["key"])
         title = dict(zip(cols, row)).get(t.title)
         return {"type": t.api_name, "key": str(i["key"]), "title": None if title is None else str(title),

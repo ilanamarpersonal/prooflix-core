@@ -616,3 +616,22 @@ def app_column_functions(request: Request, type: str = Query(..., pattern=ontolo
 def app_column_values(body: ColumnValuesIn, request: Request, engine=Depends(objects_api._engine)) -> dict:
     """Read functions' values for a Studio table's page (the Studio tab's own route)."""
     return column_values(request, engine, body)
+
+
+# ------------------------------------------------------------ Studio's buttons
+@router.get("/apps/functions")
+def app_functions(request: Request, type: str = Query(..., pattern=ontology.TYPE_NAME)) -> list[dict]:
+    """The published functions on a type, with whether the user may run each (the Studio tab's own route)."""
+    return object_functions(request, type)
+
+
+class AppFunctionIn(FunctionRunIn):
+    type: str = Field(pattern=ontology.TYPE_NAME)
+    key: str = Field(min_length=1, max_length=1000)
+    name: str = Field(min_length=1, max_length=64)
+
+
+@router.post("/apps/function")
+def app_run_function(body: AppFunctionIn, request: Request, engine=Depends(objects_api._engine)) -> dict:
+    """Run an action function on a row's object: preview its edits, or apply them (the Studio tab's own route)."""
+    return run_object_function(body.type, body.key, body.name, body, request, engine)

@@ -16,9 +16,10 @@ building blocks:
 |---|---|---|
 | Object types and properties | ✓ | ✓ (defined in YAML in the workspace's `ontology/` folder) |
 | Link types (one-to-many, many-to-many) | ✓ | ✓ (a property on each side, a link table, or computed with Spark SQL) |
-| Action types (controlled edits) | ✓ | ✓ (changes go to an edits table, with an audit log) |
+| Action types (controlled edits) | ✓ | ✓ (set properties, create and delete objects, link and unlink them; changes go to an edits table, with an audit log) |
 | Functions on objects | ✓ TypeScript and Python | ✓ Python in `functions/*.py`, published by an admin; as columns, and on a schedule |
-| Automations | ✓ Automate | ✓ Entity Guard: when objects enter a set: notify and/or run an action |
+| Automations | ✓ Automate | ✓ Entity Guard: when objects enter or leave a set or change, or a number crosses a line: notify and/or run an action |
+| Data lineage | ✓ | ✓ (from a source table to the objects, guards and apps; guessed from names where a pipeline doesn't declare its tables) |
 | Object sets ("search around") | ✓ | ✓ (up to 4 steps, saved privately or shared) |
 | Fast search index | ✓ (Object Storage) | ✓ (OpenSearch) |
 | AI on the ontology | ✓ AIP | ✓ AI Smart Search and the MCP server |
@@ -36,7 +37,7 @@ building blocks:
   Object Explorer and others.
 - **InsightIQ:** has search, object pages, object sets, exports, AI Smart Search with charts, and
   Proposals. Studio builds no-code apps (tables, filters, numbers, charts, text), with read functions as
-  columns.
+  columns, action buttons and the selected object's details.
 
 **3. Modeling depth**
 - **Foundry:** has more advanced modeling: interfaces (types sharing a common shape), shared properties,
@@ -61,9 +62,9 @@ building blocks:
 - **Foundry:** has Automate (triggers and alerts), webhooks, writeback to external systems, and the
   Ontology SDK (OSDK) for building apps in code.
 - **InsightIQ:** offers scheduled Spark pipelines for computed links, background exports (CSV or Parquet,
-  up to 5 million rows), MCP, scheduled read functions, and **Entity Guard**: when objects enter an object set
-  (from a pipeline's change or an action's edit), notify a channel and/or run an action on each, as the
-  guard's owner. It has no SDK, writeback or other triggers yet.
+  up to 5 million rows), MCP, scheduled read functions, and **Entity Guard**: when objects enter or leave an
+  object set or change (by a pipeline or an action), or a number crosses a line, notify a channel and/or run an
+  action on each object, as the guard's owner. It has no SDK or writeback yet.
 
 **7. Cost and openness**
 - **Foundry:** commercial, closed and expensive. It runs on Palantir's platform.
@@ -79,7 +80,8 @@ proposes, masks sensitive values, and audits everything.
 
 The main gaps compared to Palantir:
 
-- more of Workshop in Studio (a selected object's details, action buttons);
-- more triggers (thresholds, an action applied, objects leaving a set), webhooks into Prooflix and writeback;
+- more of Workshop in Studio (more kinds of widget, forms of your own);
+- webhooks into Prooflix and writeback to outside systems;
+- lineage column by column;
 - interfaces and shared properties;
 - an SDK for developers.

@@ -6,8 +6,11 @@ import {
   Check,
   ChartColumn,
   Clock,
+  Gauge,
   ListTree,
   Loader2,
+  LogOut,
+  PencilLine,
   Play,
   Plus,
   RefreshCw,
@@ -33,6 +36,7 @@ import type { Pagination } from "@prooflix/ui/lib/use-pagination"
 import { Switch } from "@prooflix/ui/components/ui/switch"
 import { Textarea } from "@prooflix/ui/components/ui/textarea"
 import { chainOf } from "@/components/app-widgets"
+import { myActions } from "@/components/object-actions"
 import { show } from "@/components/ontology-ui"
 import { selectClass } from "@/components/set-filters"
 import {
@@ -51,6 +55,8 @@ import type {
   AutomationRun,
   DigestResult,
   GuardDigest,
+  GuardThreshold,
+  GuardTrigger,
   ObjectSetDef,
   PublishedType,
 } from "@/lib/types"
@@ -62,6 +68,15 @@ import { useFitToWindow } from "@/lib/use-fit-to-window"
 
 const DEFAULT_SCHEDULE = "*/5 * * * *"
 const DIGEST_SCHEDULE = "0 7 * * *" // every day at 07:00 UTC
+
+/** The head of the column of what fired each check */
+const FIRED: Record<GuardTrigger, string> = {
+  enters_set: "Entered",
+  leaves_set: "Left",
+  changes: "Changed",
+  threshold: "Crossed",
+  digest: "",
+}
 
 const STATE: Record<AutomationRun["state"], { label: string; className: string }> = {
   running: { label: "checking", className: "border-violet-500/40 text-violet-700 dark:text-violet-300" },
@@ -84,7 +99,7 @@ function StateBadge({ run }: { run: AutomationRun | null }) {
 }
 
 const INTRO =
-  "When objects enter an object set (a pipeline changed their data, or an action edited them), notify a channel and/or run an action on each of them; or send an insight digest of your metrics, telling what stands out. A guard runs as its owner, with the owner's access, and every check is recorded."
+  "When objects enter or leave an object set, or change (by a pipeline or an action), notify a channel and/or run an action on each of them; tell when a number crosses a line; or send an insight digest of your metrics, telling what stands out. A guard runs as its owner, with the owner's access, and every check is recorded."
 
 /** The list's checks: the guards, or why there are none (no database, an error). */
 function useGuards() {
@@ -246,11 +261,15 @@ export function EntityGuardPage({ view = "guards" }: { view?: "guards" | "activi
               <p>
                 Choose objects, as in an object set: for example <em>accounts with a balance under 0</em>. Every few
                 minutes the guard looks at which objects are in that set; those that weren't at the last check have{" "}
-                <strong>entered</strong> it.
+                <strong>entered</strong> it. A guard can also follow those that <strong>left</strong> it, or whose
+                watched properties <strong>changed</strong>.
               </p>
               <p>
                 For them it can <strong>notify</strong> a channel (email, Slack, Teams, a webhook: set up by an admin in
                 Settings & Management → Notifications) and <strong>run an action</strong> on each one, as you.
+              </p>
+              <p>
+                Or it tells you when a number <strong>crosses a line</strong>: a count or a metric over the set.
               </p>
               <p>
                 Or it sends an <strong>insight digest</strong>: every day (or on your schedule) it measures metrics of
@@ -294,9 +313,9 @@ export function EntityGuardPage({ view = "guards" }: { view?: "guards" | "activi
                             className={cn("size-4 shrink-0", a.enabled ? "text-emerald-600" : "text-muted-foreground")}
                           />
                           {a.name}
-                          {a.automation.trigger.kind === "digest" && (
+                          {TRIGGER_BADGE[a.automation.trigger.kind] && (
                             <Badge variant="outline" className="text-[10px] font-normal">
-                              digest
+                              {TRIGGER_BADGE[a.automation.trigger.kind]}
                             </Badge>
                           )}
                         </Link>
@@ -448,7 +467,7 @@ export function GuardPage({ view }: { view: "settings" | "checks" | "activity" }
                 id={a.id}
                 latest={a.last?.id ?? null}
                 live={a.enabled}
-                digest={a.automation.trigger.kind === "digest"}
+                trigger={a.automation.trigger.kind}
                 onRefresh={() => one.refetch()}
               />
             )}
@@ -507,16 +526,17 @@ function Runs({
   id,
   latest,
   live,
-  digest,
+  trigger,
   onRefresh,
 }: {
   id: number
   /** the guard's newest check: a new one (or one that finished) reloads the page shown */
   latest: number | null
   live: boolean
-  digest: boolean
+  trigger: GuardTrigger
   onRefresh: () => Promise<unknown>
 }) {
+  const digest = trigger === "digest"
   const [page, setPage] = useState(1)
   const [size, setSize] = useState(25)
   const list = useAutomationRuns(id, page, size, live)
@@ -641,7 +661,7 @@ function Runs({
         <p className="text-muted-foreground text-xs">
           {digest
             ? "Its digests, newest first. Each compares with the one before it; the first shows today's values. A digest is sent when something stands out (or always, if set)."
-            : "Its checks, newest first. The first check (and the first after its objects change) takes note of the objects already in the set; from then on, objects new in the set have entered it."}
+            : "Its checks, newest first. The first check (and the first after what it follows changes) takes note of how things are; from then on, what happened since the last check fires it."}
         </p>
       </CardHeader>
       <CardContent className="flex min-h-0 flex-1 flex-col gap-2">
@@ -675,7 +695,7 @@ function Runs({
                   <th className="pr-3 pb-2 font-medium">When</th>
                   <th className="pr-3 pb-2 font-medium">Result</th>
                   <th className="pr-3 pb-2 text-right font-medium">In the set</th>
-                  {!digest && <th className="pr-3 pb-2 text-right font-medium">Entered</th>}
+                  {!digest && <th className="pr-3 pb-2 text-right font-medium">{FIRED[trigger]}</th>}
                   {!digest && <th className="pr-3 pb-2 text-right font-medium">Acted on</th>}
                   <th className="min-w-56 pb-2 font-medium">Details</th>
                 </tr>
@@ -778,11 +798,13 @@ function Editor({
       ? "Give it a name (at the top)."
       : def.trigger.kind === "digest" && !def.trigger.digest?.measures.filter(Boolean).length
         ? "Tick at least one metric."
-        : !def.notify && !def.action
-          ? "Choose what it does: notify, run an action, or both."
-          : def.action && !def.action.name
-            ? "Choose the action to run."
-            : null
+        : def.trigger.kind === "changes" && !def.trigger.watch?.length
+          ? "Tick at least one property to watch."
+          : !def.notify && !def.action
+            ? "Choose what it does: notify, run an action, or both."
+            : def.action && !def.action.name
+              ? "Choose the action to run."
+              : null
   useEffect(() => {
     if (!def && all[0]) setDef(blank(all[0].api_name))
   }, [def, all])
@@ -830,7 +852,10 @@ function Editor({
         <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Kind of guard">
           {(
             [
-              ["enters_set", "When objects enter a set", <Zap key="z" />],
+              ["enters_set", "Objects enter a set", <Zap key="z" />],
+              ["leaves_set", "Objects leave a set", <LogOut key="l" />],
+              ["changes", "Objects change", <PencilLine key="p" />],
+              ["threshold", "A number crosses a line", <Gauge key="g" />],
               ["digest", "Insight digest", <ChartColumn key="c" />],
             ] as const
           ).map(([kind, label, icon]) => (
@@ -849,6 +874,8 @@ function Editor({
                           ...def.trigger,
                           kind,
                           schedule: DIGEST_SCHEDULE,
+                          watch: [],
+                          threshold: null,
                           digest: {
                             measures: [last?.metrics?.[0]?.api_name ?? ""],
                             segment_by: "",
@@ -860,7 +887,23 @@ function Editor({
                         notify: def.notify ?? { channels: [], severity: "info", message: "" },
                         action: null,
                       }
-                    : { ...def, trigger: { ...def.trigger, kind, schedule: DEFAULT_SCHEDULE, digest: null } },
+                    : {
+                        ...def,
+                        trigger: {
+                          ...def.trigger,
+                          kind,
+                          schedule: def.trigger.kind === "digest" ? DEFAULT_SCHEDULE : def.trigger.schedule,
+                          digest: null,
+                          watch: [],
+                          threshold: kind === "threshold" ? { measure: "", op: "gt", value: 0 } : null,
+                        },
+                        // a threshold only notifies
+                        notify:
+                          kind === "threshold"
+                            ? (def.notify ?? { channels: [], severity: "warning", message: "" })
+                            : def.notify,
+                        action: kind === "threshold" ? null : def.action,
+                      },
                 )
               }}
             >
@@ -877,7 +920,7 @@ function Editor({
               <Zap className="size-4 text-violet-500" />
             )
           }
-          title={def.trigger.kind === "digest" ? "A digest of" : "When objects enter"}
+          title={TRIGGER_TITLE[def.trigger.kind]}
         >
           {all.length === 0 ? (
             <p className="text-muted-foreground text-sm">Publish an object type first.</p>
@@ -897,6 +940,11 @@ function Editor({
                   trigger: {
                     ...def.trigger,
                     set,
+                    watch: same ? def.trigger.watch : [],
+                    threshold:
+                      def.trigger.threshold && !same
+                        ? { ...def.trigger.threshold, measure: "" }
+                        : def.trigger.threshold,
                     digest:
                       dg && !same
                         ? {
@@ -909,6 +957,20 @@ function Editor({
                   action: same ? def.action : null,
                 })
               }}
+            />
+          )}
+          {def.trigger.kind === "changes" && last && (
+            <WatchSettings
+              type={last}
+              value={def.trigger.watch ?? []}
+              onChange={(watch) => setDef({ ...def, trigger: { ...def.trigger, watch } })}
+            />
+          )}
+          {def.trigger.kind === "threshold" && def.trigger.threshold && last && (
+            <ThresholdSettings
+              type={last}
+              value={def.trigger.threshold}
+              onChange={(threshold) => setDef({ ...def, trigger: { ...def.trigger, threshold } })}
             />
           )}
           {def.trigger.kind === "digest" && def.trigger.digest && last && (
@@ -925,7 +987,7 @@ function Editor({
             hint={
               def.trigger.kind === "digest"
                 ? "A cron schedule (UTC): 0 7 * * * is every day at 07:00, 0 7 * * 1 every Monday. Each digest compares with the last one."
-                : "A cron schedule (UTC): */5 * * * * is every 5 minutes, 0 * * * * every hour. An object that enters and leaves between two checks isn't seen."
+                : "A cron schedule (UTC): */5 * * * * is every 5 minutes, 0 * * * * every hour. What happens and is undone between two checks isn't seen."
             }
           >
             <Input
@@ -941,8 +1003,8 @@ function Editor({
           title={def.trigger.kind === "digest" ? "Send it to" : "Notify"}
           on={!!def.notify}
           onToggle={
-            def.trigger.kind === "digest"
-              ? undefined // a digest is sent: always on
+            def.trigger.kind === "digest" || def.trigger.kind === "threshold"
+              ? undefined // they only notify: always on
               : (on) => setDef({ ...def, notify: on ? { channels: [], severity: "warning", message: "" } : null })
           }
         >
@@ -956,7 +1018,7 @@ function Editor({
           )}
         </Section>
 
-        {def.trigger.kind !== "digest" && (
+        {def.trigger.kind !== "digest" && def.trigger.kind !== "threshold" && (
           <Section
             icon={<Play className="size-4 text-violet-500" />}
             title="Run an action on each object"
@@ -966,7 +1028,12 @@ function Editor({
             }
           >
             {def.action && last && (
-              <ActionSettings type={last} value={def.action} onChange={(action) => setDef({ ...def, action })} />
+              <ActionSettings
+                type={last}
+                trigger={def.trigger.kind}
+                value={def.action}
+                onChange={(action) => setDef({ ...def, action })}
+              />
             )}
           </Section>
         )}
@@ -996,8 +1063,8 @@ function Editor({
                 ? "Changing its objects, metrics or segments starts again from today's values."
                 : "Its first digest is sent at once with today's values; later ones tell what changed. Check now is on its page once it's created."
               : automation
-                ? "Changing which objects it follows starts again from the objects in the set now."
-                : "Its first check takes note of the objects already in the set: only those that enter later fire it. Check now is on its page once it's created."}
+                ? "Changing what it follows starts again from how things are now."
+                : "Its first check only takes note of how things are: what happens later fires it. Check now is on its page once it's created."}
           </span>
         </div>
       </CardContent>
@@ -1189,7 +1256,7 @@ function NotifySettings({
           hint={
             digest
               ? "Sent with the digest: its summary, what stands out and today's values."
-              : "Sent with how many objects entered and their titles (sensitive values never)."
+              : "Sent with how many objects it is about and their titles, or the number that crossed its line (sensitive values never)."
           }
         >
           <Textarea
@@ -1204,37 +1271,154 @@ function NotifySettings({
   )
 }
 
-function ActionSettings({
+const TRIGGER_BADGE: Partial<Record<GuardTrigger, string>> = {
+  leaves_set: "leaves",
+  changes: "changes",
+  threshold: "threshold",
+  digest: "digest",
+}
+
+const TRIGGER_TITLE: Record<GuardTrigger, string> = {
+  enters_set: "When objects enter",
+  leaves_set: "When objects leave",
+  changes: "When objects change in",
+  threshold: "When a number crosses a line, over",
+  digest: "A digest of",
+}
+
+/** The properties whose new values fire a guard on changes */
+function WatchSettings({
   type,
   value,
   onChange,
 }: {
   type: PublishedType
+  value: string[]
+  onChange: (v: string[]) => void
+}) {
+  const props = type.properties.filter((p) => p.api_name !== type.primary_key && !p.sensitive)
+  return (
+    <div className="grid gap-1.5 text-sm">
+      <span className="font-medium">Watch</span>
+      <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+        {props.map((p) => (
+          <label key={p.api_name} className="flex items-center gap-1.5" title={p.description}>
+            <input
+              type="checkbox"
+              className="accent-violet-600"
+              checked={value.includes(p.api_name)}
+              disabled={!value.includes(p.api_name) && value.length >= 10}
+              onChange={(e) =>
+                onChange(e.target.checked ? [...value, p.api_name] : value.filter((x) => x !== p.api_name))
+              }
+            />
+            {p.label || p.api_name}
+          </label>
+        ))}
+      </div>
+      <span className="text-muted-foreground text-xs">
+        Up to 10. An object of the set fires it when one of these has another value than at the last check, changed by a
+        pipeline or an action (but not by this guard&apos;s own). Sensitive properties can&apos;t be watched.
+      </span>
+    </div>
+  )
+}
+
+/** The number of a threshold, and the line it crosses */
+function ThresholdSettings({
+  type,
+  value,
+  onChange,
+}: {
+  type: PublishedType
+  value: GuardThreshold
+  onChange: (v: GuardThreshold) => void
+}) {
+  const metric = type.metrics?.find((m) => m.api_name === value.measure)
+  // kept as typed, so a minus or a decimal point can be written; only a whole number reaches the guard
+  const [text, setText] = useState(String(value.value))
+  return (
+    <div className="grid gap-3 @xl/main:grid-cols-3">
+      <Field label="Number">
+        <select
+          className={selectClass}
+          value={value.measure}
+          onChange={(e) => onChange({ ...value, measure: e.target.value })}
+        >
+          <option value="">Count of {type.plural || type.api_name}</option>
+          {(type.metrics ?? []).map((m) => (
+            <option key={m.api_name} value={m.api_name}>
+              {m.label || m.api_name}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <Field label="Gets">
+        <select
+          className={selectClass}
+          value={value.op}
+          onChange={(e) => onChange({ ...value, op: e.target.value as GuardThreshold["op"] })}
+        >
+          <option value="gt">above</option>
+          <option value="gte">to at least</option>
+          <option value="lt">below</option>
+          <option value="lte">to at most</option>
+        </select>
+      </Field>
+      <Field
+        label={metric?.format === "percent" ? "Line (percent)" : "Line"}
+        hint="It fires when the number gets past it, not at every check it stays there."
+      >
+        <Input
+          type="number"
+          step="any"
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value)
+            if (e.target.value.trim() && Number.isFinite(Number(e.target.value)))
+              onChange({ ...value, value: Number(e.target.value) })
+          }}
+        />
+      </Field>
+    </div>
+  )
+}
+
+function ActionSettings({
+  type,
+  trigger,
+  value,
+  onChange,
+}: {
+  type: PublishedType
+  trigger: GuardTrigger
   value: NonNullable<AutomationDef["action"]>
   onChange: (v: NonNullable<AutomationDef["action"]>) => void
 }) {
   const fns = useObjectFunctions(type.api_name)
   const modules = useFunctions()
-  const actions = (type.actions ?? []).filter((a) => type.my_actions.includes(a.api_name))
+  const actions = myActions(type)
   const functions = (fns.data ?? []).filter((f) => f.kind === "action" && f.on === type.api_name && f.can_run)
   const choice = `${value.kind}:${value.name}`
   const action = value.kind === "action" ? actions.find((a) => a.api_name === value.name) : undefined
   const fn = value.kind === "function" ? functions.find((f) => f.name === value.name) : undefined
-  const fields: { key: string; label: string; choices?: string[]; required?: boolean }[] = action
-    ? action.parameters.map((p) => ({
-        key: p.property,
-        label: p.label || p.property,
-        choices: p.choices,
-        required: p.required,
-      }))
-    : fn
-      ? Object.keys(fn.params).map((k) => ({ key: k, label: `${k} (${fn.params[k]})` }))
-      : []
+  const fields: { key: string; label: string; choices?: string[]; required?: boolean }[] = action?.link
+    ? [{ key: "to", label: `Key of the object to ${action.kind}`, required: true }]
+    : action
+      ? action.parameters.map((p) => ({
+          key: p.property,
+          label: p.label || p.property,
+          choices: p.choices,
+          required: p.required,
+        }))
+      : fn
+        ? Object.keys(fn.params).map((k) => ({ key: k, label: `${k} (${fn.params[k]})` }))
+        : []
   const setValue = (k: string, v: string) => onChange({ ...value, values: { ...value.values, [k]: v } })
   return (
     <div className="grid gap-3">
       <Field
-        label={`On each ${type.api_name} that enters`}
+        label={`On each ${type.api_name} that ${{ enters_set: "enters", leaves_set: "leaves", changes: "changes" }[trigger as string]}`}
         hint="Runs as you, with your access when it runs. At most 100 objects per check."
       >
         <select

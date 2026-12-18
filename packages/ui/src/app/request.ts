@@ -7,6 +7,8 @@ export const UNAUTHORIZED_EVENT = "prooflix:unauthorized"
 /** A JSON call to the Prooflix API (`path` after /api); throws ApiError with the server's messages. */
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
+    // never from the browser's cache: it may keep some answers (410: an object that was deleted) for good
+    cache: "no-store",
     ...init,
     headers: { "Content-Type": "application/json", ...init?.headers },
   })

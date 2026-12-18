@@ -1470,12 +1470,32 @@ function ActionsStep({ def, update, result, checking }: StepProps) {
   const actions = def.actions ?? []
   const checks = result?.checks.filter((c) => c.step === "actions") ?? []
   const editable = def.properties.filter((p) => p.api_name !== def.primary_key)
+  const settable = (a: Action) => (a.kind === "create" ? def.properties : editable)
   const setAction = (i: number, patch: Partial<Action>) =>
     update((d) => {
       const list = [...(d.actions ?? [])]
       list[i] = { ...list[i]!, ...patch }
       return { ...d, actions: list }
     })
+  const tableLinks = (def.links ?? []).filter((k) => k.storage === "table" || k.storage === "computed")
+  /** Another kind of action: what it needs, and nothing it can't have */
+  const setKind = (i: number, kind: NonNullable<Action["kind"]>) => {
+    const a = actions[i]!
+    const first = editable[0] ? [{ property: editable[0].api_name, label: "", required: true, choices: [] }] : []
+    const kept = a.parameters.filter((x) => x.property !== def.primary_key)
+    setAction(i, {
+      kind,
+      link: kind === "link" || kind === "unlink" ? (tableLinks[0]?.api_name ?? "") : "",
+      parameters:
+        kind === "create"
+          ? [{ property: def.primary_key, label: "", required: true, choices: [] }, ...kept]
+          : kind === "edit"
+            ? kept.length
+              ? kept
+              : first
+            : [],
+    })
+  }
   const add = () => {
     const prop = editable.find((p) => /status|state|flag|segment|type/i.test(p.column)) ?? editable[0]
     if (!prop) return
@@ -1509,8 +1529,8 @@ function ActionsStep({ def, update, result, checking }: StepProps) {
           <Card>
             <CardContent className="text-muted-foreground py-8 text-center text-sm">
               No actions yet. An action is a controlled change: it sets some properties of one object (say{" "}
-              <i>Freeze account</i> sets its <b>status</b>), with a reason, by the people you allow. It never writes the
-              table: the change is recorded and shown over it.
+              <i>Freeze account</i> sets its <b>status</b>), creates or deletes an object, or links two, with a reason,
+              by the people you allow. It never writes the table: the change is recorded and shown over it.
             </CardContent>
           </Card>
         )}
@@ -1547,8 +1567,54 @@ function ActionsStep({ def, update, result, checking }: StepProps) {
                   </Field>
                 </div>
               </div>
-              <div className="grid gap-2">
-                <span className="text-sm font-medium">It sets</span>
+              <div className="grid gap-3 @xl/main:grid-cols-3">
+                <Field label="What it does">
+                  <select
+                    className={selectClass}
+                    value={a.kind ?? "edit"}
+                    onChange={(e) => setKind(i, e.target.value as NonNullable<Action["kind"]>)}
+                  >
+                    <option value="edit">Sets properties</option>
+                    <option value="create">Creates a new object</option>
+                    <option value="delete">Deletes the object</option>
+                    <option value="link" disabled={!tableLinks.length}>
+                      Links it to another object
+                    </option>
+                    <option value="unlink" disabled={!tableLinks.length}>
+                      Unlinks it from another object
+                    </option>
+                  </select>
+                </Field>
+                {(a.kind === "link" || a.kind === "unlink") && (
+                  <Field label="Link">
+                    <select
+                      className={selectClass}
+                      value={a.link ?? ""}
+                      onChange={(e) => setAction(i, { link: e.target.value })}
+                    >
+                      {tableLinks.map((k) => (
+                        <option key={k.api_name} value={k.api_name}>
+                          {k.api_name} → {k.target}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                )}
+                <p className="text-muted-foreground self-end text-xs @xl/main:col-span-3">
+                  {
+                    {
+                      edit: "To change a link kept in a property, set that property (an account's customer_id).",
+                      create:
+                        "The new object is kept in the object model's database until a pipeline adds a row with its key. Without the key among its values, a text key is generated.",
+                      delete: "The table's row stays: the object is hidden everywhere, and can be restored.",
+                      link: "Adds a pair to the link table's, without writing it.",
+                      unlink: "Hides a pair of the link table, without writing it.",
+                    }[a.kind ?? "edit"]
+                  }
+                </p>
+              </div>
+              <div className={cn("grid gap-2", !["edit", "create"].includes(a.kind ?? "edit") && "hidden")}>
+                <span className="text-sm font-medium">{a.kind === "create" ? "Its values" : "It sets"}</span>
                 {a.parameters.map((x, j) => (
                   <div
                     key={j}
@@ -1563,7 +1629,7 @@ function ActionsStep({ def, update, result, checking }: StepProps) {
                         setAction(i, { parameters: params })
                       }}
                     >
-                      {editable.map((p) => (
+                      {settable(a).map((p) => (
                         <option key={p.api_name}>{p.api_name}</option>
                       ))}
                     </select>
@@ -1603,7 +1669,7 @@ function ActionsStep({ def, update, result, checking }: StepProps) {
                     variant="outline"
                     size="sm"
                     onClick={() => {
-                      const next = editable.find((p) => !a.parameters.some((x) => x.property === p.api_name))
+                      const next = settable(a).find((p) => !a.parameters.some((x) => x.property === p.api_name))
                       if (next)
                         setAction(i, { parameters: [...a.parameters, { property: next.api_name, required: true }] })
                     }}

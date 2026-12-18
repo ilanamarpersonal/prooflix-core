@@ -19,6 +19,9 @@ import { cn, formatDateTime } from "@/lib/utils"
 const KIND: Record<GuardActivityRow["kind"], { label: string; className: string }> = {
   action: { label: "Action", className: "bg-violet-500/15 text-violet-700 dark:text-violet-300" },
   entered: { label: "Entered", className: "bg-sky-500/15 text-sky-700 dark:text-sky-300" },
+  left: { label: "Left", className: "bg-amber-500/15 text-amber-700 dark:text-amber-300" },
+  changed: { label: "Changed", className: "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300" },
+  threshold: { label: "Threshold", className: "bg-rose-500/15 text-rose-700 dark:text-rose-300" },
   digest: { label: "Digest", className: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" },
 }
 
@@ -31,8 +34,8 @@ function dayStart(value: string, days = 0): string | undefined {
 const NONE = { guard: "", kind: "", state: "", type: "", from: "", to: "" }
 
 /**
- * What guards did, newest first: each object an action ran on (or failed on), each object that entered a guard that
- * only notifies, and each digest sent. ``guard``: one guard's; without it, every guard's the user sees.
+ * What guards did, newest first: each object an action ran on (or failed on), each object that entered, left or changed in a guard
+ * that only notifies, each line crossed, and each digest sent. ``guard``: one guard's; without it, every guard's the user sees.
  */
 export function GuardActivity({ guard }: { guard?: number }) {
   const [picked, setPicked] = useState(NONE)
@@ -104,6 +107,9 @@ export function GuardActivity({ guard }: { guard?: number }) {
           <option value="">Everything</option>
           <option value="action">Actions on objects</option>
           <option value="entered">Objects that entered</option>
+          <option value="left">Objects that left</option>
+          <option value="changed">Objects that changed</option>
+          <option value="threshold">Thresholds crossed</option>
           <option value="digest">Digests</option>
         </select>
         <select
@@ -165,7 +171,7 @@ export function GuardActivity({ guard }: { guard?: number }) {
               <p className="text-muted-foreground text-sm">
                 {filtered
                   ? "Nothing matches these filters."
-                  : "Nothing yet. What a guard does shows here: each object its action ran on, each object that entered its set, and each digest it sent. Checks that found nothing new are only on the guard's Checks screen."}
+                  : "Nothing yet. What a guard does shows here: each object its action ran on, each object that entered or left its set or changed, each line crossed, and each digest it sent. Checks that found nothing new are only on the guard's Checks screen."}
               </p>
             ) : (
               <table className="w-full text-sm">
@@ -254,6 +260,12 @@ function ActivityObject({ row }: { row: GuardActivityRow }) {
   return <span className="text-muted-foreground">{type ?? "—"}</span>
 }
 
+const WORDS: Partial<Record<GuardActivityRow["kind"], string>> = {
+  entered: "Entered the set",
+  left: "Left the set",
+  changed: "Changed",
+}
+
 function ActivityDetail({ row }: { row: GuardActivityRow }) {
   const d = row.detail
   const values = Object.entries(d.values ?? {})
@@ -261,15 +273,16 @@ function ActivityDetail({ row }: { row: GuardActivityRow }) {
   const count = d.change_count ?? changes.length
   return (
     <div className="grid gap-0.5">
-      {row.kind === "digest" && (
+      {(row.kind === "digest" || row.kind === "threshold") && (
         <>
           <span>{d.headline}</span>
           {d.summary && <span className="text-muted-foreground text-xs">{d.summary}</span>}
         </>
       )}
-      {row.kind === "entered" && (
+      {WORDS[row.kind] && (
         <span>
-          {d.more ? "Entered too: only counted, past a check's 100 objects" : "Entered the set"}
+          {d.more ? `${WORDS[row.kind]} too: only counted, past a check's 100 objects` : WORDS[row.kind]}
+          {d.gone && " (it was deleted)"}
           {d.notified && <span className="text-muted-foreground"> · notified</span>}
         </span>
       )}
@@ -304,6 +317,11 @@ function ActivityDetail({ row }: { row: GuardActivityRow }) {
           {d.reason && <span className="text-muted-foreground text-xs">{d.reason}</span>}
         </>
       )}
+      {d.changed?.map((c) => (
+        <span key={c.property} className="text-xs">
+          {c.property}: {show(c.before)} → {show(c.after)}
+        </span>
+      ))}
       {d.error && <span className="text-destructive text-xs">{d.error}</span>}
     </div>
   )
