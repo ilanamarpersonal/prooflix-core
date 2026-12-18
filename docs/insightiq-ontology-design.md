@@ -702,8 +702,9 @@ metrics:
   links, counts, metrics, charts, object sets, exports, functions and guards all work on the edited, created and deleted
   objects. Before, edits were laid over an object only once it was read, and a filter missed them. The SQL shown for an
   object set (and opened in the SQL Editor) names only the tables, so there it returns the table's own rows.
-- **Fast search** holds the table's rows: a type with objects created or deleted by actions is searched in the lake
-  (the result says so) until they are gone.
+- **Fast search** holds the table's rows. Objects created by actions are searched beside the index and come first in the
+  results; deleted ones are left out of the index's answer. A created object whose row has reached the index is found
+  there. Past 10,000 deleted objects of a type, the tables are searched instead (the result says so).
 - **Limits**: 20,000 objects created by actions per type. Action functions set properties only. AI Assist and the MCP
   server list and propose only `edit` actions, and a guard can't run a `create`.
 

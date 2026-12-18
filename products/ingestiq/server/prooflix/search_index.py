@@ -59,6 +59,9 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+KEYS_PER_CALL = 10_000  # OpenSearch returns at most this many documents of one search
+
+
 # ------------------------------------------------------------ OpenSearch over HTTP
 class OpenSearch:
     """The few OpenSearch calls the index needs, over its REST API (no extra Python package)."""
@@ -169,18 +172,33 @@ class OpenSearch:
         res = self._req("GET", f"/{alias}/_count", ok404=True)
         return int(res["count"]) if res else 0
 
-    def search(self, alias: str, text: str, fields: list[str], limit: int, offset: int) -> list[tuple[str, dict]]:
-        res = self._req("POST", f"/{alias}/_search", {"from": offset, "size": limit, "query": _query(text, fields),
+    def search(self, alias: str, text: str, fields: list[str], limit: int, offset: int,
+               without: list[str] = ()) -> list[tuple[str, dict]]:
+        """A page of the documents that match, leaving out the keys in ``without``."""
+        res = self._req("POST", f"/{alias}/_search", {"from": offset, "size": limit,
+                                                      "query": _query(text, fields, without),
                                                       "track_total_hits": False})
         return [(h["_id"], h["_source"]) for h in res["hits"]["hits"]]
 
-    def matches(self, alias: str, text: str, fields: list[str]) -> int:
+    def matches(self, alias: str, text: str, fields: list[str], without: list[str] = ()) -> int:
         """How many objects the same search finds (all of them, not one page)."""
-        res = self._req("POST", f"/{alias}/_count", {"query": _query(text, fields)})
+        res = self._req("POST", f"/{alias}/_count", {"query": _query(text, fields, without)})
         return int(res["count"])
 
+    def existing(self, alias: str, keys: list[str]) -> set[str]:
+        """Which of these keys the index has."""
+        out: set[str] = set()
+        for i in range(0, len(keys), KEYS_PER_CALL):
+            part = keys[i : i + KEYS_PER_CALL]
+            res = self._req("POST", f"/{alias}/_search", {"size": len(part), "_source": False,
+                                                          "track_total_hits": False, "query": {"ids": {"values": part}}})
+            out |= {h["_id"] for h in res["hits"]["hits"]}
+        return out
 
-def _query(text: str, fields: list[str]) -> dict:
+
+def _query(text: str, fields: list[str], without: list[str] = ()) -> dict:
+    if without:
+        return {"bool": {"must": [_query(text, fields)], "must_not": [{"ids": {"values": list(without)}}]}}
     text = text.strip()
     if not text:
         return {"match_all": {}}

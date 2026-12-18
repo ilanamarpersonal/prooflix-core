@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import json
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pyarrow as pa
@@ -86,16 +87,20 @@ class FakeSearch:
     def count(self, alias):
         return len(self.indexes.get(self._target(alias), {}))
 
-    def search(self, alias, text, fields, limit, offset):
+    def search(self, alias, text, fields, limit, offset, without=()):
         self._check()
         docs = self.indexes[self._target(alias)]
         hits = [(k, d) for k, d in sorted(docs.items())
-                if not text or text.lower() == k.lower()
-                or any(text.lower() in str(d.get(f, "")).lower() for f in fields)]
+                if k not in without and (not text or text.lower() == k.lower()
+                or any(text.lower() in str(d.get(f, "")).lower() for f in fields))]
         return hits[offset : offset + limit]
 
-    def matches(self, alias, text, fields):
-        return len(self.search(alias, text, fields, 10**9, 0))
+    def matches(self, alias, text, fields, without=()):
+        return len(self.search(alias, text, fields, 10**9, 0, without))
+
+    def existing(self, alias, keys):
+        self._check()
+        return set(keys) & set(self.indexes[self._target(alias)])
 
 
 def _commit(log: Path, version: int, *actions: dict) -> None:
@@ -353,3 +358,46 @@ def test_a_flow_step_rebuilds_fast_search(setup):
     assert got["status"] == "SUCCEEDED", got
     assert got["tasks"]["all_search"]["output"] == {"objects": 0, "types": {"Customer": 0}}
     assert c.get("/api/ontology/index").json()["types"]["Customer"]["job"]["kind"] == "update"
+
+
+def test_fast_search_with_created_and_deleted_objects(tmp_path: Path, setup):
+    _, app, fake, table = setup
+    app.state.settings = replace(app.state.settings, database_url=f"sqlite:///{tmp_path / 'db.sqlite'}")
+    c = setup[0]
+    anyone = {"allowed": ["role:user"], "require_reason": False}
+    t = {**CUSTOMER, "actions": [
+        {"api_name": "add", "kind": "create", **anyone,
+         "parameters": [{"property": "customer_id"}, {"property": "full_name"}]},
+        {"api_name": "remove", "kind": "delete", **anyone}]}
+    assert c.post("/api/ontology/publish", json={"type": t}).status_code == 200
+    _wait(app)
+
+    def find(q="", **params):
+        g = c.get("/api/ontology/objects/search", params={"type": "Customer", "q": q, **params}).json()["groups"][0]
+        assert g["engine"] == "index" and not g["note"]  # never the lake
+        return [o["pk"] for o in g["objects"]], g["total"], g["more"]
+
+    def add(key, name):
+        return c.post("/api/ontology/objects/Customer/create", json={
+            "action": "add", "values": {"customer_id": key, "full_name": name}}).status_code
+
+    assert add("8", "Noa Cohen") == add("9", "Gil Adar") == 201
+    assert find() == (["9", "8", "1", "2"], 4, False)  # created ones first, by title
+    assert find("coh") == (["8", "1"], 2, False)
+    assert [find(limit=1, offset=i) for i in range(4)] == [
+        (["9"], 4, True), (["8"], 4, True), (["1"], 4, True), (["2"], 4, False)]
+    assert [find(limit=3, offset=i)[0] for i in (0, 1, 3)] == [["9", "8", "1"], ["8", "1", "2"], ["2"]]
+    assert [x["pk"] for x in c.get("/api/ontology/objects/suggest", params={"q": "coh"}).json()] == ["8", "1"]
+
+    for key in ("1", "9"):
+        assert c.post(f"/api/ontology/objects/Customer/{key}/actions/remove", json={}).status_code == 200
+    assert find() == (["8", "2"], 2, False) and find("coh") == (["8"], 1, False)
+    assert find(limit=1, offset=1) == (["2"], 2, False)
+    assert [x["pk"] for x in c.get("/api/ontology/objects/suggest", params={"q": "coh"}).json()] == ["8"]
+    assert c.post("/api/ontology/objects/Customer/1/restore", json={}).status_code == 200
+    assert find("coh")[0] == ["8", "1"]
+
+    # the created object's row arrives and is indexed: found once, as the table has it
+    alias = search_index.alias_name(app.state.workspace.root, "Customer")
+    fake.bulk(alias, [("index", "8", {PK: "8", TITLE: "Noa Cohen", "customer_id": 8, "full_name": "Noa Cohen"})])
+    assert find("coh") == (["1", "8"], 2, False) and find()[1] == 3

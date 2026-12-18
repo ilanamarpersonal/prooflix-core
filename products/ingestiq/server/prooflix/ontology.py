@@ -893,6 +893,13 @@ def search_sql(t: ObjectType, text: str, limit: int, offset: int) -> str:
             f"ORDER BY {q(t.title)} NULLS LAST, {q(t.primary_key)} LIMIT {int(limit)} OFFSET {int(offset)}")
 
 
+def created_search_sql(t: ObjectType, text: str) -> str | None:
+    """The objects actions created that search_sql would find (None: there are none), as the index can't know them."""
+    made = t._changes.created_sql() if t._changes is not None else None
+    return made and (f"SELECT * FROM ({made}) AS v{_search_where(t, text)} "
+                     f"ORDER BY {q(t.title)} NULLS LAST, {q(t.primary_key)}")
+
+
 def search_count_sql(t: ObjectType, text: str) -> str:
     """How many objects search_sql finds, over every page."""
     return f"SELECT count(*) FROM ({object_view(t)}) AS v{_search_where(t, text)}"

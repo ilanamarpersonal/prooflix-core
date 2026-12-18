@@ -31,6 +31,7 @@ from .ontology_store import StoreError
 
 MARKER = "$object"  # the edit that says an object was created, deleted or restored (no property starts with $)
 LINK = "$link:"  # $link:<link>: {"to": key, "linked": bool}
+MAX_HIDDEN = 10_000  # objects deleted by actions that a fast search leaves out; past it the tables are searched
 MAX_CREATED = 20_000  # objects of one type made by actions: more belong in a table
 NAME = re.compile(r"prooflix_objects_[0-9a-f]{32}")
 
@@ -123,6 +124,16 @@ class Attached:
             sql = (f"SELECT * FROM ({sql}) AS t UNION ALL SELECT {cols} FROM {self.name}_c AS c WHERE {gone}"
                    f"NOT EXISTS (SELECT 1 FROM ({base}) AS v WHERE {pk} = c.__pk)")
         return sql
+
+    def created_sql(self) -> str | None:
+        """The objects actions created (and didn't delete), as a SELECT; also those whose row has come since."""
+        from .ontology import q
+
+        c = self.changes
+        if not c.created - set(c.deleted):
+            return None
+        gone = f" WHERE __pk NOT IN (SELECT __pk FROM {self.name}_d)" if c.deleted else ""
+        return f"SELECT {', '.join(q(p.api_name) for p in self.type.properties)} FROM {self.name}_c{gone}"
 
     def via(self, link: str, table: str, here: str, there: str, forward: bool) -> str:
         """A link table's pairs with those actions linked added, and those they unlinked removed."""

@@ -538,13 +538,40 @@ def object_types(request: Request) -> list[dict]:
     ]
 
 
-def _search_total(engine: _Engine, backend, alias: str, t, q: str, offset: int, found: int, limit: int) -> int | None:
-    """How many objects match: the page tells when it holds them all, else the index or the lake counts them."""
+def _created_matches(engine: _Engine, backend, alias: str, t, q: str) -> list[list]:
+    """The objects actions created that match, which the index doesn't have (once their row is in the index, the
+    index finds them)."""
+    sql = ontology.created_search_sql(t, q)
+    if sql is None:
+        return []
+    cols, rows = engine.query(sql)
+    at = cols.index(t.primary_key)
+    known = backend.existing(alias, [str(r[at]) for r in rows]) if rows else set()
+    return [r for r in rows if str(r[at]) not in known]
+
+
+def _index_page(engine: _Engine, backend, alias: str, t, q: str, limit: int, offset: int) -> tuple[list[list], int]:
+    """A page of a fast search, and how many created objects it is after: those that match come first (the index
+    has only the table's objects), then the index's, without the deleted ones."""
+    made = _created_matches(engine, backend, alias, t, q)
+    rows = made[offset : offset + limit]
+    if len(rows) < limit:
+        hits = backend.search(alias, q, search_fields(t), limit - len(rows), max(0, offset - len(made)),
+                              list(object_changes.of(t).deleted))
+        rows = rows + [[(doc_id if p.api_name == t.primary_key and src.get(p.api_name) is None
+                         else src.get(p.api_name)) for p in t.properties] for doc_id, src in hits]
+    return rows, len(made)
+
+
+def _search_total(engine: _Engine, backend, alias: str, t, q: str, offset: int, found: int, limit: int,
+                  made: int) -> int | None:
+    """How many objects match: the page tells when it holds them all, else the index (and the ``made`` ones it
+    doesn't have) or the lake counts them."""
     if offset == 0 and found <= limit:
         return found
     try:
         if backend is not None:
-            return backend.matches(alias, q, search_fields(t))
+            return made + backend.matches(alias, q, search_fields(t), list(object_changes.of(t).deleted))
         return int(engine.query(ontology.search_count_sql(t, q))[1][0][0])
     except (SearchError, CheckFailed):
         return None
@@ -560,7 +587,8 @@ def search(
     engine: _Engine = Depends(_engine),
 ) -> dict:
     """Objects whose key or searchable properties contain ``q``, grouped by type (one type with ``type``).
-    The index holds the table's values: a type searched through it shows actions' edits but isn't searched by them;
+    The index holds the table's values: a type searched through it shows actions' edits but isn't searched by them
+    (the objects they created are searched beside it and come first, those they deleted are left out);
     the lake is searched as actions left the objects. Each group's ``total`` is how
     many objects match over every page (None when it can't be counted)."""
     visible = _visible(request)
@@ -574,16 +602,14 @@ def search(
         cols = [p.api_name for p in t.properties]
         backend = request.app.state.indexer.ready(request.app, t)
         alias = alias_name(_root(request), t.api_name)
-        made = object_changes.of(t)
-        if backend is not None and (made.created or made.deleted):  # the index holds the table's objects only
-            backend, note = None, "actions created or deleted objects, so the tables were searched, not the index"
+        made = 0
+        if backend is not None and len(object_changes.of(t).deleted) > object_changes.MAX_HIDDEN:
+            backend, note = None, "actions deleted many objects, so the tables were searched, not the index"
         if backend is not None:  # fast search: the type's index (sensitive properties aren't in it)
             try:
-                hits = backend.search(alias, q, search_fields(t), limit + 1, offset)
-                rows = [[(doc_id if c == t.primary_key and src.get(c) is None else src.get(c)) for c in cols]
-                        for doc_id, src in hits]
+                rows, made = _index_page(engine, backend, alias, t, q, limit + 1, offset)
                 engine_used = "index"
-            except SearchError as e:
+            except (SearchError, CheckFailed) as e:
                 note = f"the index can't be searched, so the lake was: {e}"
         if rows is None:
             try:
@@ -598,12 +624,13 @@ def search(
         groups.append({"type": t.api_name, "objects": objects, "more": len(rows) > limit, "error": None,
                        "engine": engine_used, "note": note,
                        "total": _search_total(engine, backend if engine_used == "index" else None, alias, t, q,
-                                              offset, len(rows), limit)})
+                                              offset, len(rows), limit, made)})
     return {"groups": groups}
 
 
 @router.get("/objects/suggest")
-def suggest(request: Request, q: str = Query("", max_length=100), limit: int = Query(8, ge=1, le=20)) -> list[dict]:
+def suggest(request: Request, q: str = Query("", max_length=100), limit: int = Query(8, ge=1, le=20),
+            engine: _Engine = Depends(_engine)) -> list[dict]:
     """Autocomplete for the search box: titles that start with what was typed, from the indexed types."""
     if not q.strip():
         return []
@@ -612,11 +639,16 @@ def suggest(request: Request, q: str = Query("", max_length=100), limit: int = Q
         backend = request.app.state.indexer.ready(request.app, t)
         if backend is None:
             continue
+        alias, gone = alias_name(_root(request), t.api_name), object_changes.of(t).deleted
         try:
-            hits = backend.search(alias_name(_root(request), t.api_name), q, search_fields(t), 5, 0)
-        except SearchError:
+            made = _created_matches(engine, backend, alias, t, q)[:5]
+            hits = backend.search(alias, q, search_fields(t), 5, 0, list(gone)[: object_changes.MAX_HIDDEN])
+        except (SearchError, CheckFailed):
             continue
-        gone = object_changes.of(t).deleted
+        cols = [p.api_name for p in t.properties]
+        key, title = cols.index(t.primary_key), cols.index(t.title)
+        out += [{"type": t.api_name, "pk": str(r[key]), "title": "" if r[title] is None else str(r[title])}
+                for r in made]
         out += [{"type": t.api_name, "pk": doc_id, "title": src.get("prooflix_title")} for doc_id, src in hits
                 if doc_id not in gone]
     return out[:limit]
