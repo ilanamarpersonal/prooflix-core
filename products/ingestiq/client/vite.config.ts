@@ -12,7 +12,8 @@ export default defineConfig({
   },
   server: {
     port: 5173,
-    // Forward API calls to the Python server during development.
-    proxy: { "/api": "http://127.0.0.1:8000" },
+    // Everything outside /ingestiq/ (the API, the portal's sign-in at /, the other products) goes to the Python
+    // server, which serves the built portal and products. Without it, / would redirect back here and loop.
+    proxy: { "^/(?!ingestiq(/|$))": "http://127.0.0.1:8000" },
   },
 })

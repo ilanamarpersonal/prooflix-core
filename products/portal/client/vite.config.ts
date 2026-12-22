@@ -11,7 +11,8 @@ export default defineConfig({
   },
   server: {
     port: 5174,
-    // Forward API calls to the Python server during development.
-    proxy: { "/api": "http://127.0.0.1:8000" },
+    // The API and the products' paths go to the Python server, which serves the built products. Without it, a
+    // product tile would open the portal again. Keep the list in step with the paths in @prooflix/ui's products.ts.
+    proxy: { "^/(api|ingestiq|insightiq|settings|monitoring)(/|$)": "http://127.0.0.1:8000" },
   },
 })
