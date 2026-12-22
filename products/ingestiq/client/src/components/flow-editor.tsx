@@ -8,6 +8,7 @@ import {
   ChevronDown,
   CornerDownRight,
   FileCode2,
+  Info,
   RefreshCw,
   RotateCw,
   Timer,
@@ -537,6 +538,14 @@ function EditorBody({
                 defaultAfter={d.step.after == null}
                 selected={selected === d.uid}
                 problems={problems.filter((p) => p.startsWith(`${d.step.key}:`))}
+                note={
+                  d.step.kind === "search" &&
+                  !d.step.types.length &&
+                  catalog.data?.can_search &&
+                  !catalog.data.search_types.length
+                    ? "no object type has Fast search on yet: rebuilds nothing until one has"
+                    : undefined
+                }
                 onSelect={() => open(selected === d.uid ? null : d.uid)}
                 onUp={i ? () => move(i, -1) : undefined}
                 onDown={i < drafts.length - 1 ? () => move(i, 1) : undefined}
@@ -750,7 +759,7 @@ function problemsOf(
         if (a.required && s.arguments[a.name] === undefined) out.push(`${k}: ${a.name} needs a value`)
     } else if (s.kind === "search") {
       const known = new Set(catalog?.search_types.map((t) => t.api_name) ?? [])
-      if (catalog?.can_search && !known.size) out.push(`${k}: no object type has Fast search on`)
+      // none at all is no problem: the step then rebuilds nothing (its card says so), as the server runs it
       for (const t of s.types) if (catalog?.can_search && !known.has(t)) out.push(`${k}: ${t} has no Fast search`)
     } else {
       const p = catalog?.pipelines.find((x) => x.id === s.pipeline)
@@ -912,6 +921,7 @@ function StepCard({
   defaultAfter,
   selected,
   problems,
+  note,
   onSelect,
   onUp,
   onDown,
@@ -924,6 +934,8 @@ function StepCard({
   defaultAfter: boolean
   selected: boolean
   problems: string[]
+  /** something to know that doesn't stop the flow being saved */
+  note?: string
   onSelect: () => void
   onUp?: () => void
   onDown?: () => void
@@ -1080,6 +1092,11 @@ function StepCard({
             <span className="text-status-failed flex items-center gap-1 text-xs">
               <TriangleAlert className="size-3 shrink-0" /> {problems[0].slice(step.key.length + 2)}
               {problems.length > 1 && ` (+${problems.length - 1})`}
+            </span>
+          )}
+          {note && !problems.length && (
+            <span className="text-muted-foreground flex items-center gap-1 text-xs">
+              <Info className="size-3 shrink-0" /> {note}
             </span>
           )}
         </button>
