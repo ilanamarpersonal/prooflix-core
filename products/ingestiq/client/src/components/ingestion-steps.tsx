@@ -20,32 +20,38 @@ import { cn } from "@/lib/utils"
 export type IngestionMethod = "database" | "folder" | "cloud" | "cdc" | "kafka" | "upload"
 export const INGESTION_METHODS: IngestionMethod[] = ["database", "folder", "cloud", "cdc", "kafka", "upload"]
 
-/** Each method's colour: its icon tile and its chart (light and dark). */
-type Tone = { tile: string; line: string }
+/** Each method's colour: its icon tile, its chart (light and dark) and a flow step's rail. */
+type Tone = { tile: string; line: string; edge: string }
 const TONES: Record<IngestionMethod, Tone> = {
   database: {
     tile: "bg-sky-500/12 text-sky-700 dark:text-sky-300",
     line: "text-sky-500",
+    edge: "bg-sky-500",
   },
   folder: {
     tile: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
     line: "text-amber-500",
+    edge: "bg-amber-500",
   },
   cloud: {
     tile: "bg-cyan-500/12 text-cyan-700 dark:text-cyan-300",
     line: "text-cyan-500",
+    edge: "bg-cyan-500",
   },
   cdc: {
     tile: "bg-violet-500/12 text-violet-700 dark:text-violet-300",
     line: "text-violet-500",
+    edge: "bg-violet-500",
   },
   kafka: {
     tile: "bg-orange-500/12 text-orange-700 dark:text-orange-300",
     line: "text-orange-500",
+    edge: "bg-orange-500",
   },
   upload: {
     tile: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
     line: "text-emerald-500",
+    edge: "bg-emerald-500",
   },
 }
 
@@ -313,6 +319,12 @@ export function MethodTitle({ method, going = 0 }: { method: IngestionMethod; go
       {m.title}
     </span>
   )
+}
+
+/** The method's name, icon and colour, for something that ingests with it (a flow's Ingest step). */
+export function methodLook(method: IngestionMethod): { title: string; icon: LucideIcon } & Tone {
+  const m = METHODS.find((x) => x.id === method)!
+  return { title: m.title, icon: m.icon, ...TONES[method] }
 }
 
 /** What the method does, under its screen's title. */

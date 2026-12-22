@@ -17,8 +17,8 @@ from pydantic import BaseModel, Field
 from .. import ontology
 from ..connections import ConnectionStore
 from ..engine import PipelineExecutor, Scheduler
-from ..flows import (CodeStep, FlowSpec, IngestStep, SearchStep, bronze_targets, flow_of, last_outputs, render,
-                     workspace_functions)
+from ..flows import (CodeStep, FlowSpec, IngestStep, SearchStep, bronze_targets, flow_of, folder_readers,
+                     last_outputs, render, workspace_functions)
 from ..ingestion import TASK_MODULE, task_project, valid_id
 from ..pipelines import PipelineNotFound, PipelineValidationError, Workspace
 from ..runs import RunStore
@@ -51,8 +51,13 @@ class FlowRun(BaseModel):
     parameters: dict[str, Any] = Field(default_factory=dict)
 
 
-def _out(ws: Workspace, d, scheduler: Scheduler) -> FlowOut | None:
-    flow = flow_of(d)
+def _flow(ws: Workspace, d) -> dict | None:
+    """The flow ``d`` holds, its Shared folder steps read as such (they need the workspace's folder readers)."""
+    return flow_of(d, folder_readers(ws.load_all()))
+
+
+def _out(ws: Workspace, d, scheduler: Scheduler, readers: set[str] | None = None) -> FlowOut | None:
+    flow = flow_of(d, folder_readers(ws.load_all()) if readers is None else readers)
     if flow is None:
         return None
     s = flow["schedule"]
@@ -126,7 +131,9 @@ def _load_flow(ws: Workspace, flow_id: str):
 
 @router.get("/flows", response_model=list[FlowOut])
 def list_flows(ws: Workspace = Depends(get_workspace), scheduler: Scheduler = Depends(get_scheduler)) -> list[FlowOut]:
-    return [f for d in ws.load_all().values() if (f := _out(ws, d, scheduler))]
+    definitions = ws.load_all()
+    readers = folder_readers(definitions)
+    return [f for d in definitions.values() if (f := _out(ws, d, scheduler, readers))]
 
 
 @router.get("/flows/{flow_id}", response_model=FlowOut)
@@ -148,7 +155,7 @@ def save_flow(flow_id: str, body: FlowSpec, response: Response, request: Request
     if ws.exists(flow_id):
         if create_only:
             raise HTTPException(status.HTTP_409_CONFLICT, f"A pipeline with id '{flow_id}' already exists")
-        old = flow_of(ws.load(flow_id))
+        old = _flow(ws, ws.load(flow_id))
         if old is None:
             raise HTTPException(status.HTTP_409_CONFLICT,
                                 f"Pipeline '{flow_id}' exists and isn't a flow; choose another id")
@@ -191,11 +198,18 @@ def preview_flow(flow_id: str, body: FlowSpec, request: Request, ws: Workspace =
 def _check(ws: Workspace, flow_id: str, body: FlowSpec, store: ConnectionStore) -> Path:
     """What only the server knows: connections, functions in src/, bronze tables. Returns the flow's project."""
     project = _project(ws, flow_id)
-    if any(isinstance(s, IngestStep) for s in body.steps) and task_project(ws) is None:
+    ingest = [s for s in body.steps if isinstance(s, IngestStep)]
+    if any(s.method != "folder" for s in ingest) and task_project(ws) is None:
         raise HTTPException(status.HTTP_409_CONFLICT,
                             f"The workspace has no {TASK_MODULE.as_posix()}: Ingest tables steps need its Spark runtime")
-    for step in body.steps:
-        if isinstance(step, IngestStep):
+    readers = folder_readers(ws.load_all()) if any(s.method == "folder" for s in ingest) else set()
+    for step in ingest:
+        if step.method == "folder":
+            if step.pipeline not in readers:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                                    f"{step.key}: pipeline {step.pipeline} doesn't read the shared folder "
+                                    "(it needs source_dir and tables parameters, like Bronze)")
+        else:
             check_connection(store, step.method, step.connection, what="step")
     code = [s for s in body.steps if isinstance(s, CodeStep)]
     if code:
@@ -228,7 +242,7 @@ def _relative(ws: Workspace, project: Path) -> str:
 
 @router.delete("/flows/{flow_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_flow(flow_id: str, request: Request, ws: Workspace = Depends(get_workspace)) -> Response:
-    _refuse_code(request, flow_of(_load_flow(ws, flow_id))["steps"])
+    _refuse_code(request, _flow(ws, _load_flow(ws, flow_id))["steps"])
     callers = [c for c in ws.callers_of(flow_id) if c != flow_id]
     if callers:
         raise HTTPException(status.HTTP_409_CONFLICT, f"Called by pipeline {', '.join(callers)}")
@@ -240,7 +254,8 @@ def delete_flow(flow_id: str, request: Request, ws: Workspace = Depends(get_work
 async def run_flow(flow_id: str, request: Request, body: FlowRun | None = None,
                    ws: Workspace = Depends(get_workspace), executor: PipelineExecutor = Depends(get_executor)) -> Run:
     """Start a flow with its parameters (checked against their declarations: 422 lists every bad value)."""
-    _refuse_code(request, flow_of(await asyncio.to_thread(_load_flow, ws, flow_id))["steps"])
+    d = await asyncio.to_thread(_load_flow, ws, flow_id)
+    _refuse_code(request, (await asyncio.to_thread(_flow, ws, d))["steps"])
     try:
         return executor.start(flow_id, (body or FlowRun()).parameters).model_copy(deep=True)
     except PipelineNotFound as e:
@@ -284,6 +299,13 @@ class CatalogSearchType(BaseModel):
     table: str  # its source table
 
 
+class CatalogReader(BaseModel):
+    id: str
+    name: str
+    source_dir: Any = None  # its source_dir parameter's default, e.g. "source"
+    file_format: Any = None  # its file_format parameter's default, e.g. "avro"
+
+
 class StepCatalog(BaseModel):
     project: str  # the project new flows go to: code steps call functions in its src/
     functions: list[CatalogFunction]
@@ -293,6 +315,7 @@ class StepCatalog(BaseModel):
     can_code: bool  # the user may add Run workspace code and Run pipeline steps (the Pipelines tab)
     can_search: bool = False  # the user may add Rebuild fast search steps (the Object Model tab)
     search_types: list[CatalogSearchType] = []  # published types with Fast search on
+    folder_readers: list[CatalogReader] = []  # pipelines a Shared folder step can run (Bronze)
 
 
 @router.get("/step-catalog", response_model=StepCatalog)
@@ -305,12 +328,15 @@ def step_catalog(request: Request, flow: str | None = None, ws: Workspace = Depe
     search_types = [CatalogSearchType(api_name=t.api_name, table=t.source.table)
                     for t in sorted(ontology.load_all(ws.root)[0], key=lambda t: t.api_name) if t.index] \
         if can_search else []
+    definitions = ws.load_all()
+    readers = [CatalogReader(id=d.id, name=d.name, source_dir=_default(d, "source_dir"),
+                             file_format=_default(d, "file_format"))
+               for d in sorted(definitions.values(), key=lambda d: d.id) if d.id in folder_readers(definitions)]
     if not may_run_code(request):  # ingest steps only: nothing of src/ or the pipelines is shown
         return StepCatalog(project=_relative(ws, project), functions=[], pipelines=[], problems=[],
                            ingest_ready=task_project(ws) is not None, can_code=False, can_search=can_search,
-                           search_types=search_types)
+                           search_types=search_types, folder_readers=readers)
     functions, problems = workspace_functions(project)
-    definitions = ws.load_all()
     outputs = last_outputs(definitions, store.list(root_only=False, limit=1000))
     for f in functions:
         f["outputs"] = outputs.get(f["entrypoint"], [])
@@ -322,4 +348,10 @@ def step_catalog(request: Request, flow: str | None = None, ws: Workspace = Depe
     ]
     return StepCatalog(project=_relative(ws, project), functions=functions, pipelines=pipelines,
                        problems=problems, ingest_ready=task_project(ws) is not None, can_code=True,
-                       can_search=can_search, search_types=search_types)
+                       can_search=can_search, search_types=search_types, folder_readers=readers)
+
+
+def _default(d, name: str) -> Any:
+    """A pipeline parameter's default value (None when it has none)."""
+    p = d.spec.parameters.get(name)
+    return getattr(p, "default", p) if p is not None else None

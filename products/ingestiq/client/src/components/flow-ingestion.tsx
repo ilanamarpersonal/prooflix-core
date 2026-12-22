@@ -202,7 +202,7 @@ function FlowRow({
       <TableCell className="align-top">
         <div className="flex items-center gap-1" title={flow.steps.map((st) => st.key).join(" → ")}>
           {flow.steps.slice(0, 6).map((st) => (
-            <KindIcon key={st.key} kind={st.kind} className="size-6" />
+            <KindIcon key={st.key} kind={st.kind} step={st} className="size-6" />
           ))}
           <span className="text-muted-foreground ml-1 text-xs">{flow.steps.length}</span>
         </div>

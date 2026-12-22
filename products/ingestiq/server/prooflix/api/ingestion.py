@@ -18,7 +18,7 @@ from ..connections import (KINDS, Connection, ConnectionStore, DatabaseUnreachab
 from .. import uploads
 from ..storage import folders as storage_folders
 from ..engine import PipelineExecutor, Scheduler
-from ..flows import flow_of
+from ..flows import flow_of, folder_readers
 from ..ingestion import (ENTRYPOINT, FAMILY, TARGET_PATTERN, JobTable, RESET_PARAMETER, TASK_MODULE, JobSpec, Method, is_flow, job_of, render, spec_of,
                          takes_dates, task_project, valid_id)
 from ..runs.models import Run
@@ -428,12 +428,14 @@ def check_connection(store: ConnectionStore, method: str, name: str, what: str =
 def bronze_writers(ws: Workspace, skip: str) -> dict[str, tuple[str, set[str]]]:
     """Every job and flow but ``skip``: its kind ("job" or "flow") and the bronze tables it writes."""
     out: dict[str, tuple[str, set[str]]] = {}
-    for other in ws.load_all().values():
+    definitions = ws.load_all()
+    readers = folder_readers(definitions)
+    for other in definitions.values():
         if other.id == skip:
             continue
         if (j := job_of(other)) is not None:
             out[other.id] = ("job", {t.get("target") for t in j["tables"] if isinstance(t, dict)})
-        elif (f := flow_of(other)) is not None:
+        elif (f := flow_of(other, readers)) is not None:
             out[other.id] = ("flow", {t.get("target") for s in f["steps"] if s.get("kind") == "ingest"
                                       for t in s.get("tables") or [] if isinstance(t, dict)})
     return out

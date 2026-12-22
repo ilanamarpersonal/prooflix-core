@@ -676,10 +676,14 @@ interface FlowStepBase {
 }
 export interface IngestFlowStep extends FlowStepBase {
   kind: "ingest"
-  method: "query" | "cdc" | "stream" | "files"
+  /** folder: the shared folder's sub-folders, read by its reader pipeline (Bronze) */
+  method: "query" | "cdc" | "stream" | "files" | "folder"
   connection: string
   start_date?: string | null
+  /** folder: the sub-folders, each into the bronze table of its name; []: all of them, new ones included */
   tables: JobTable[]
+  /** folder: the pipeline that reads the shared folder */
+  pipeline?: string | null
 }
 export interface CodeFlowStep extends FlowStepBase {
   kind: "code"
@@ -769,4 +773,6 @@ export interface StepCatalog {
   can_search: boolean
   /** published object types with Fast search on */
   search_types: { api_name: string; table: string }[]
+  /** pipelines a Shared folder step can run: they read the shared folder and can pick its sub-folders (Bronze) */
+  folder_readers?: { id: string; name: string; source_dir: unknown; file_format: unknown }[]
 }

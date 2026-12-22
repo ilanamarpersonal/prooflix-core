@@ -17,7 +17,7 @@ import { describeCron } from "@/lib/schedule"
 import type { PipelineSummary, WorkspaceNode } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
-interface FolderTable {
+export interface FolderTable {
   name: string
   files: number
   bytes: number
@@ -48,7 +48,7 @@ function tablesOf(source: WorkspaceNode | undefined): FolderTable[] {
     .sort((a, b) => a.name.localeCompare(b.name))
 }
 
-function formatSize(bytes: number) {
+export function formatSize(bytes: number) {
   if (bytes < 1024) return `${bytes} B`
   const units = ["KB", "MB", "GB", "TB"]
   let v = bytes / 1024
@@ -58,6 +58,14 @@ function formatSize(bytes: number) {
     i += 1
   }
   return `${v.toFixed(v < 10 ? 1 : 0)} ${units[i]}`
+}
+
+/** The shared folder (source/ links to it) and the tables it holds: its sub-folders with files. */
+export function useSharedFolderTables() {
+  const folder = useLinkedFolder("source-data")
+  const tree = useWorkspaceTree()
+  const source = tree.data?.children?.find((c) => c.name === (folder.data?.link ?? "source"))
+  return { folder, tree, tables: tablesOf(source) }
 }
 
 /** A pipeline reads the shared folder when it declares a source_dir parameter (Bronze does). */
@@ -125,11 +133,8 @@ function Check({
  * found in it, and run or schedule the pipeline that reads it.
  */
 export function FolderIngestion() {
-  const folder = useLinkedFolder("source-data")
-  const tree = useWorkspaceTree()
+  const { folder, tree, tables } = useSharedFolderTables()
   const pipelines = usePipelines()
-  const source = tree.data?.children?.find((c) => c.name === (folder.data?.link ?? "source"))
-  const tables = tablesOf(source)
   const readers = (pipelines.data ?? []).filter(readsFolder)
   const chosen = !!folder.data && (folder.data.origin !== "default" || tables.length > 0)
   const [picked, setPicked] = usePickedTables()

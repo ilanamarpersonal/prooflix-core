@@ -3,7 +3,9 @@
 A flow is built in the Ingestion tab and stored as an ordinary pipeline, ``pipelines/<flow id>.yaml``, whose
 first line marks it as a flow (``FLOW_MARK``). Each step becomes a task the engine already runs:
 
-    ingest    a python task calling a method's platform task (``prooflix.tasks.jdbc_ingest:run``, ...)
+    ingest    a python task calling a method's platform task (``prooflix.tasks.jdbc_ingest:run``, ...); the
+              ``folder`` method (Shared folder) is a pipeline task instead: the pipeline that reads the shared folder
+              (Bronze, see ``folder_readers``) with the sub-folders chosen as its ``tables`` parameter
     code      a python task calling a function in the flow's project ``src/`` (workspace code only, principle 14)
     pipeline  a pipeline task: another pipeline as a child run, with parameters
     search    a python task calling ``prooflix.tasks.fast_search:rebuild``: rebuilds the Object Model's fast-search
@@ -19,13 +21,15 @@ The **step catalog** tells the editor what a step can call: the functions in the
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 from typing import Annotated, Any, Literal, Union
 
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from .ingestion import ENTRYPOINTS, FLOW_MARK, ITEMS, METHOD_OF, JobSchedule, JobSpec, JobTable, is_flow
+from .ingestion import (ENTRYPOINTS, FLOW_MARK, ITEMS, METHOD_OF, TARGET_PATTERN, JobSchedule, JobSpec, JobTable,
+                        is_flow)
 from .pipelines.models import ENTRYPOINT_PATTERN, PIPELINE_ID_PATTERN, TASK_KEY_PATTERN
 from .pipelines.schedule_yaml import set_schedule
 from .pipelines.workspace import PipelineDefinition
@@ -35,7 +39,8 @@ HEADER = (
     f"{FLOW_MARK}: ingest tables, run workspace code, run pipelines.\n"
     "# Configure it there: saving the flow rewrites this file.\n"
 )
-FlowMethod = Literal["query", "cdc", "stream", "files"]  # continuous jobs never end, uploads have their own screen
+# continuous jobs never end, uploads have their own screen; folder: the shared folder, read by its reader pipeline
+FlowMethod = Literal["query", "cdc", "stream", "files", "folder"]
 MAX_SOURCE_BYTES = 1_000_000  # larger source files are skipped by the catalog
 
 
@@ -50,13 +55,32 @@ class _Step(BaseModel):
 class IngestStep(_Step):
     kind: Literal["ingest"]
     method: FlowMethod = "query"
-    connection: str
+    connection: str = ""
     start_date: str | None = None
-    tables: list[JobTable] = Field(min_length=1)
+    tables: list[JobTable] = Field(default_factory=list)
+    pipeline: str | None = Field(default=None, pattern=PIPELINE_ID_PATTERN,
+                                 description="folder: the pipeline that reads the shared folder (Bronze)")
 
     @model_validator(mode="after")
     def _as_job(self) -> "IngestStep":
-        """The method's rules are the job form's: checked, and the tables normalized, by ``JobSpec``."""
+        """The method's rules are the job form's: checked, and the tables normalized, by ``JobSpec``. A Shared
+        folder step names its reader pipeline and the sub-folders it reads, each into the bronze table of its name
+        (none: every sub-folder, new ones included)."""
+        if self.method == "folder":
+            if not self.pipeline:
+                raise ValueError(f"{self.key}: choose the pipeline that reads the shared folder")
+            if self.connection:
+                raise ValueError(f"{self.key}: a Shared folder step reads no connection")
+            for t in self.tables:
+                if not re.fullmatch(TARGET_PATTERN, t.source):
+                    raise ValueError(f"{self.key}: sub-folder {t.source!r} can't be a bronze table name (a-z, 0-9, _)")
+            self.start_date = None
+            self.tables = [JobTable(source=t.source, target=t.source) for t in self.tables]
+            return self
+        if self.pipeline:
+            raise ValueError(f"{self.key}: only a Shared folder step names a pipeline")
+        if not self.tables:
+            raise ValueError(f"{self.key}: add a table")
         job = JobSpec(method=self.method, connection=self.connection, start_date=self.start_date, tables=self.tables)
         self.start_date, self.tables = job.start_date, job.tables
         return self
@@ -144,6 +168,13 @@ class FlowSpec(BaseModel):
         return self
 
 
+def folder_readers(definitions: dict[str, PipelineDefinition]) -> set[str]:
+    """The pipelines a Shared folder step can run: valid ones (not flows) that read the shared folder (a
+    ``source_dir`` parameter) and can read only some of its sub-folders (a ``tables`` parameter), like Bronze."""
+    return {d.id for d in definitions.values()
+            if d.valid and not is_flow(d) and {"source_dir", "tables"} <= set(d.spec.parameters)}
+
+
 def bronze_targets(flow: FlowSpec) -> set[str]:
     return {t.target for s in flow.steps if isinstance(s, IngestStep) for t in s.tables}
 
@@ -165,7 +196,10 @@ def _task(step: Step, previous: str | None) -> dict:
     task: dict[str, Any] = {"key": step.key}
     if step.description:
         task["description"] = step.description
-    if isinstance(step, IngestStep):
+    if isinstance(step, IngestStep) and step.method == "folder":
+        tables = [t.source for t in step.tables]
+        task |= {"type": "pipeline", "pipeline": step.pipeline, "parameters": {"tables": tables} if tables else {}}
+    elif isinstance(step, IngestStep):
         task |= {"type": "python", "entrypoint": ENTRYPOINTS[step.method], "parameters": _ingest_parameters(step)}
     elif isinstance(step, CodeStep):
         task |= {"type": "python", "entrypoint": step.entrypoint, "parameters": step.arguments}
@@ -197,8 +231,18 @@ def render(flow_id: str, flow: FlowSpec) -> str:
     return set_schedule(text, (s.cron.strip(), s.timezone.strip() or "UTC", s.enabled)) if s else text
 
 
-def flow_of(definition: PipelineDefinition) -> dict | None:
-    """The flow a pipeline holds, read back from its file, or None when it isn't a flow."""
+def _folder_tables(params: dict) -> list[str] | None:
+    """The sub-folders of a run of a folder reader that only chooses them, or None when it sets anything else."""
+    tables = params.get("tables", [])
+    if set(params) - {"tables"} or not isinstance(tables, list) or not all(isinstance(t, str) for t in tables):
+        return None
+    return tables
+
+
+def flow_of(definition: PipelineDefinition, readers: set[str] | frozenset[str] = frozenset()) -> dict | None:
+    """The flow a pipeline holds, read back from its file, or None when it isn't a flow. ``readers``: the
+    pipelines that read the shared folder (``folder_readers``): a run of one that only chooses sub-folders reads
+    back as a Shared folder step; without them it is a Run pipeline step."""
     if not is_flow(definition):
         return None
     try:
@@ -220,7 +264,12 @@ def flow_of(definition: PipelineDefinition) -> dict | None:
             "retries": task.get("retries", 0), "timeout_seconds": task.get("timeout_seconds"),
         }
         entrypoint = task.get("entrypoint")
-        if task.get("type") == "pipeline":
+        if task.get("type") == "pipeline" and task.get("pipeline") in readers \
+                and (folders := _folder_tables(params)) is not None:
+            step |= {"kind": "ingest", "method": "folder", "connection": "", "start_date": None,
+                     "pipeline": task.get("pipeline"),
+                     "tables": [{"source": t, "target": t, "columns": [], "watermark": None} for t in folders]}
+        elif task.get("type") == "pipeline":
             step |= {"kind": "pipeline", "pipeline": task.get("pipeline"), "parameters": params}
         elif entrypoint == SEARCH_ENTRYPOINT:
             step |= {"kind": "search", "types": list(params.get("types") or []), "full": bool(params.get("full"))}

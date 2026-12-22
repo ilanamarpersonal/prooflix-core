@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useNavigate } from "react-router"
 import {
   ArrowDown,
@@ -8,6 +8,7 @@ import {
   ChevronDown,
   CornerDownRight,
   FileCode2,
+  RefreshCw,
   RotateCw,
   Timer,
   Play,
@@ -38,11 +39,16 @@ import {
   paramsOf,
   referenceLabel,
   selectClass,
+  INGEST_METHOD,
   stepDetail,
+  stepLook,
   type ParamRow,
   type RefGroup,
 } from "@/components/flow-fields"
+import { methodLook } from "@/components/ingestion-steps"
 import { PipelineGraph } from "@/components/pipeline-graph"
+import { StorageFolderPicker } from "@/components/storage-folder-picker"
+import { formatSize, useSharedFolderTables } from "@/components/folder-ingestion"
 import { RunPipelineForm } from "@/components/run-pipeline-form"
 import { TriggerFields, useTrigger } from "@/components/trigger-card"
 import {
@@ -57,7 +63,6 @@ import {
   useSaveFlow,
   useSourceTables,
   useStepCatalog,
-  useStorageFolders,
 } from "@/lib/api"
 import type {
   CatalogFunction,
@@ -103,7 +108,9 @@ function suggestedKey(step: FlowStep): string {
         ? step.pipeline && `run_${step.pipeline}`
         : step.kind === "search"
           ? "rebuild_search"
-          : step.connection && `ingest_${step.connection}`
+          : step.method === "folder"
+            ? "ingest_folder"
+            : step.connection && `ingest_${step.connection}`
   return slug(
     base || { ingest: "ingest", code: "code", pipeline: "run_pipeline", search: "rebuild_search" }[step.kind],
   ).replace(/^(\d)/, "_$1")
@@ -376,7 +383,7 @@ function EditorBody({
   const nodes: GraphNode[] = steps.map((s) => ({
     key: s.key,
     type: s.kind === "pipeline" ? "pipeline" : "python",
-    description: `${KIND[s.kind].label}: ${stepDetail(s)}`,
+    description: `${stepLook(s).label}: ${stepDetail(s)}`,
     pipeline: s.kind === "pipeline" ? s.pipeline : null,
   }))
   const keys = new Set(steps.map((s) => s.key))
@@ -729,7 +736,9 @@ function problemsOf(
     if (seen.has(k)) out.push(`${k}: two steps have this name`)
     for (const a of s.after ?? []) if (!seen.has(a)) out.push(`${k}: runs after ${a}, which isn't a step before it`)
     seen.add(k)
-    if (s.kind === "ingest") {
+    if (s.kind === "ingest" && s.method === "folder") {
+      if (!s.pipeline) out.push(`${k}: choose the pipeline that reads the shared folder`)
+    } else if (s.kind === "ingest") {
       if (!s.connection) out.push(`${k}: choose a connection`)
       if (!s.tables.length) out.push(`${k}: add a table`)
       for (const t of s.tables) if (!TARGET.test(t.target)) out.push(`${k}: bronze table "${t.target}": a-z, 0-9 and _`)
@@ -814,8 +823,19 @@ function AddStepMenu({
   /** the small + on the line between two steps */
   compact?: boolean
 }) {
+  const box = useRef<HTMLDivElement>(null)
+  const menu = useRef<HTMLDivElement>(null)
+  // open above the button when the menu doesn't fit below it on the screen (and there's more room above)
+  const [up, setUp] = useState(false)
+  useLayoutEffect(() => {
+    if (!open || !box.current || !menu.current) return
+    const at = box.current.getBoundingClientRect()
+    const height = menu.current.offsetHeight + 4
+    const below = window.innerHeight - at.bottom
+    setUp(below < height && at.top > below)
+  }, [open])
   return (
-    <div className="relative">
+    <div ref={box} className="relative">
       {compact ? (
         <button
           type="button"
@@ -839,10 +859,12 @@ function AddStepMenu({
       )}
       {open && (
         <div
+          ref={menu}
           role="menu"
           className={cn(
-            "bg-popover absolute z-30 mt-1 grid w-72 gap-0.5 rounded-lg border p-1 shadow-lg",
-            compact ? "top-full left-0" : "left-1/2 -translate-x-1/2",
+            "bg-popover absolute z-30 grid w-72 gap-0.5 rounded-lg border p-1 shadow-lg",
+            up ? "bottom-full mb-1" : "top-full mt-1",
+            compact ? "left-0" : "left-1/2 -translate-x-1/2",
           )}
         >
           {(
@@ -909,7 +931,8 @@ function StepCard({
   /** the + on the line to the next step (none after the last) */
   insert: React.ReactNode
 }) {
-  const Icon = KIND[step.kind].icon
+  const look = stepLook(step)
+  const Icon = look.icon
   const values: [string, unknown][] =
     step.kind === "code"
       ? Object.entries(step.arguments)
@@ -945,7 +968,7 @@ function StepCard({
         <span
           className={cn(
             "relative flex size-9 items-center justify-center rounded-full ring-4 ring-transparent transition-shadow",
-            KIND[step.kind].tone,
+            look.tone,
             selected && "ring-primary/20",
           )}
         >
@@ -954,7 +977,7 @@ function StepCard({
             {n}
           </span>
         </span>
-        <span className={cn("my-1 w-px flex-1", KIND[step.kind].edge, "opacity-30")} />
+        <span className={cn("my-1 w-px flex-1", look.edge, "opacity-30")} />
         {insert && <div className="absolute bottom-0 left-1/2 z-10 -translate-x-1/2 translate-y-1/2">{insert}</div>}
       </div>
 
@@ -976,7 +999,7 @@ function StepCard({
             aria-expanded={selected}
           >
             <span className="flex min-w-0 items-center gap-2">
-              <span className="truncate text-sm font-semibold">{KIND[step.kind].label}</span>
+              <span className="truncate text-sm font-semibold">{look.label}</span>
               <span className="bg-muted text-muted-foreground shrink-0 rounded px-1.5 py-px font-mono text-[11px]">
                 {step.key}
               </span>
@@ -1120,8 +1143,8 @@ function StepPanel({
   return (
     <Card className="gap-3 pb-0">
       <CardHeader className="flex flex-row items-center gap-2">
-        <KindIcon kind={step.kind} className="size-8" />
-        <CardTitle className="flex-1 text-base">{KIND[step.kind].label}</CardTitle>
+        <KindIcon kind={step.kind} step={step} className="size-8" />
+        <CardTitle className="flex-1 text-base">{stepLook(step).label}</CardTitle>
         <Button size="icon" variant="ghost" className="size-8" onClick={onClose} aria-label="Close the step">
           <X />
         </Button>
@@ -1136,6 +1159,7 @@ function StepPanel({
             kinds={kinds}
             clashes={clashes}
             usedSources={usedSources}
+            catalog={catalog}
           />
         )}
         {step.kind === "code" && <CodeFields step={step} onChange={onChange} catalog={catalog} refs={refs} />}
@@ -1310,11 +1334,13 @@ function CommonFields({
   )
 }
 
-const METHODS: { id: IngestFlowStep["method"]; label: string; family: DbKind["family"] }[] = [
+/** An Ingest step's methods; family: the connections it reads (none for the shared folder). */
+const METHODS: { id: IngestFlowStep["method"]; label: string; family: DbKind["family"] | null }[] = [
   { id: "query", label: "Database: new rows by a watermark", family: "database" },
   { id: "cdc", label: "Database CDC: the change log", family: "database" },
   { id: "stream", label: "Kafka topics", family: "stream" },
   { id: "files", label: "Cloud storage folders", family: "storage" },
+  { id: "folder", label: "Shared folder sub-folders", family: null },
 ]
 
 function IngestFields({
@@ -1324,6 +1350,7 @@ function IngestFields({
   kinds,
   clashes,
   usedSources,
+  catalog,
 }: {
   step: IngestFlowStep
   onChange: (step: FlowStep) => void
@@ -1331,6 +1358,7 @@ function IngestFields({
   kinds: DbKind[]
   clashes: Clash[]
   usedSources: Set<string>
+  catalog: StepCatalog | undefined
 }) {
   const method = METHODS.find((m) => m.id === step.method)!
   const kindOf = new Map(kinds.map((k) => [k.kind, k]))
@@ -1339,16 +1367,16 @@ function IngestFields({
     return k?.family === method.family && (step.method !== "cdc" || k.cdc)
   })
   const conn = usable.some((c) => c.name === step.connection) ? step.connection : null
+  const readers = catalog?.folder_readers ?? []
   const database = step.method === "query" || step.method === "cdc"
   const tables = useSourceTables(database ? conn : null)
   const topics = useKafkaTopics(step.method === "stream" ? conn : null)
-  const folders = useStorageFolders(step.method === "files" ? conn : null)
   const sources: string[] = database
     ? (tables.data ?? []).map((t) => `${t.schema}.${t.name}`)
     : step.method === "stream"
       ? (topics.data ?? []).map((t) => t.name)
-      : (folders.data ?? []).map((f) => f.name)
-  const loadError = tables.error ?? topics.error ?? folders.error
+      : []
+  const loadError = tables.error ?? topics.error
   const listId = `sources-${step.key}`
 
   const setTables = (t: JobTable[]) => onChange({ ...step, tables: t })
@@ -1368,9 +1396,17 @@ function IngestFields({
           <select
             className={selectClass}
             value={step.method}
-            onChange={(e) =>
-              onChange({ ...step, method: e.target.value as IngestFlowStep["method"], connection: "", tables: [] })
-            }
+            onChange={(e) => {
+              const next = e.target.value as IngestFlowStep["method"]
+              onChange({
+                ...step,
+                method: next,
+                connection: "",
+                tables: [],
+                start_date: next === "folder" ? null : step.start_date,
+                pipeline: next === "folder" ? (catalog?.folder_readers?.[0]?.id ?? null) : undefined,
+              })
+            }}
           >
             {METHODS.map((m) => (
               <option key={m.id} value={m.id}>
@@ -1379,26 +1415,69 @@ function IngestFields({
             ))}
           </select>
         </label>
-        <label className="grid gap-1 text-sm">
-          <span className="font-medium">Connection</span>
-          <select
-            className={selectClass}
-            value={conn ?? ""}
-            onChange={(e) => onChange({ ...step, connection: e.target.value })}
-          >
-            <option value="">{usable.length ? "Choose…" : "No connection of this type"}</option>
-            {usable.map((c) => (
-              <option key={c.name} value={c.name}>
-                {c.name} ({kindOf.get(c.kind)?.label ?? c.kind})
-              </option>
-            ))}
-          </select>
-          {!usable.length && (
-            <span className="text-muted-foreground text-xs">Add one on the method's own screen first.</span>
-          )}
-        </label>
+        {step.method === "folder" ? (
+          <label className="grid gap-1 text-sm">
+            <span className="font-medium">Read by</span>
+            <select
+              className={selectClass}
+              value={step.pipeline ?? ""}
+              onChange={(e) => onChange({ ...step, pipeline: e.target.value || null })}
+            >
+              <option value="">{readers.length ? "Choose…" : "No pipeline reads the shared folder"}</option>
+              {readers.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name} ({r.id}
+                  {r.file_format ? `, ${String(r.file_format)} files` : ""})
+                </option>
+              ))}
+            </select>
+            <span className="text-muted-foreground text-xs">
+              The pipeline that reads the sub-folders into bronze, as on{" "}
+              {/* a new tab: the flow being edited stays open here */}
+              <a
+                href={`${import.meta.env.BASE_URL}ingestion?method=folder`}
+                target="_blank"
+                rel="noreferrer"
+                className="text-primary underline-offset-2 hover:underline"
+              >
+                the Shared folder screen
+              </a>
+              .
+            </span>
+          </label>
+        ) : (
+          <label className="grid gap-1 text-sm">
+            <span className="font-medium">Connection</span>
+            <select
+              className={selectClass}
+              value={conn ?? ""}
+              onChange={(e) => onChange({ ...step, connection: e.target.value })}
+            >
+              <option value="">{usable.length ? "Choose…" : "No connection of this type"}</option>
+              {usable.map((c) => (
+                <option key={c.name} value={c.name}>
+                  {c.name} ({kindOf.get(c.kind)?.label ?? c.kind})
+                </option>
+              ))}
+            </select>
+            {!usable.length && (
+              <span className="text-muted-foreground text-xs">
+                Add one on {/* a new tab: the flow being edited stays open here */}
+                <a
+                  href={`${import.meta.env.BASE_URL}ingestion?method=${INGEST_METHOD[step.method]}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-primary underline-offset-2 hover:underline"
+                >
+                  the {methodLook(INGEST_METHOD[step.method]).title} screen
+                </a>{" "}
+                first.
+              </span>
+            )}
+          </label>
+        )}
       </div>
-      {step.method !== "cdc" && (
+      {step.method !== "cdc" && step.method !== "folder" && (
         <label className="grid gap-1 text-sm sm:w-1/2">
           <span className="font-medium">Start date</span>
           <Input
@@ -1411,9 +1490,37 @@ function IngestFields({
       )}
       <div className="grid gap-2">
         <span className="text-sm font-medium">
-          {step.method === "stream" ? "Topics" : step.method === "files" ? "Folders" : "Tables"}
+          {step.method === "stream"
+            ? "Topics"
+            : step.method === "files" || step.method === "folder"
+              ? "Folders"
+              : "Tables"}
         </span>
-        {loadError && (
+        {step.method === "folder" && (
+          <SharedFolderPicker
+            tables={step.tables}
+            onChange={setTables}
+            problemOf={(t) => {
+              const c = clashes[step.tables.indexOf(t)]
+              return c && (c.source || c.target) ? [c.source, c.target].filter(Boolean).join("; ") : undefined
+            }}
+          />
+        )}
+        {step.method === "files" && (
+          <StorageFolderPicker
+            connection={conn}
+            tables={step.tables}
+            onChange={setTables}
+            problemOf={(t) => {
+              const c = clashes[step.tables.indexOf(t)]
+              return c && (c.source || c.target) ? `${[c.source, c.target].filter(Boolean).join("; ")}` : undefined
+            }}
+            usedElsewhere={(folder) =>
+              usedSources.has(`${step.connection}|${folder.toLowerCase()}`) ? "another step" : undefined
+            }
+          />
+        )}
+        {step.method !== "files" && step.method !== "folder" && loadError && (
           <p className="text-muted-foreground text-xs">
             Could not list them ({(loadError as Error).message}): type the names.
           </p>
@@ -1431,132 +1538,138 @@ function IngestFields({
               <option key={s} value={s} />
             ))}
         </datalist>
-        {step.tables.map((t, i) => {
-          const known = tables.data?.find((x) => `${x.schema}.${x.name}` === t.source)
-          return (
-            <div key={i} className="grid gap-2 rounded-md border p-2 sm:grid-cols-2">
-              <Input
-                aria-label="Source"
-                placeholder={database ? "schema.table" : step.method === "stream" ? "topic" : "folder (empty: the top)"}
-                list={listId}
-                className="font-mono"
-                value={t.source}
-                aria-invalid={!!clashes[i]?.source}
-                onChange={(e) => pickSource(i, e.target.value)}
-              />
-              <div className="flex gap-1.5">
+        {step.method !== "files" &&
+          step.method !== "folder" &&
+          step.tables.map((t, i) => {
+            const known = tables.data?.find((x) => `${x.schema}.${x.name}` === t.source)
+            return (
+              <div key={i} className="grid gap-2 rounded-md border p-2 sm:grid-cols-2">
                 <Input
-                  aria-label="Bronze table"
-                  suggestion={slug(t.source, true) || undefined}
-                  placeholder={slug(t.source, true) ? undefined : "bronze table"}
-                  className="font-mono"
-                  value={t.target}
-                  aria-invalid={(!!t.target && !TARGET.test(t.target)) || !!clashes[i]?.target}
-                  onChange={(e) => setRow(i, { target: e.target.value })}
-                />
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  aria-label="Remove"
-                  onClick={() => setTables(step.tables.filter((_, j) => j !== i))}
-                >
-                  <Trash2 />
-                </Button>
-              </div>
-              {step.method === "query" &&
-                (known ? (
-                  <select
-                    aria-label="Watermark"
-                    className={selectClass}
-                    value={t.watermark ?? ""}
-                    onChange={(e) => setRow(i, { watermark: e.target.value || null })}
-                  >
-                    <option value="">Full copy each run</option>
-                    {known.columns
-                      .filter((c) => c.watermark)
-                      .map((c) => (
-                        <option key={c.name} value={c.name}>
-                          new rows by {c.name}
-                        </option>
-                      ))}
-                  </select>
-                ) : (
-                  <Input
-                    aria-label="Watermark"
-                    placeholder="watermark column (empty: full copy)"
-                    className="font-mono"
-                    value={t.watermark ?? ""}
-                    onChange={(e) => setRow(i, { watermark: e.target.value || null })}
-                  />
-                ))}
-              {database && (
-                <Input
-                  aria-label="Key columns"
-                  suggestion={known?.primary_key.length ? known.primary_key.join(", ") : undefined}
+                  aria-label="Source"
                   placeholder={
-                    known?.primary_key.length
-                      ? undefined
-                      : step.method === "cdc"
-                        ? "key columns (required)"
-                        : "key columns (empty: append)"
+                    database ? "schema.table" : step.method === "stream" ? "topic" : "folder (empty: the top)"
                   }
+                  list={listId}
                   className="font-mono"
-                  value={(t.keys ?? []).join(", ")}
-                  onChange={(e) =>
-                    setRow(i, {
-                      keys: e.target.value
-                        .split(",")
-                        .map((k) => k.trim())
-                        .filter(Boolean),
-                    })
-                  }
+                  value={t.source}
+                  aria-invalid={!!clashes[i]?.source}
+                  onChange={(e) => pickSource(i, e.target.value)}
                 />
-              )}
-              {!database && (
-                <select
-                  aria-label="Format"
-                  className={selectClass}
-                  value={t.format ?? (step.method === "stream" ? "json" : "")}
-                  onChange={(e) => setRow(i, { format: (e.target.value || null) as JobTable["format"] })}
-                >
-                  {step.method === "files" && <option value="">Choose the files' format…</option>}
-                  {(step.method === "stream" ? ["json", "text"] : ["csv", "json", "parquet", "avro"]).map((f) => (
-                    <option key={f} value={f}>
-                      {f}
-                    </option>
+                <div className="flex gap-1.5">
+                  <Input
+                    aria-label="Bronze table"
+                    suggestion={slug(t.source, true) || undefined}
+                    placeholder={slug(t.source, true) ? undefined : "bronze table"}
+                    className="font-mono"
+                    value={t.target}
+                    aria-invalid={(!!t.target && !TARGET.test(t.target)) || !!clashes[i]?.target}
+                    onChange={(e) => setRow(i, { target: e.target.value })}
+                  />
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    aria-label="Remove"
+                    onClick={() => setTables(step.tables.filter((_, j) => j !== i))}
+                  >
+                    <Trash2 />
+                  </Button>
+                </div>
+                {step.method === "query" &&
+                  (known ? (
+                    <select
+                      aria-label="Watermark"
+                      className={selectClass}
+                      value={t.watermark ?? ""}
+                      onChange={(e) => setRow(i, { watermark: e.target.value || null })}
+                    >
+                      <option value="">Full copy each run</option>
+                      {known.columns
+                        .filter((c) => c.watermark)
+                        .map((c) => (
+                          <option key={c.name} value={c.name}>
+                            new rows by {c.name}
+                          </option>
+                        ))}
+                    </select>
+                  ) : (
+                    <Input
+                      aria-label="Watermark"
+                      placeholder="watermark column (empty: full copy)"
+                      className="font-mono"
+                      value={t.watermark ?? ""}
+                      onChange={(e) => setRow(i, { watermark: e.target.value || null })}
+                    />
                   ))}
-                </select>
-              )}
-              {(clashes[i]?.source || clashes[i]?.target) && (
-                <p className="text-status-failed flex items-start gap-1 text-xs sm:col-span-2">
-                  <TriangleAlert className="mt-0.5 size-3 shrink-0" />
-                  {[clashes[i].source, clashes[i].target].filter(Boolean).join("; ")}: a table is ingested once
-                </p>
-              )}
-            </div>
-          )
-        })}
-        <div>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() =>
-              setTables([
-                ...step.tables,
-                {
-                  source: "",
-                  target: "",
-                  columns: [],
-                  watermark: null,
-                  keys: [],
-                  format: step.method === "stream" ? "json" : null,
-                },
-              ])
-            }
-          >
-            <Plus /> Add {step.method === "stream" ? "topic" : step.method === "files" ? "folder" : "table"}
-          </Button>
-        </div>
+                {database && (
+                  <Input
+                    aria-label="Key columns"
+                    suggestion={known?.primary_key.length ? known.primary_key.join(", ") : undefined}
+                    placeholder={
+                      known?.primary_key.length
+                        ? undefined
+                        : step.method === "cdc"
+                          ? "key columns (required)"
+                          : "key columns (empty: append)"
+                    }
+                    className="font-mono"
+                    value={(t.keys ?? []).join(", ")}
+                    onChange={(e) =>
+                      setRow(i, {
+                        keys: e.target.value
+                          .split(",")
+                          .map((k) => k.trim())
+                          .filter(Boolean),
+                      })
+                    }
+                  />
+                )}
+                {!database && (
+                  <select
+                    aria-label="Format"
+                    className={selectClass}
+                    value={t.format ?? (step.method === "stream" ? "json" : "")}
+                    onChange={(e) => setRow(i, { format: (e.target.value || null) as JobTable["format"] })}
+                  >
+                    {step.method === "files" && <option value="">Choose the files' format…</option>}
+                    {(step.method === "stream" ? ["json", "text"] : ["csv", "json", "parquet", "avro"]).map((f) => (
+                      <option key={f} value={f}>
+                        {f}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {(clashes[i]?.source || clashes[i]?.target) && (
+                  <p className="text-status-failed flex items-start gap-1 text-xs sm:col-span-2">
+                    <TriangleAlert className="mt-0.5 size-3 shrink-0" />
+                    {[clashes[i].source, clashes[i].target].filter(Boolean).join("; ")}: a table is ingested once
+                  </p>
+                )}
+              </div>
+            )
+          })}
+        {step.method !== "files" && step.method !== "folder" && (
+          <div>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                setTables([
+                  ...step.tables,
+                  {
+                    source: "",
+                    target: "",
+                    columns: [],
+                    watermark: null,
+                    keys: [],
+                    format: step.method === "stream" ? "json" : null,
+                  },
+                ])
+              }
+            >
+              <Plus /> Add {step.method === "stream" ? "topic" : "table"}
+            </Button>
+          </div>
+        )}
       </div>
     </div>
   )
@@ -1788,6 +1901,112 @@ function PipelineFields({
           ))}
         </div>
       )}
+    </div>
+  )
+}
+
+/**
+ * A Shared folder step's sub-folders, as on the Shared folder screen: each with files is a table, ticked to read it;
+ * All (none named) reads every sub-folder, new ones included.
+ */
+function SharedFolderPicker({
+  tables,
+  onChange,
+  problemOf,
+}: {
+  tables: JobTable[]
+  onChange: (tables: JobTable[]) => void
+  problemOf: (table: JobTable) => string | undefined
+}) {
+  const { folder, tree, tables: found } = useSharedFolderTables()
+  const all = tables.length === 0
+  const chosen = new Set(tables.map((t) => t.source))
+  const row = (name: string): JobTable => ({ source: name, target: name, columns: [], watermark: null })
+  const toggle = (name: string) => {
+    // from All, unticking one keeps the others
+    const now = all ? found.map((t) => t.name) : [...chosen]
+    const next = now.includes(name) ? now.filter((n) => n !== name) : [...now, name]
+    onChange(next.length === found.length ? [] : next.sort().map(row))
+  }
+  const missing = tables.filter((t) => !found.some((f) => f.name === t.source))
+  return (
+    <div className="grid gap-2 text-sm">
+      <div className="flex items-center gap-2">
+        <code className="text-muted-foreground w-0 min-w-0 flex-1 truncate font-mono text-xs" title={folder.data?.path}>
+          {folder.data?.path ?? "source/"}
+        </code>
+        <Button size="sm" variant="ghost" onClick={() => tree.refetch()} disabled={tree.isFetching}>
+          <RefreshCw className={tree.isFetching ? "animate-spin" : undefined} /> Refresh
+        </Button>
+      </div>
+      {tree.error ? (
+        <ErrorAlert title="Could not read the shared folder" error={tree.error} />
+      ) : tree.isLoading ? (
+        <Skeleton className="h-24" />
+      ) : !found.length ? (
+        <p className="text-muted-foreground rounded-md border border-dashed p-3">
+          The shared folder has no sub-folder with files yet: each table's files go in their own sub-folder.
+        </p>
+      ) : (
+        <div className="max-h-[28rem] overflow-y-auto rounded-md border">
+          <label className="flex items-center gap-2 border-b px-3 py-1.5 font-medium">
+            <input
+              type="checkbox"
+              className="accent-primary size-4"
+              aria-label="Read every sub-folder"
+              checked={all}
+              onChange={() => onChange(all ? [row(found[0].name)] : [])}
+            />
+            All, and any sub-folder added later
+          </label>
+          {found.map((t) => {
+            const on = all || chosen.has(t.name)
+            const picked = tables.find((x) => x.source === t.name)
+            const problem = picked && problemOf(picked)
+            return (
+              <div
+                key={t.name}
+                className={cn(
+                  "flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-3 py-1.5 last:border-b-0",
+                  on && "bg-accent/30",
+                )}
+              >
+                <label className="flex min-w-48 items-center gap-2">
+                  <input
+                    type="checkbox"
+                    className="accent-primary size-4"
+                    aria-label={`Read ${t.name}`}
+                    checked={on}
+                    onChange={() => toggle(t.name)}
+                  />
+                  <span className="font-mono">{t.name}/</span>
+                </label>
+                <span className="text-muted-foreground text-xs">
+                  {t.files.toLocaleString()} file{t.files === 1 ? "" : "s"} · {formatSize(t.bytes)}
+                  {t.formats.length ? ` · ${t.formats.join(", ")}` : ""}
+                </span>
+                {on && <span className="text-muted-foreground ml-auto font-mono text-xs">→ bronze.{t.name}</span>}
+                {problem && (
+                  <p className="text-status-failed flex w-full items-start gap-1 text-xs">
+                    <TriangleAlert className="mt-0.5 size-3 shrink-0" />
+                    {problem}
+                  </p>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
+      {!tree.isLoading &&
+        !tree.error &&
+        missing.map((t) => (
+          <p key={t.source} className="text-destructive text-xs">
+            <span className="font-mono">{t.source}/</span> has no files any more.{" "}
+            <button type="button" className="underline" onClick={() => onChange(tables.filter((x) => x !== t))}>
+              Remove it
+            </button>
+          </p>
+        ))}
     </div>
   )
 }

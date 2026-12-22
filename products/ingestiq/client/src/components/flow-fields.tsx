@@ -3,7 +3,8 @@ import { Braces, Code2, Database, Plus, Trash2, Workflow, X, Zap } from "lucide-
 
 import { Button } from "@prooflix/ui/components/ui/button"
 import { Input } from "@prooflix/ui/components/ui/input"
-import type { FlowStep, FlowStepKind, ParameterSpec, SearchFlowStep, StepCatalog } from "@/lib/types"
+import { methodLook, type IngestionMethod } from "@/components/ingestion-steps"
+import type { FlowStep, FlowStepKind, IngestFlowStep, ParameterSpec, SearchFlowStep, StepCatalog } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 export const selectClass =
@@ -37,10 +38,28 @@ export const KIND: Record<FlowStepKind, { label: string; icon: typeof Database; 
   },
 }
 
-export function KindIcon({ kind, className }: { kind: FlowStepKind; className?: string }) {
-  const Icon = KIND[kind].icon
+/** The Ingestion card each method of an Ingest step matches. */
+export const INGEST_METHOD: Record<IngestFlowStep["method"], IngestionMethod> = {
+  query: "database",
+  cdc: "cdc",
+  stream: "kafka",
+  files: "cloud",
+  folder: "folder",
+}
+
+/** A step's look: an Ingest step takes its method's name, icon and colour, the others their kind's. */
+export function stepLook(step: FlowStep): (typeof KIND)[FlowStepKind] {
+  if (step.kind !== "ingest") return KIND[step.kind]
+  const m = methodLook(INGEST_METHOD[step.method])
+  return { label: m.title, icon: m.icon, tone: m.tile, edge: m.edge }
+}
+
+/** A step kind's icon, or with `step` the step's own (an Ingest step's method). */
+export function KindIcon({ kind, step, className }: { kind: FlowStepKind; step?: FlowStep; className?: string }) {
+  const look = step ? stepLook(step) : KIND[kind]
+  const Icon = look.icon
   return (
-    <span className={cn("flex size-7 shrink-0 items-center justify-center rounded-md", KIND[kind].tone, className)}>
+    <span className={cn("flex size-7 shrink-0 items-center justify-center rounded-md", look.tone, className)}>
       <Icon className="size-4" />
     </span>
   )
@@ -432,11 +451,14 @@ export function fullSpec(p: unknown): ParameterSpec {
 
 /** One line about a step, for its card. */
 export function stepDetail(step: FlowStep): string {
+  if (step.kind === "ingest" && step.method === "folder") {
+    const n = step.tables.length
+    return `${step.pipeline || "no pipeline"} · ${n ? `${n} table${n === 1 ? "" : "s"}` : "every table"}`
+  }
   if (step.kind === "ingest") {
     const n = step.tables.length
     const what = step.method === "stream" ? "topic" : step.method === "files" ? "folder" : "table"
-    const method = { query: "query", cdc: "CDC", stream: "Kafka", files: "cloud storage" }[step.method]
-    return `${step.connection || "no connection"} · ${method} · ${n} ${what}${n === 1 ? "" : "s"}`
+    return `${step.connection || "no connection"} · ${n} ${what}${n === 1 ? "" : "s"}`
   }
   if (step.kind === "code") return step.entrypoint || "choose a function"
   if (step.kind === "search")

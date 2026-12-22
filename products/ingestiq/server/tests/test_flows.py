@@ -329,3 +329,71 @@ def test_rebuild_fast_search_steps(tmp_path: Path):
         assert refused in c.post("/api/ingestion/flows/other/preview", json={"steps": [step]}).json()["errors"][0]
         assert c.post("/api/ingestion/flows/idx/runs", json={}).status_code == 403
         assert c.delete("/api/ingestion/flows/idx").status_code == 403
+
+
+BRONZE = ("name: Bronze\nparameters:\n  source_dir: source\n  file_format: avro\n"
+          "  tables: {type: list, default: []}\n  from_date: {type: date}\n"
+          "tasks:\n  - key: ingest\n    type: shell\n    command: echo read\n")
+FOLDER = {"kind": "ingest", "key": "ingest_folder", "method": "folder", "pipeline": "bronze",
+          "tables": [{"source": "accounts", "target": "accounts"}, {"source": "cities", "target": "cities"}]}
+
+
+def test_shared_folder_steps(client):
+    c, ws = client
+    (ws / "pipelines" / "bronze.yaml").write_text(BRONZE)
+    readers = c.get("/api/ingestion/step-catalog").json()["folder_readers"]
+    assert readers == [{"id": "bronze", "name": "Bronze", "source_dir": "source", "file_format": "avro"}]
+
+    r = c.put("/api/ingestion/flows/folders", json={"steps": [FOLDER, CODE | {"arguments": {"run_date": "2026-01-01"}}]})
+    assert r.status_code == 201, r.text
+    task = yaml.safe_load((ws / "pipelines" / "folders.yaml").read_text())["tasks"][0]
+    assert task == {"key": "ingest_folder", "type": "pipeline", "pipeline": "bronze",
+                    "parameters": {"tables": ["accounts", "cities"]}}
+    step = c.get("/api/ingestion/flows/folders").json()["steps"][0]
+    assert (step["kind"], step["method"], step["pipeline"], step["connection"]) == ("ingest", "folder", "bronze", "")
+    assert [t["target"] for t in step["tables"]] == ["accounts", "cities"]
+    run = _wait(c, c.post("/api/ingestion/flows/folders/runs", json={}).json()["id"])
+    assert run["status"] == "SUCCEEDED", run
+
+    # no sub-folder chosen: all of them, new ones included
+    assert c.put("/api/ingestion/flows/folders", json={"steps": [{**FOLDER, "tables": []}]}).status_code == 200
+    assert yaml.safe_load((ws / "pipelines" / "folders.yaml").read_text())["tasks"][0]["parameters"] == {}
+    assert c.get("/api/ingestion/flows/folders").json()["steps"][0]["tables"] == []
+
+    # its tables are bronze tables like any other ingest step's
+    assert c.put("/api/ingestion/flows/folders", json={"steps": [FOLDER]}).status_code == 200
+    r = c.put("/api/ingestion/flows/again", json={"steps": [{**FOLDER, "key": "again"}]})
+    assert r.status_code == 409 and "The flow folders already writes bronze.accounts" in r.text
+
+    # a Run pipeline step of Bronze that sets more than the tables stays one
+    run_pipe = {"kind": "pipeline", "key": "redo", "pipeline": "bronze", "parameters": {"from_date": "2026-01-01"}}
+    assert c.put("/api/ingestion/flows/redo", json={"steps": [run_pipe]}).status_code == 201
+    assert c.get("/api/ingestion/flows/redo").json()["steps"][0]["kind"] == "pipeline"
+
+
+@pytest.mark.parametrize("change, message", [
+    ({"pipeline": "silver_accounts"}, "doesn't read the shared folder"),
+    ({"pipeline": None}, "choose the pipeline that reads the shared folder"),
+    ({"connection": "bankdb"}, "reads no connection"),
+    ({"tables": [{"source": "Bad-Name", "target": "x"}]}, "can't be a bronze table name"),
+])
+def test_bad_shared_folder_steps(client, change, message):
+    c, ws = client
+    (ws / "pipelines" / "bronze.yaml").write_text(BRONZE)
+    r = c.put("/api/ingestion/flows/bad", json={"steps": [{**FOLDER, **change}]})
+    assert r.status_code == 422 and message in r.text, r.text
+
+
+def test_shared_folder_steps_need_only_the_ingestion_tab(tmp_path: Path):
+    ws = _workspace(tmp_path)
+    (ws / "pipelines" / "bronze.yaml").write_text(BRONZE)
+    settings = Settings(workspace=ws, home=tmp_path / "home", scheduler=False, catalog=tmp_path / "catalog", auth=True)
+    with TestClient(create_app(settings)) as c:
+        c.post("/api/auth/setup", json={"username": "boss", "password": GOOD})
+        c.post("/api/users", json={"username": "ing", "password": GOOD, "tabs": ["ingestion"]})
+        c.post("/api/auth/logout")
+        c.post("/api/auth/login", json={"username": "ing", "password": GOOD})
+        assert [r["id"] for r in c.get("/api/ingestion/step-catalog").json()["folder_readers"]] == ["bronze"]
+        assert c.put("/api/ingestion/flows/mine", json={"steps": [FOLDER]}).status_code == 201
+        assert c.post("/api/ingestion/flows/mine/runs", json={}).status_code == 202
+        assert c.delete("/api/ingestion/flows/mine").status_code == 204
