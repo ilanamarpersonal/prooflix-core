@@ -30,7 +30,7 @@ export const router = createBrowserRouter(
           productId="ingestiq"
           useCommands={useIngestiqCommands}
           useBusy={useIngestiqBusy}
-          alwaysHome={["pipelines"]}
+          alwaysHome={["pipelines", "ingestion"]}
           screenKey={screenKey}
         />
       ),

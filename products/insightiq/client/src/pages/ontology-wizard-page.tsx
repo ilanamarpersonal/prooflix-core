@@ -139,6 +139,7 @@ export function OntologyWizardPage() {
     }
   }, [loaded.data, def, params])
 
+  const admin = !!useObjectsStatus().data?.admin
   const original = loaded.data?.published?.type ?? null
   const publishedModified = loaded.data?.published?.modified ?? null
   const stepId: StepId = STEPS[step]!.id
@@ -226,7 +227,9 @@ export function OntologyWizardPage() {
             if (def && def.source.table === src.table) return
             if (def && !window.confirm("Start again from this table? Properties and links set so far are replaced."))
               return
-            setDef(draftFrom(src))
+            // a new type starts open to AI Assist when an admin makes it (only they can publish it so);
+            // another table keeps the choice made so far
+            setDef({ ...draftFrom(src), ai: def ? !!def.ai : admin })
           }}
           checks={stepChecks}
           checking={checks.isFetching}

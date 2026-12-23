@@ -462,8 +462,8 @@ Not built: graph analytics beyond what the computed SQL expresses.
   on hover, switches kind without asking again (the chart morphs), shows the numbers as a table and
   downloads as PNG. `show_chart` is not offered over MCP.
 - **Only types an admin opens**: the wizard's Access step has *Open to AI Assist* (`ai: true` in the
-  definition); only an admin can turn it on (publishing it otherwise answers `403`). Other types don't
-  exist for the tools.
+  definition); only an admin can turn it on (publishing it otherwise answers `403`). It starts on in a
+  type an admin creates, and off in anyone else's. Types it is off for don't exist for the tools.
 - **As the user sees it, sensitive never**: the tools run with the asking user's access (types,
   row rules, links), and sensitive properties are always `••••` for Claude, even when the user is an
   admin, and can't be filtered on.

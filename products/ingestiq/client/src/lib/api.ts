@@ -287,10 +287,17 @@ const isActive = (r?: { status: Run["status"] }) => !!r && !TERMINAL_STATUSES.in
 const anyActive = (tree?: RunTree): boolean => !!tree && (isActive(tree) || tree.children.some(anyActive))
 
 // ---------------------------------------------------------------- query hooks
-export const usePipelines = () => useQuery({ queryKey: ["pipelines"], queryFn: api.listPipelines })
+/** Refreshed on a timer: each pipeline's next scheduled run moves on as its schedule fires */
+export const usePipelines = () =>
+  useQuery({ queryKey: ["pipelines"], queryFn: api.listPipelines, refetchInterval: 10_000 })
 
 export const usePipeline = (id: string) =>
-  useQuery({ queryKey: ["pipelines", id], queryFn: () => api.getPipeline(id), enabled: !!id })
+  useQuery({
+    queryKey: ["pipelines", id],
+    queryFn: () => api.getPipeline(id),
+    enabled: !!id,
+    refetchInterval: (q) => (q.state.data?.schedule?.enabled ? 10_000 : false), // its next and last scheduled run
+  })
 
 // under ["pipelines"] so saving a pipeline refreshes it
 export const useTaskCode = (id: string, task: string | null) =>

@@ -47,7 +47,8 @@ export function PipelineDetailPage() {
   if (isLoading) return <Skeleton className="h-96 w-full" />
   // The pipeline was removed from the workspace: show the list (empty if none are left).
   if (error instanceof ApiError && error.status === 404) return <Navigate to="/pipelines" replace />
-  if (error || !pipeline) return <ErrorAlert title="Could not load pipeline" error={error} />
+  // (a failed background refresh keeps what is on screen)
+  if (!pipeline) return <ErrorAlert title="Could not load pipeline" error={error} />
 
   // newest run started from this pipeline (not as a sub-run of another one)
   const latest = runs.data?.find((r) => r.pipeline === pipeline.id && r.depth === 0) ?? runs.data?.[0]
