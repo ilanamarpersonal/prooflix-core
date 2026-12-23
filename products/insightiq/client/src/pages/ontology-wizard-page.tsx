@@ -419,7 +419,7 @@ function PreviewCard({ def, asUser }: { def: ObjectType; asUser?: string }) {
   const obj = preview.data?.objects[0]
   if (asUser && preview.data && !preview.data.visible)
     return (
-      <Card className="h-fit @3xl/main:sticky @3xl/main:top-4">
+      <Card className="h-fit min-w-0 @3xl/main:sticky @3xl/main:top-4">
         <CardContent className="grid justify-items-center gap-2 py-10 text-center">
           <Lock className="text-muted-foreground size-8" />
           <div className="font-semibold">
@@ -430,7 +430,7 @@ function PreviewCard({ def, asUser }: { def: ObjectType; asUser?: string }) {
       </Card>
     )
   return (
-    <Card className="h-fit @3xl/main:sticky @3xl/main:top-4">
+    <Card className="h-fit min-w-0 @3xl/main:sticky @3xl/main:top-4">
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-sm">
           Preview object {preview.isFetching && <Loader2 className="text-muted-foreground size-4 animate-spin" />}
@@ -439,7 +439,7 @@ function PreviewCard({ def, asUser }: { def: ObjectType; asUser?: string }) {
           {asUser ? `as ${asUser} sees it` : "one sample, after the row rules"}
         </p>
       </CardHeader>
-      <CardContent className="grid gap-3">
+      <CardContent className="grid grid-cols-1 gap-3">
         {preview.error ? (
           <ErrorAlert title="No preview" error={preview.error} />
         ) : !obj ? (
@@ -458,11 +458,11 @@ function PreviewCard({ def, asUser }: { def: ObjectType; asUser?: string }) {
                 </div>
               </div>
             </div>
-            <dl className="grid gap-1.5 text-sm">
+            <dl className="grid grid-cols-1 gap-1.5 text-sm">
               {def.properties.map((p) => (
                 <div key={p.api_name} className="flex justify-between gap-3 border-b pb-1.5 last:border-0">
-                  <dt className="text-muted-foreground truncate font-mono text-xs">{p.api_name}</dt>
-                  <dd className="truncate text-right">
+                  <dt className="text-muted-foreground max-w-1/2 shrink-0 truncate font-mono text-xs">{p.api_name}</dt>
+                  <dd className="truncate text-right" title={show(obj.properties[p.api_name])}>
                     {show(obj.properties[p.api_name])}
                     {p.unit && <span className="text-muted-foreground ml-1 text-xs">{p.unit}</span>}
                   </dd>
@@ -574,7 +574,7 @@ function SourceStep({
         )}
         {def && <ChecksCard checks={checks} checking={checking} />}
       </div>
-      <Card className="h-fit">
+      <Card className="h-fit min-w-0">
         <CardHeader>
           <CardTitle className="text-sm">Preview</CardTitle>
           <p className="text-muted-foreground text-xs">
@@ -582,8 +582,8 @@ function SourceStep({
           </p>
         </CardHeader>
         {chosen && (
-          <CardContent className="grid gap-4">
-            <ul className="grid gap-1">
+          <CardContent className="grid grid-cols-1 gap-4">
+            <ul className="grid grid-cols-1 gap-1">
               {chosen.columns.map((c) => (
                 <li key={c.name} className="bg-muted/40 flex justify-between gap-2 rounded px-2 py-1 font-mono text-xs">
                   <span className="truncate font-medium">{c.name}</span>
@@ -596,11 +596,11 @@ function SourceStep({
                 <div className="text-muted-foreground mb-1 text-xs font-semibold tracking-wide uppercase">
                   Sample objects
                 </div>
-                <ul className="grid gap-1 text-sm">
+                <ul className="grid grid-cols-1 gap-1 text-sm">
                   {preview.data.objects.map((o, i) => (
                     <li key={i} className="flex justify-between gap-2">
                       <span className="truncate">{show(o.title)}</span>
-                      <span className="text-muted-foreground font-mono text-xs">{o.pk}</span>
+                      <span className="text-muted-foreground truncate font-mono text-xs">{o.pk}</span>
                     </li>
                   ))}
                 </ul>
@@ -890,7 +890,7 @@ function PropertiesStep({ def, update, result, checking }: StepProps) {
   const fixed = (p: Property) =>
     p.api_name === def.primary_key || p.api_name === def.title || def.links.some((l) => l.from_property === p.api_name)
   return (
-    <div className="grid gap-4">
+    <div className="grid grid-cols-1 gap-4">
       <Card>
         <CardHeader>
           <CardTitle className="flex flex-wrap items-center gap-2 text-sm">
