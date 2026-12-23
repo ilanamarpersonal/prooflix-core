@@ -86,6 +86,7 @@ QUALIFY row_number() OVER (PARTITION BY cst_id ORDER BY _ingested_at DESC) = 1  
 
 - **Filter**: one boolean expression on the source's columns, validated
   (one expression, only the source's columns, run with no rows first).
+  The wizard offers examples made from the table's own columns (`NOT _deleted`, `country = 'value'`).
 - **Latest per key**: an ordering column (a timestamp, a sequence or a version) and a
   direction. Ties are reported as a problem, because they make an object change at random.
 - **Casts**: per property, with `TRY_CAST`, and the number of values that fail is shown.

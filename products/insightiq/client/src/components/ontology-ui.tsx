@@ -141,6 +141,50 @@ export const typeName = (table: string) => {
 const PERSONAL = /(national|id_?num|passport|ssn|phone|mobile|e_?mail|birth|address|iban|card_?n)/i
 export const ORDERING = /(_ingested_at|ingest|updated_at|_commit_version|modified|_ts$|timestamp|loaded_at)/i
 
+export interface FilterExample {
+  filter: string
+  what: string
+}
+
+/** Words the server refuses in a filter, or that SQL reads as its own: no example uses a column named like that. */
+const RESERVED =
+  /^(select|from|join|union|with|attach|copy|pragma|install|load|export|import|call|query|glob|order|group|end|desc|asc|case|when|then|else|and|or|not|in|is|null|true|false|limit|table|column|default|check|all|any|user|using|where|on|to|as)$/i
+
+/** Row filters that work on this table: its own columns, chosen by name and type. 'value' is there to replace. */
+export function filterExamples(columns: SourceTable["columns"]): FilterExample[] {
+  const usable = columns.filter((c) => /^[a-z_]\w*$/i.test(c.name) && !RESERVED.test(c.name))
+  const is = (type: RegExp) => (c: SourceTable["columns"][number]) => type.test(c.type)
+  const text = usable.filter(is(/^(varchar|string|text|char)/i))
+  const own = usable.filter((c) => !c.name.startsWith("_"))
+  const flag = (name: RegExp) => usable.find((c) => name.test(c.name) && is(/^bool/i)(c))?.name
+
+  const deleted = flag(/^_{0,2}(is_)?deleted$/i)
+  const op = text.find((c) => /^_{1,2}op$/i.test(c.name))?.name
+  const current = flag(/^_{0,2}(is_)?current$/i)
+  const group = text.find((c) =>
+    /(country|city|status|state|type|category|segment|currency|region|branch)/i.test(c.name),
+  )
+  const date = own.find(is(/^(date|timestamp)/i))?.name
+  const amount = own.find(
+    (c) =>
+      is(/^(decimal|double|float|real|\w*int)/i)(c) &&
+      /(amount|amt|balance|total|price|quantity|qty|limit)/i.test(c.name),
+  )?.name
+  const filled =
+    own.find((c) => /(e_?mail|phone|mobile)/i.test(c.name)) ?? own.find((c) => c !== group && !/(^|_)id$/i.test(c.name))
+
+  const out: (FilterExample | false)[] = [
+    !!deleted && { filter: `NOT ${deleted}`, what: "leave out rows deleted in the source" },
+    !!op && { filter: `${op} <> 'D'`, what: "leave out delete records" },
+    !!current && { filter: current, what: "only the current version of each record" },
+    !!group && { filter: `${group.name} = 'value'`, what: "only one value: replace value" },
+    !!date && { filter: `${date} >= '${new Date().getFullYear()}-01-01'`, what: "only from this date on" },
+    !!amount && { filter: `${amount} > 0`, what: "only above a number" },
+    !!filled && { filter: `${filled.name} IS NOT NULL`, what: "only rows where it is filled in" },
+  ]
+  return out.filter((x) => x !== false).slice(0, 5)
+}
+
 /** A complete first draft from a table: every column a property, a guessed key and title. */
 export function draftFrom(src: SourceTable): ObjectType {
   const cols = src.columns.map((c) => c.name)

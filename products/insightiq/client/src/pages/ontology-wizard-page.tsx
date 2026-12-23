@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from "react"
+import { Fragment, useEffect, useRef, useState } from "react"
 import { Link as RouterLink, useNavigate, useParams, useSearchParams } from "react-router"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
@@ -38,6 +38,7 @@ import {
   CheckList,
   draftFrom,
   fieldName,
+  filterExamples,
   LayerBadge,
   ORDERING,
   suggestLinks,
@@ -622,7 +623,7 @@ interface StepProps {
 
 function Field({ label, children, hint }: { label: string; children: React.ReactNode; hint?: string }) {
   return (
-    <label className="grid gap-1.5 text-sm">
+    <label className="grid content-start gap-1.5 text-sm">
       <span className="font-medium">{label}</span>
       {children}
       {hint && <span className="text-muted-foreground text-xs">{hint}</span>}
@@ -632,13 +633,30 @@ function Field({ label, children, hint }: { label: string; children: React.React
 
 function IdentityStep({ def, update, result, checking }: StepProps) {
   const sources = useSources()
-  const columns = sources.data?.find((s) => s.table === def.source.table)?.columns.map((c) => c.name) ?? []
+  const sourceColumns = sources.data?.find((s) => s.table === def.source.table)?.columns ?? []
+  const columns = sourceColumns.map((c) => c.name)
+  const examples = filterExamples(sourceColumns)
+  const filterBox = useRef<HTMLInputElement>(null)
   const rows = def.source.rows ?? {}
   const latestOn = !!rows.latest_by
   const suggested = columns.filter((c) => ORDERING.test(c))
   const checks = result?.checks.filter((c) => c.step === "identity") ?? []
   const setRows = (patch: Partial<NonNullable<ObjectType["source"]["rows"]>>) =>
     update((d) => ({ ...d, source: { ...d.source, rows: { ...d.source.rows, ...patch } } }))
+  /** Fills the empty filter with an example, or adds it to what is there; its 'value' is selected, to type over. */
+  const applyExample = (example: string) => {
+    const now = rows.filter?.trim()
+    const next = !now || examples.some((x) => x.filter === now) ? example : `(${now}) AND ${example}`
+    setRows({ filter: next })
+    requestAnimationFrame(() => {
+      const el = filterBox.current
+      if (!el) return
+      el.focus()
+      const at = next.lastIndexOf("'value'")
+      if (at >= 0) el.setSelectionRange(at + 1, at + 6)
+      else el.setSelectionRange(next.length, next.length)
+    })
+  }
   const stats = result?.stats
   const needRules = (stats?.before?.duplicate_keys ?? 0) > 0
   return (
@@ -703,15 +721,39 @@ function IdentityStep({ def, update, result, checking }: StepProps) {
             </CardTitle>
           </CardHeader>
           <CardContent className="grid gap-4 @xl/main:grid-cols-2">
-            <Field label="Filter" hint="One condition on the table's columns, e.g. _op <> 'D' or is_current">
-              <Input
-                className="font-mono"
-                value={rows.filter ?? ""}
-                placeholder="no filter"
-                onChange={(e) => setRows({ filter: e.target.value || null })}
-              />
-            </Field>
-            <div className="grid gap-1.5 text-sm">
+            <div className="grid content-start gap-3">
+              <Field label="Filter" hint="Keeps the rows that match this condition. Empty: every row.">
+                <Input
+                  ref={filterBox}
+                  className="font-mono"
+                  value={rows.filter ?? ""}
+                  placeholder="no filter"
+                  onChange={(e) => setRows({ filter: e.target.value || null })}
+                />
+              </Field>
+              {examples.length > 0 && (
+                <div className="grid gap-1.5 text-xs">
+                  <span className="text-muted-foreground">
+                    Examples for this table (click to use; a filter you wrote is kept, joined with AND):
+                  </span>
+                  <ul className="grid gap-1.5">
+                    {examples.map((x) => (
+                      <li key={x.filter} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <button
+                          type="button"
+                          onClick={() => applyExample(x.filter)}
+                          className="rounded-full bg-violet-500/10 px-2 py-0.5 text-left font-mono text-violet-700 hover:bg-violet-500/20 dark:text-violet-300"
+                        >
+                          {x.filter}
+                        </button>
+                        <span className="text-muted-foreground">{x.what}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+            <div className="grid content-start gap-1.5 text-sm">
               <span className="font-medium">Latest row per key</span>
               <div className="flex gap-2">
                 <button
