@@ -4,6 +4,7 @@ import { CheckCircle2, Pencil, Play, Plug, Plus, Trash2, TriangleAlert, XCircle 
 
 import { ConnectionForm, Field, slug } from "@/components/connection-form"
 import { DbIcon } from "@/components/db-icon"
+import { NextRun } from "@/components/next-run"
 import { activeRunsByPipeline } from "@/components/running-badge"
 import { StatusBadge } from "@/components/status-badge"
 import { StopButton } from "@/components/stop-button"
@@ -563,6 +564,7 @@ function ExportList({
   onEdit: (id: string | null) => void
 }) {
   const runs = useRuns({ rootOnly: true, limit: 200 })
+  const { refetch: refresh } = useDbExports()
   const active = activeRunsByPipeline(runs.data)
   const run = useRunDbExport()
   const remove = useDeleteDbExport()
@@ -576,9 +578,9 @@ function ExportList({
         <TableHeader>
           <TableRow>
             <TableHead>Export</TableHead>
-            <TableHead>Tables</TableHead>
             <TableHead>Schedule</TableHead>
             <TableHead>Last run</TableHead>
+            <TableHead>Next run</TableHead>
             <TableHead className="w-0" />
           </TableRow>
         </TableHeader>
@@ -592,22 +594,8 @@ function ExportList({
                   {e.name}
                   {e.errors.length > 0 && <p className="text-destructive text-xs">{e.errors.join("; ")}</p>}
                 </TableCell>
-                <TableCell className="font-mono text-xs whitespace-normal">
-                  {e.tables.slice(0, 5).map((t) => (
-                    <p key={t.source}>
-                      {t.source} → {e.connection}: {t.schema}.{t.table}{" "}
-                      <span className="text-muted-foreground font-sans">
-                        ({t.mode === "merge" ? `merge by ${t.keys?.join(", ")}` : "overwrite"})
-                      </span>
-                    </p>
-                  ))}
-                  {e.tables.length > 5 && <p>and {plural(e.tables.length - 5, "more table")}</p>}
-                </TableCell>
                 <TableCell className="text-sm whitespace-normal">
                   {!e.schedule ? "By hand" : `${describeCron(e.schedule.cron)}${e.schedule.enabled ? "" : " (paused)"}`}
-                  {e.schedule?.next_run && (
-                    <p className="text-muted-foreground text-xs">Next: {formatDateTime(e.schedule.next_run)}</p>
-                  )}
                 </TableCell>
                 <TableCell className="max-w-80 text-xs whitespace-normal">
                   {!last ? (
@@ -626,6 +614,13 @@ function ExportList({
                       </span>
                       {error && <p className="text-destructive mt-1 line-clamp-3 break-words">{error}</p>}
                     </>
+                  )}
+                </TableCell>
+                <TableCell className="text-xs">
+                  {e.schedule?.next_run ? (
+                    <NextRun at={e.schedule.next_run} onDue={refresh} />
+                  ) : (
+                    <span className="text-muted-foreground">{e.schedule ? "Paused" : "When you click Run"}</span>
                   )}
                 </TableCell>
                 <TableCell>

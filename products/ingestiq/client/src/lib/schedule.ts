@@ -155,3 +155,22 @@ export function timeZones(): string[] {
   }
   return [...new Set(["UTC", local, ...all].filter(Boolean))]
 }
+
+/** A time, with its day unless that is today. */
+export function timeAt(iso: string) {
+  const d = new Date(iso)
+  const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" })
+  if (d.toDateString() === new Date().toDateString()) return time
+  return `${d.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`
+}
+
+/** How long until a time: "in 40 s", "in 12 min", "in 3 h", "in 2 days". */
+export function timeUntil(iso: string) {
+  const s = Math.max(0, Math.round((new Date(iso).getTime() - Date.now()) / 1000))
+  if (s < 1) return "now"
+  if (s < 60) return `in ${s} s`
+  const min = Math.round(s / 60)
+  if (min < 60) return `in ${min} min`
+  const h = Math.round(min / 60)
+  return h < 48 ? `in ${h} h` : `in ${Math.round(h / 24)} days`
+}
