@@ -49,7 +49,6 @@ import type {
   SavedApp,
 } from "@/lib/types"
 import { cn, formatDateTime } from "@/lib/utils"
-import { ObjectAssistPanel } from "@/components/object-assist-panel"
 
 const DB_NEEDED =
   "Apps are saved in the object model's database: set PROOFLIX_DATABASE_URL in Settings & Management → System."
@@ -82,7 +81,6 @@ export function AppsPage() {
   const apps = useApps()
   return (
     <div>
-      <ObjectAssistPanel />
       <PageHeader
         title="Studio"
         description="Pages built without code on your objects: tables, numbers, charts, filters and notes on a grid you arrange. Everyone who opens an app sees the data their own access allows."
@@ -199,7 +197,6 @@ export function AppViewPage() {
   const canOpen = useCanOpenObjects()
   return (
     <div>
-      <ObjectAssistPanel />
       <PageHeader
         title={app.data?.name ?? "App"}
         description={app.data?.description || undefined}

@@ -30,7 +30,6 @@ import { Filters, selectClass } from "@/components/set-filters"
 import { api, exportFileUrl, useExports, useObjectTypes, useSets } from "@/lib/api"
 import type { ObjectSetDef, PublishedType, SavedSet, SetResult } from "@/lib/types"
 import { cn, formatDateTime } from "@/lib/utils"
-import { ObjectAssistPanel } from "@/components/object-assist-panel"
 
 /** The tabs of the Objects screen: search, object sets, proposals from AI apps, and connecting one. */
 export function ObjectsNav({ active }: { active: "search" | "sets" | "proposals" | "connect" }) {
@@ -168,7 +167,6 @@ export function SetsPage() {
 
   return (
     <div>
-      <ObjectAssistPanel />
       <PageHeader
         title="Object sets"
         description="Questions built step by step: start from a type, filter, then follow links (search around). Run them on the current data, save and share them, export big results."

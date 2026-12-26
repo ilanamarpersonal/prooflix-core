@@ -446,8 +446,8 @@ Not built: graph analytics beyond what the computed SQL expresses.
 
 ## 16. Phase E: what is built
 
-- **AI Assist on the Objects screens** (search, an object's page, object sets): the AI Assist panel
-  becomes a chat about objects ("which customers in Haifa have accounts over 20,000?"), and the top
+- **AI Assist on every InsightIQ screen** (one panel, placed by the router's `Screens`, so a new
+  screen has it too): the AI Assist panel is a chat about objects ("which customers in Haifa have accounts over 20,000?"), and the top
   bar's *Ask AI Assist…* box asks it. Claude answers with eight tools over the Object API:
   `list_object_types`, `search_objects`, `get_object`, `list_links`, `run_object_set` (counts per
   step and the first objects), `aggregate_objects`, `show_chart` and `propose_action`. On an object's

@@ -65,7 +65,6 @@ import { groupChoices, SetPicker } from "@/pages/apps-page"
 import { GuardActivity } from "@/components/guard-activity"
 import { NextCheck, StateBadge, useGuardLive } from "@/components/guard-live"
 import { RunCurrentDialog, runsOnCurrent } from "@/components/run-current"
-import { ObjectAssistPanel } from "@/components/object-assist-panel"
 import { useFitToWindow } from "@/lib/use-fit-to-window"
 
 const DEFAULT_SCHEDULE = "*/5 * * * *"
@@ -260,7 +259,6 @@ export function EntityGuardPage({ view = "guards" }: { view?: "guards" | "activi
   const guards = list.data?.automations ?? []
   return (
     <div>
-      <ObjectAssistPanel />
       <PageHeader
         title="Entity Guard"
         description={INTRO}
@@ -423,7 +421,6 @@ export function GuardPage({ view }: { view: "settings" | "checks" | "activity" }
   }
   return (
     <div>
-      <ObjectAssistPanel />
       <PageHeader
         title={a?.name ?? "Guard"}
         description={a?.description || undefined}

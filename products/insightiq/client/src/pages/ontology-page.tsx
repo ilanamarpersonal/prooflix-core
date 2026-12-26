@@ -30,7 +30,6 @@ import { metricWords, shownAs } from "@/lib/metric-words"
 import { api, ApiError, useIndexStatus, useObjectsStatus, useOntologyTypes } from "@/lib/api"
 import type { IndexJob, Metric, ObjectType } from "@/lib/types"
 import { cn, formatDateTime } from "@/lib/utils"
-import { ObjectAssistPanel } from "@/components/object-assist-panel"
 
 interface Node {
   type: ObjectType
@@ -112,7 +111,6 @@ export function OntologyPage() {
 
   return (
     <div>
-      <ObjectAssistPanel />
       <PageHeader
         title="Object Model"
         description="Business objects on top of the catalog's tables, in any layer: bronze, silver or gold. Build an object type step by step, check it against the data, then publish it for the Objects tab and AI Assist."

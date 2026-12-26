@@ -13,14 +13,15 @@ import {
   Wrench,
   X,
 } from "lucide-react"
-import { Link, useNavigate } from "react-router"
+import { Link, useLocation, useNavigate } from "react-router"
 import { useQueryClient } from "@tanstack/react-query"
 
-import { AiAssistHeader, AiAssistSlot, useAiAssistDock } from "@prooflix/ui/ai-assist/dock"
+import { AiAssistHeader, AiAssistSlot, ScreenErrorOffer, useAiAssistDock } from "@prooflix/ui/ai-assist/dock"
 import { AiAssistIcon } from "@prooflix/ui/ai-assist/icon"
 import { useAuthStatus } from "@prooflix/ui/auth/api"
 import { DataChart } from "@prooflix/ui/app/data-chart"
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
+import { useCurrentSection } from "@prooflix/ui/app/sections"
 import { productHref } from "@prooflix/ui/lib/products"
 import { Button } from "@prooflix/ui/components/ui/button"
 import { Card } from "@prooflix/ui/components/ui/card"
@@ -49,7 +50,7 @@ interface Turn {
   calls: number
 }
 
-// the conversation outlives moving between the Objects screens (each mounts its own panel)
+// the conversation outlives the panel (it is unmounted for a screen the user has no access to)
 let turns: Turn[] = []
 const listeners = new Set<() => void>()
 const store = {
@@ -230,8 +231,8 @@ function studioWidget(c: AssistChart, q: AssistQuery): AppWidget {
 }
 
 /**
- * AI Assist on InsightIQ's screens (Objects, Object sets, Object Model, Studio, Entity Guard): questions about objects, answered by Claude with tools that read the
- * Object API as the signed-in user. Only types an admin opened to AI Assist are used, sensitive values are
+ * AI Assist on every InsightIQ screen (the router puts it there): questions about objects, answered by Claude with
+ * tools that read the Object API as the signed-in user. Only types an admin opened to AI Assist are used, sensitive values are
  * never sent, and actions are only proposed: the user applies them here.
  */
 /** Properties worth counting by: categories, not keys or amounts (most types say only "auto", so by name). */
@@ -273,7 +274,12 @@ export function dataSuggestions(open: PublishedType[], object?: { type: string; 
   return out.slice(0, 3)
 }
 
-export function ObjectAssistPanel({ context, object }: { context?: string; object?: { type: string; pk: string } }) {
+export function ObjectAssistPanel({ object }: { object?: { type: string; pk: string } }) {
+  const section = useCurrentSection()
+  const { pathname } = useLocation()
+  const screen = section ? `${section.label} (${pathname})` : pathname
+  // what the user is looking at, so "this customer" or "this screen" means something
+  const context = object ? `the ${object.type} object with key ${object.pk}` : screen
   const dock = useAiAssistDock()
   const ready = dock.ready
   const types = useObjectTypes()
@@ -322,7 +328,7 @@ export function ObjectAssistPanel({ context, object }: { context?: string; objec
     ask.reset()
     setStopped("Stopped. Edit the question or ask again.")
   }
-  useEffect(() => () => asking.current?.abort(), []) // leaving the screen stops the question too
+  useEffect(() => () => asking.current?.abort(), []) // leaving InsightIQ stops the question too
 
   useEffect(() => {
     if (history.length || ask.isPending) end.current?.scrollIntoView({ block: "nearest", behavior: "smooth" })
@@ -331,8 +337,7 @@ export function ObjectAssistPanel({ context, object }: { context?: string; objec
   const send = (text: string) => {
     const q = text.trim()
     if (!q || ask.isPending) return
-    // what the user is looking at, so "this customer" means something
-    const full = context ? `(On screen: ${context})\n${q}` : q
+    const full = `(On screen: ${context})\n${q}`
     const controller = new AbortController()
     asking.current = controller
     setStopped(null)
@@ -400,6 +405,8 @@ export function ObjectAssistPanel({ context, object }: { context?: string; objec
     }
   }
 
+  // the user can't read objects (a Studio-only account): leave the dock to the general chat
+  if (types.error && !types.data) return null
   return (
     <AiAssistSlot>
       {/* overflow-clip (not -hidden): clips to the corners without becoming the scroller, so the question box
@@ -407,6 +414,7 @@ export function ObjectAssistPanel({ context, object }: { context?: string; objec
       <Card aria-label="AI Assist" className="flex flex-[1_0_auto] flex-col gap-0 overflow-clip py-0">
         <AiAssistHeader onClose={() => dock.setOpen(false)} />
         <div className="flex flex-1 flex-col gap-4 p-3 text-sm">
+          {ready && <ScreenErrorOffer page={screen} />}
           {!ready ? (
             <div className="grid gap-2">
               <p>AI Assist answers questions about your objects, but it isn't set up yet.</p>

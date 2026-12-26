@@ -81,7 +81,20 @@ propose_action: the user sees the proposal and decides whether to apply it.
 sees each source's query and can open the objects behind it. After a number taken from one, cite it as [Q1], \
 for example "59 accounts [Q1]". Never cite a source for a number you didn't get from it.
 - Answer briefly and plainly. Say how you found the answer when it matters (for example "of the 7 \
-accounts, 2 had ..."). If the tools can't answer it, say what is missing."""
+accounts, 2 had ..."). If the tools can't answer it, say what is missing.
+
+A question starts with the screen the user is on. Questions about using InsightIQ ("how do I ...", "what does \
+this screen do") need no tools: answer briefly from this list, and say so when it doesn't cover the question; \
+don't invent settings or steps.
+- Object Model: the object types, their properties, links, actions and access; edited in a wizard, then published.
+- Lineage: which tables and pipelines feed an object type, and what uses it.
+- Objects: Search, by name or key; Object sets, filters on any property and links, saved, shared and exported; \
+Proposals, actions that AI apps outside Prooflix proposed, applied or dismissed by the user; Connect an AI app, \
+tokens for those apps.
+- Studio: pages with tables, charts and numbers on objects, built without code.
+- Smart Fields & Actions: functions that compute a value for an object, and actions that change one.
+- Entity Guard: watches a set of objects and notifies or runs an action when objects enter it, leave it or \
+change; its Activity shows what it did."""
 
 _FILTER = {
     "type": "object",

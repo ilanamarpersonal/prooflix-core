@@ -14,7 +14,6 @@ import { LayerBadge, show, TypeAvatar, useDebounced } from "@/components/ontolog
 import { useLinked, useObject, useObjectTypes, useSearch, useSuggest } from "@/lib/api"
 import type { Action, ObjectFunction, ObjectLink, OntologyObject, PublishedType } from "@/lib/types"
 import { cn } from "@/lib/utils"
-import { ObjectAssistPanel } from "@/components/object-assist-panel"
 import { ActionDialog, History, myActions, ObjectError } from "@/components/object-actions"
 import { FunctionActions, FunctionDialog, FunctionValues } from "@/components/object-functions"
 import { ObjectsNav } from "@/pages/sets-page"
@@ -67,7 +66,6 @@ export function ObjectsPage() {
 
   return (
     <div>
-      <ObjectAssistPanel />
       <PageHeader
         title="Objects"
         description="Search the published object types: customers, accounts, anything the object model defines. Open an object to see its properties and follow its links."
@@ -374,12 +372,7 @@ function ObjectRow({ obj, type, children }: { obj: OntologyObject; type: Publish
 /** The object page, fresh for every object (so the chosen tab and link don't carry over). */
 export function ObjectRoute() {
   const { type, pk } = useParams()
-  return (
-    <>
-      <ObjectAssistPanel context={`the ${type} object with key ${pk}`} object={{ type: type!, pk: pk! }} />
-      <ObjectPage key={`${type}/${pk}`} />
-    </>
-  )
+  return <ObjectPage key={`${type}/${pk}`} />
 }
 
 /** One object: its properties and its links, both ways. */

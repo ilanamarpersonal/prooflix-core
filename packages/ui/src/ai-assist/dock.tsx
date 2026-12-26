@@ -705,6 +705,56 @@ function GeneralPanel({
 }
 
 /**
+ * The error the screen shows, with the offer to explain it (then to fix it), for a screen's own panel: the
+ * general chat has its own. Nothing when the screen shows no error.
+ */
+export function ScreenErrorOffer({ page }: { page: string }) {
+  const { error } = useAiAssistDock()
+  return error ? <ErrorOffer key={errorKey(error)} page={page} error={error} /> : null
+}
+
+function ErrorOffer({ page, error }: { page: string; error: ScreenError }) {
+  const { dismissError } = useAiAssistDock()
+  const ask = useAiAssistAsk()
+  const question = "Explain this error and how it can be fixed."
+  const text = errorKey(error)
+  return (
+    <section className="grid gap-2 border-b pb-3" aria-label="The error on this screen">
+      <div className="flex items-start gap-2">
+        <AlertCircle className="text-destructive mt-0.5 size-4 shrink-0" />
+        <div className="grid min-w-0 gap-0.5">
+          <p className="font-medium">{error.title}</p>
+          <p className="text-muted-foreground line-clamp-4 text-xs break-words">{error.messages.join(" ")}</p>
+        </div>
+      </div>
+      {ask.data ? (
+        <p className="whitespace-pre-wrap">{ask.data.answer}</p>
+      ) : (
+        <p>This screen shows an error. Do you want AI Assist to explain it?</p>
+      )}
+      {ask.error && <ErrorAlert title="AI Assist couldn't answer" error={ask.error} assist={false} />}
+      <div className="flex flex-wrap gap-2">
+        {!ask.data && (
+          <Button
+            size="sm"
+            loading={ask.isPending}
+            onClick={() => ask.mutate({ question, page, error: text, turns: [] })}
+          >
+            <AiAssistIcon /> Yes, explain it
+          </Button>
+        )}
+        <Button size="sm" variant="ghost" onClick={dismissError}>
+          {ask.data ? "Close" : "Not now"}
+        </Button>
+      </div>
+      {ask.data?.can_fix && (
+        <SettingsFixOffer page={page} error={text} turns={[{ question, answer: ask.data.answer }]} />
+      )}
+    </section>
+  )
+}
+
+/**
  * "Do you want AI Assist to fix it?" on any screen: it proposes System tab settings to change (never secrets)
  * and the steps to do by hand. Apply saves the settings; Restart server applies them. Users with the System tab.
  */
