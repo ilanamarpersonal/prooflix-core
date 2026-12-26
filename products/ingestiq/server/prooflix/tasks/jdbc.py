@@ -54,11 +54,25 @@ def select_sql(kind: str, source: str, columns: list[str], where: str | None = N
     return f"SELECT {cols} FROM {table_name(kind, source)}" + (f" WHERE {where}" if where else "")
 
 
-# driver settings that must stay off whatever the connection says: a database could
-# otherwise ask for a local file of the server (LOAD DATA LOCAL) or send Java objects
-SAFE_OPTIONS = {
-    "mysql": {"allowLoadLocalInfile": "false", "allowUrlInLocalInfile": "false", "autoDeserialize": "false"},
-}
+def _offers_tls(conn: dict) -> bool:
+    """Whether a MySQL server offers TLS: it says so in its greeting, before anyone signs in."""
+    import socket
+
+    with socket.create_connection((conn["host"], int(conn["port"])), timeout=15) as s, s.makefile("rb") as f:
+        size = int.from_bytes(f.read(4)[:3], "little")
+        greeting = f.read(size)
+    if greeting[:1] != b"\x0a":  # an error instead: the driver reports it
+        return False
+    after = greeting.index(b"\0", 1) + 1 + 4 + 8 + 1  # the version, the connection's id, the salt, a zero
+    return bool(int.from_bytes(greeting[after:after + 2], "little") & 0x0800)
+
+
+def driver_options(conn: dict) -> dict[str, str]:
+    """Driver settings that hold whatever the connection says. MySQL: never hand the server a local file it
+    asks for (LOAD DATA LOCAL), and encrypt whenever it can (the driver itself would not)."""
+    if conn["kind"] != "mysql":
+        return {}
+    return {"allowLocalInfile": "false", "sslMode": "trust" if _offers_tls(conn) else "disable"}
 
 
 def read(spark, conn: dict, sql: str, fetch_size: int = FETCH_SIZE):
@@ -72,6 +86,6 @@ def read(spark, conn: dict, sql: str, fetch_size: int = FETCH_SIZE):
         .option("query", sql)
         .option("fetchsize", fetch_size)
     )
-    for key, value in SAFE_OPTIONS.get(conn["kind"], {}).items():
+    for key, value in driver_options(conn).items():
         reader = reader.option(key, value)
     return reader.load()

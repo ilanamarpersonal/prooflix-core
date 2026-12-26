@@ -49,7 +49,7 @@ COPY --from=eclipse-temurin:17-jre /opt/java/openjdk /opt/java/openjdk
 ENV JAVA_HOME=/opt/java/openjdk
 
 # Keep in step with workspaces' infra/config.py (the Spark 4.0 line)
-ARG SPARK_PACKAGES="io.delta:delta-spark_4.0_2.13:4.3.1,io.unitycatalog:unitycatalog-spark_4.0_2.13:0.7.0,org.apache.spark:spark-avro_2.13:4.0.5,com.oracle.database.jdbc:ojdbc11:23.5.0.24.07,com.microsoft.sqlserver:mssql-jdbc:12.8.1.jre11,com.mysql:mysql-connector-j:9.1.0,org.postgresql:postgresql:42.7.4"
+ARG SPARK_PACKAGES="io.delta:delta-spark_4.0_2.13:4.3.1,io.unitycatalog:unitycatalog-spark_4.0_2.13:0.7.0,org.apache.spark:spark-avro_2.13:4.0.5,com.oracle.database.jdbc:ojdbc11:23.5.0.24.07,com.microsoft.sqlserver:mssql-jdbc:12.8.1.jre11,org.mariadb.jdbc:mariadb-java-client:3.5.11,org.postgresql:postgresql:42.7.4"
 
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \

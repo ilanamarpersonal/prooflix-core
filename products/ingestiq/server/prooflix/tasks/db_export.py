@@ -30,7 +30,7 @@ from pathlib import Path
 from ..clickhouse import ClickHouse, ClickHouseError, empty_key, load, repeated_key, text
 from ..connections import Connection, DatabaseUnreachable, _clean, _connect
 from . import workspace_runtime
-from .jdbc import SAFE_OPTIONS, quote
+from .jdbc import driver_options, quote
 
 STAGING_SUFFIX = "__prooflix_new"
 OLD_SUFFIX = "__prooflix_old"
@@ -38,7 +38,6 @@ WAIT = 3600  # seconds a statement may take: the swap copies a whole table
 SOURCE = re.compile(r"^([A-Za-z0-9_]+)\.(gold)\.([A-Za-z0-9_]+)$")
 WRITERS = 8  # connections a table is written with, at most
 BATCH = 10_000  # rows per round trip
-WRITE_OPTIONS = {"mysql": {"rewriteBatchedStatements": "true"}}
 
 
 def _text(value: str) -> str:
@@ -371,7 +370,7 @@ def to_database(conn: dict, df, schema: str, table: str, keys: list[str] | None 
         .option("user", conn["user"]).option("password", conn["password"])
         .option("dbtable", f"{quote(kind, schema)}.{quote(kind, staging)}").option("batchsize", BATCH)
     )
-    for key, value in {**SAFE_OPTIONS.get(kind, {}), **WRITE_OPTIONS.get(kind, {})}.items():
+    for key, value in driver_options(conn).items():
         writer = writer.option(key, value)
     try:
         writer.save()

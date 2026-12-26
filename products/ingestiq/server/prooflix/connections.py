@@ -131,9 +131,11 @@ KINDS: dict[str, Kind] = {
             FieldSpec("trust_server_certificate", "Trust the server certificate", "bool", False, required=False,
                       help="Accept a self-signed certificate (test servers)"),
         ), _sqlserver_url, _sqlserver_watermark, cdc=True),
-        Kind("mysql", "MySQL", "com.mysql.cj.jdbc.Driver", (
+        Kind("mysql", "MySQL", "org.mariadb.jdbc.Driver", (
             _HOST, _port(3306), FieldSpec("database", "Database"), _USER, _PASSWORD,
-        ), lambda c: f"jdbc:mysql://{c.host}:{c.port}/{c.database}", _generic_watermark, cdc=True),
+            # MariaDB's driver (LGPL; MySQL's own is GPL). The URL stays jdbc:mysql, which Spark picks MySQL's
+            # quoting and types by, and the driver accepts with this setting
+        ), lambda c: f"jdbc:mysql://{c.host}:{c.port}/{c.database}?permitMysqlScheme", _generic_watermark, cdc=True),
         Kind("postgresql", "PostgreSQL", "org.postgresql.Driver", (
             _HOST, _port(5432), FieldSpec("database", "Database"), _USER, _PASSWORD,
         ), lambda c: f"jdbc:postgresql://{c.host}:{c.port}/{c.database}", _generic_watermark, cdc=True),

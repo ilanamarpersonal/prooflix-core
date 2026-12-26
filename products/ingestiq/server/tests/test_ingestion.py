@@ -24,12 +24,12 @@ def test_jdbc_urls_per_type():
     assert oracle.jdbc_url == "jdbc:oracle:thin:@db:1521:FREEPDB1"
     mssql = Connection("s", "sqlserver", "db", 1433, "bank", "u", options={"encrypt": True})
     assert mssql.jdbc_url == "jdbc:sqlserver://db:1433;databaseName=bank;encrypt=true;trustServerCertificate=false"
-    assert Connection("m", "mysql", "db", 3306, "bank", "u").jdbc_url == "jdbc:mysql://db:3306/bank"
+    assert Connection("m", "mysql", "db", 3306, "bank", "u").jdbc_url == "jdbc:mysql://db:3306/bank?permitMysqlScheme"
     assert Connection("p", "postgresql", "db", 5432, "bank", "u").jdbc_url == "jdbc:postgresql://db:5432/bank"
     assert {k: v.driver for k, v in KINDS.items()} == {
         "oracle": "oracle.jdbc.OracleDriver",
         "sqlserver": "com.microsoft.sqlserver.jdbc.SQLServerDriver",
-        "mysql": "com.mysql.cj.jdbc.Driver",
+        "mysql": "org.mariadb.jdbc.Driver",
         "postgresql": "org.postgresql.Driver",
         "kafka": "", "clickhouse": "", "s3": "", "azure": "", "gcs": "",
     }
@@ -585,3 +585,24 @@ def test_a_replay_fills_in_only_older_changes_in_the_range(monkeypatch):
     assert applied == [("t", ["f:200:0"], True)]
     assert out["tables"] == {"t": {"inserted": 1, "updated": 0, "deleted": 0, "read": 1}}
     assert any("s.u: skipped" in line for line in logs)
+
+
+@pytest.mark.parametrize("flags, mode", [(0xFFFF, "trust"), (0xF7FF, "disable")])
+def test_mysql_is_encrypted_when_the_server_can(flags, mode):
+    import socket
+    import threading
+
+    from prooflix.tasks.jdbc import driver_options
+
+    server = socket.create_server(("127.0.0.1", 0))
+
+    def greet():
+        body = b"\x0a8.4.0\0" + b"\x01\0\0\0" + b"saltsalt" + b"\0" + flags.to_bytes(2, "little") + b"\xff" * 20
+        with server.accept()[0] as s:
+            s.sendall(len(body).to_bytes(3, "little") + b"\0" + body)
+
+    threading.Thread(target=greet, daemon=True).start()
+    conn = {"kind": "mysql", "host": "127.0.0.1", "port": server.getsockname()[1]}
+    assert driver_options(conn) == {"allowLocalInfile": "false", "sslMode": mode}
+    server.close()
+    assert driver_options({"kind": "postgresql"}) == {}
