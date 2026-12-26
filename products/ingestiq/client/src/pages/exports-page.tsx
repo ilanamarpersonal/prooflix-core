@@ -56,7 +56,12 @@ export function ExportsPage() {
   useEffect(() => {
     if (hasParams) setParams({}, { replace: true }) // used once: coming back to this screen shows the list
   }, [hasParams, setParams])
-  const tables = (catalog.data ?? []).filter(isGold).flatMap((s) => s.tables.map((t) => `${s.name}.${t.name}`))
+  const columns = Object.fromEntries(
+    (catalog.data ?? [])
+      .filter(isGold)
+      .flatMap((s) => s.tables.map((t) => [`${s.name}.${t.name}`, t.columns.map((c) => c.name)])),
+  )
+  const tables = Object.keys(columns)
   const picked = tables.filter((t) => t === asked.table || (!!asked.schema && t.startsWith(`${asked.schema}.`)))
   // "new", an export's id, or null: only the list
   const [editing, setEditing] = useState<string | null>(asked.table || asked.schema ? "new" : null)
@@ -69,7 +74,7 @@ export function ExportsPage() {
     <>
       <PageHeader
         title="Exports"
-        description="Copies gold tables to PostgreSQL, MySQL, SQL Server, Oracle or ClickHouse, by hand or on a schedule. Each run makes the table in the database hold the same rows as the gold table."
+        description="Copies gold tables to PostgreSQL, MySQL, SQL Server, Oracle or ClickHouse, by hand or on a schedule. Each run overwrites the table in the database, or merges the gold rows into it by key: you choose for each table."
         actions={
           <Button onClick={() => setEditing("new")} disabled={loading || !exports.data || editing === "new"}>
             <Plus /> New export
@@ -96,7 +101,7 @@ export function ExportsPage() {
                 key={current?.id ?? "new"}
                 current={current}
                 data={exports.data}
-                tables={tables}
+                columns={columns}
                 picked={picked}
                 onDone={() => setEditing(null)}
                 onCancel={() => setEditing(null)}
@@ -122,17 +127,27 @@ export function ExportsPage() {
   )
 }
 
+/** Where a ticked gold table goes, and how. */
+interface Target {
+  table: string
+  mode: "overwrite" | "merge"
+  keys: string[]
+}
+
+const newTarget = (source: string): Target => ({ table: source.split(".")[2], mode: "overwrite", keys: [] })
+
 function ExportForm({
   current,
   data,
-  tables,
+  columns,
   picked,
   onDone,
   onCancel,
 }: {
   current: DbExport | null
   data: DbExports
-  tables: string[]
+  /** the gold tables of the Catalog, with their columns */
+  columns: Record<string, string[]>
   picked: string[]
   onDone: () => void
   onCancel: () => void
@@ -140,10 +155,13 @@ function ExportForm({
   const [connection, setConnection] = useState(current?.connection ?? data.destinations[0]?.name ?? "")
   const [name, setName] = useState(current?.name ?? "")
   const [schema, setSchema] = useState<string | null>(current?.tables[0]?.schema ?? null) // null: the default
-  // the ticked gold tables and the name each gets in the database
-  const [targets, setTargets] = useState<Record<string, string>>(() =>
+  const tables = Object.keys(columns)
+  // the ticked gold tables
+  const [targets, setTargets] = useState<Record<string, Target>>(() =>
     Object.fromEntries(
-      current ? current.tables.map((t) => [t.source, t.table]) : picked.map((t) => [t, t.split(".")[2]]),
+      current
+        ? current.tables.map((t) => [t.source, { table: t.table, mode: t.mode ?? "overwrite", keys: t.keys ?? [] }])
+        : picked.map((t) => [t, newTarget(t)]),
     ),
   )
   const trigger = useTrigger(current?.schedule)
@@ -169,6 +187,14 @@ function ExportForm({
     apply()
   }
 
+  const setTarget = (source: string, part: Partial<Target>) =>
+    change(() => setTargets((all) => ({ ...all, [source]: { ...all[source], ...part } })))
+  // of the tables that are in the database already, those whose rows would all go
+  const replaced = exists.filter((e) =>
+    chosen.some((t) => targets[t].mode === "overwrite" && e === `${where.trim()}.${targets[t].table.trim()}`),
+  )
+  const merged = exists.filter((e) => !replaced.includes(e))
+
   const submit = (run: boolean, replaceExisting = false) => {
     const taken = new Set(data.exports.map((e) => e.id))
     const base = `export_${slug(title)}`.slice(0, 80)
@@ -180,7 +206,12 @@ function ExportForm({
         body: {
           name: title,
           connection,
-          tables: chosen.map((source) => ({ source, schema: where.trim(), table: targets[source].trim() })),
+          tables: chosen.map((source) => ({
+            ...targets[source],
+            source,
+            schema: where.trim(),
+            table: targets[source].table.trim(),
+          })),
           schedule: trigger.schedule,
         },
         createOnly: !current,
@@ -196,13 +227,16 @@ function ExportForm({
     submit(run)
   }
 
+  const keyless = chosen.find((t) => targets[t].mode === "merge" && !targets[t].keys.length)
   const missing = !connection
     ? "Add a connection first"
     : !chosen.length
       ? "Tick at least one table"
-      : !where.trim() || chosen.some((t) => !targets[t].trim())
+      : !where.trim() || chosen.some((t) => !targets[t].table.trim())
         ? "Fill in the schema and the table names"
-        : null
+        : keyless
+          ? `Choose the key columns of ${keyless}`
+          : null
   const blocked = !!missing || trigger.blocked || !data.task_ready
 
   return (
@@ -238,11 +272,13 @@ function ExportForm({
       </div>
 
       <div className="grid gap-1">
-        <span className="text-muted-foreground text-xs">Gold tables, and their names in the database</span>
+        <span className="text-muted-foreground text-xs">
+          Gold tables, their names in the database, and what each run does
+        </span>
         {!listed.length ? (
           <p className="text-muted-foreground text-sm">There are no gold tables in the Catalog yet.</p>
         ) : (
-          <div className="grid max-h-56 gap-1 overflow-auto rounded-md border p-2">
+          <div className="grid max-h-96 gap-1 overflow-auto rounded-md border p-2">
             {listed.map((t) => (
               <div key={t} className="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1 text-sm">
                 <label className="flex min-w-0 flex-1 basis-56 items-center gap-2 font-mono">
@@ -254,7 +290,7 @@ function ExportForm({
                       change(() =>
                         setTargets((all) => {
                           const next = { ...all }
-                          if (e.target.checked) next[t] = t.split(".")[2]
+                          if (e.target.checked) next[t] = newTarget(t)
                           else delete next[t]
                           return next
                         }),
@@ -267,12 +303,31 @@ function ExportForm({
                   )}
                 </label>
                 {t in targets && (
-                  <Input
-                    className="h-8 w-64 font-mono"
-                    value={targets[t]}
-                    aria-label={`Name of ${t} in the database`}
-                    onChange={(e) => change(() => setTargets((all) => ({ ...all, [t]: e.target.value })))}
-                  />
+                  <>
+                    <Input
+                      className="h-8 w-64 font-mono"
+                      value={targets[t].table}
+                      aria-label={`Name of ${t} in the database`}
+                      onChange={(e) => setTarget(t, { table: e.target.value })}
+                    />
+                    <select
+                      className={cn(selectClass, "h-8")}
+                      value={targets[t].mode}
+                      aria-label={`What a run does with ${t}`}
+                      onChange={(e) => setTarget(t, { mode: e.target.value as Target["mode"] })}
+                    >
+                      <option value="overwrite">Full refresh (overwrite)</option>
+                      <option value="merge">Merge (update and add)</option>
+                    </select>
+                    {targets[t].mode === "merge" && (
+                      <KeyColumns
+                        source={t}
+                        columns={columns[t] ?? []}
+                        keys={targets[t].keys}
+                        onChange={(keys) => setTarget(t, { keys })}
+                      />
+                    )}
+                  </>
                 )}
               </div>
             ))}
@@ -291,19 +346,27 @@ function ExportForm({
             {exists.join(", ")} {exists.length === 1 ? "is" : "are"} already in {connection}
           </AlertTitle>
           <AlertDescription>
-            <p>
-              The export would delete the rows there now and put the gold table's rows in their place. If the columns
-              differ, the table is made again.
-            </p>
+            {replaced.length > 0 && (
+              <p>
+                {merged.length > 0 && `${replaced.join(", ")}: `}The export would delete the rows there now and put the
+                gold table's rows in their place. If the columns differ, the table is made again.
+              </p>
+            )}
+            {merged.length > 0 && (
+              <p>
+                {replaced.length > 0 && `${merged.join(", ")}: `}The export would update the rows with the same key and
+                add the new ones. The other rows stay.
+              </p>
+            )}
             <div className="mt-2 flex gap-2">
               <Button
                 size="sm"
                 variant="outline"
-                className="text-destructive hover:text-destructive"
+                className={cn(replaced.length > 0 && "text-destructive hover:text-destructive")}
                 loading={save.isPending}
                 onClick={() => submit(lastRun, true)}
               >
-                Replace what is there
+                {!merged.length ? "Replace what is there" : !replaced.length ? "Merge into it" : "Replace and merge"}
               </Button>
               <Button size="sm" variant="ghost" onClick={() => save.reset()}>
                 Choose another name
@@ -333,6 +396,45 @@ function ExportForm({
         {missing && <span className="text-muted-foreground text-xs">{missing}</span>}
       </div>
     </div>
+  )
+}
+
+/** The columns a merge finds a table's rows by. */
+function KeyColumns({
+  source,
+  columns,
+  keys,
+  onChange,
+}: {
+  source: string
+  columns: string[]
+  keys: string[]
+  onChange: (keys: string[]) => void
+}) {
+  // a saved key column that is no longer in the gold table stays listed, to be unticked
+  const listed = [...columns, ...keys.filter((k) => !columns.includes(k))]
+  return (
+    <fieldset className="bg-muted/40 grid w-full gap-1.5 rounded-md p-2">
+      <legend className="sr-only">Key columns of {source}</legend>
+      <p className="text-muted-foreground text-xs">
+        Key columns: together they identify one row. A run updates the rows with the same key, adds the new ones, and
+        leaves rows that are only in the database.
+      </p>
+      <div className="flex max-h-28 flex-wrap gap-x-4 gap-y-1 overflow-auto">
+        {listed.map((c) => (
+          <label key={c} className="flex items-center gap-1.5 font-mono text-xs">
+            <input
+              type="checkbox"
+              className="accent-primary size-3.5"
+              checked={keys.includes(c)}
+              onChange={(e) => onChange(e.target.checked ? [...keys, c] : keys.filter((k) => k !== c))}
+            />
+            {c}
+            {!columns.includes(c) && <span className="text-destructive font-sans">not in the table</span>}
+          </label>
+        ))}
+      </div>
+    </fieldset>
   )
 }
 
@@ -493,7 +595,10 @@ function ExportList({
                 <TableCell className="font-mono text-xs whitespace-normal">
                   {e.tables.slice(0, 5).map((t) => (
                     <p key={t.source}>
-                      {t.source} → {e.connection}: {t.schema}.{t.table}
+                      {t.source} → {e.connection}: {t.schema}.{t.table}{" "}
+                      <span className="text-muted-foreground font-sans">
+                        ({t.mode === "merge" ? `merge by ${t.keys?.join(", ")}` : "overwrite"})
+                      </span>
                     </p>
                   ))}
                   {e.tables.length > 5 && <p>and {plural(e.tables.length - 5, "more table")}</p>}

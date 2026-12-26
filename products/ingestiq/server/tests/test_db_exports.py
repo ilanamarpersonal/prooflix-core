@@ -101,6 +101,24 @@ def test_a_table_that_is_there_needs_a_yes(client, monkeypatch):
     assert c.put("/api/ingestion/exports/e3", json={"connection": "reporting", "tables": [table("n")]}).status_code == 502
 
 
+def test_a_table_is_overwritten_or_merged_by_key(client):
+    c, ws, there = client
+    merged = {**table(), "mode": "merge", "keys": ["account_id", "day"]}
+    body = {"connection": "reporting", "tables": [merged, {**table("b"), "mode": "overwrite", "keys": ["x"]}]}
+    assert c.put("/api/ingestion/exports/e", json=body).json()["tables"] == [merged, table("b")]
+    assert "mode: merge" in (ws / "pipelines" / "e.yaml").read_text()
+    for keys in ([], [" "], ["id", "ID"]):
+        bad = {"connection": "reporting", "tables": [{**merged, "keys": keys}]}
+        assert c.put("/api/ingestion/exports/e", json=bad).status_code == 422, keys
+    # overwriting a table it merged into would delete the rows of others: asked again
+    there[("public", "balances")] = "TABLE"
+    assert c.put("/api/ingestion/exports/e", json=body).status_code == 200
+    over = {"connection": "reporting", "tables": [table()]}
+    assert c.put("/api/ingestion/exports/e", json=over).status_code == 409
+    assert c.put("/api/ingestion/exports/e?replace_existing=true", json=over).status_code == 200
+    assert c.put("/api/ingestion/exports/e", json=body).status_code == 200
+
+
 def test_an_export_never_takes_over_another_pipeline(client):
     c, ws, _ = client
     (ws / "pipelines" / "mine.yaml").write_text("tasks:\n- key: a\n  type: python\n  entrypoint: x.y:run\n")
@@ -171,11 +189,13 @@ def test_run_exports_every_table_it_can(monkeypatch):
         def connection(self, name):
             return {"kind": "postgresql", "jdbc_url": "jdbc:x", "password": "s3cret"}
 
-    def send(conn, df, schema, name):
+    def send(conn, df, schema, name, keys):
+        sent.append(keys)
         if name == "bad":
             raise RuntimeError("login with s3cret failed")
         return 7, "table created"
 
+    sent: list = []
     monkeypatch.setattr(db_export, "workspace_runtime", Runtime)
     monkeypatch.setattr(db_export, "flat", lambda df: df)
     monkeypatch.setattr(db_export, "to_database", send)
@@ -185,12 +205,18 @@ def test_run_exports_every_table_it_can(monkeypatch):
         db_export.run("reporting", [table("bad"), table()], ctx=Ctx())
     assert "s3cret" not in str(e.value) and "s3cret" not in "".join(Ctx.lines)
     assert sum("7 rows" in line for line in Ctx.lines) == 2  # the good table was exported both times
+    db_export.run("reporting", [{**table(), "mode": "merge", "keys": ["id"]}, table("other")], ctx=Ctx())
+    assert sent[-2:] == [["id"], None]
+    with pytest.raises(RuntimeError, match="needs the key columns"):
+        db_export.run("reporting", [{**table(), "mode": "merge"}], ctx=Ctx())
     with pytest.raises(ValueError, match="only gold"):
         db_export.run("reporting", [table(source="tenant1.bronze.x")], ctx=Ctx())
 
 
 class FakeHouse(clickhouse.ClickHouse):
-    """Records the statements; its table has the columns given."""
+    """Records the statements; its table has the columns given. ``bad``: the key check that finds rows."""
+
+    bad = ""
 
     def __init__(self, engine: str | None, have=(), fail: bool = False):
         super().__init__("http://ch:8123")
@@ -198,7 +224,9 @@ class FakeHouse(clickhouse.ClickHouse):
 
     def execute(self, sql, timeout=None):
         self.sql.append(sql)
-        return "2" if "count()" in sql else ""
+        if "HAVING" in sql or "IS NULL" in sql:
+            return "1" if self.bad and self.bad in sql else "0"
+        return "1" if " IN (SELECT" in sql else "2" if "count()" in sql else ""
 
     def rows(self, sql):
         if "system.databases" in sql:
@@ -221,7 +249,7 @@ def parquet(tmp_path: Path) -> list[Path]:
 
 def test_clickhouse_swaps_whole_tables(parquet):
     new = FakeHouse(None)
-    assert clickhouse.load(new, parquet, "sales", "t") == {"rows": 2, "replaced": False}
+    assert clickhouse.load(new, parquet, "sales", "t") == {"rows": 2, "replaced": False, "updated": 0}
     assert any("`id` Nullable(Int64), `name` Nullable(String)" in s for s in new.sql)
     assert any(s.startswith("RENAME TABLE") for s in new.sql)
     same = FakeHouse("MergeTree", [("id", "Nullable(Int64)"), ("name", "Nullable(String)")])
@@ -240,11 +268,29 @@ def test_clickhouse_leaves_the_old_table_after_a_failure(parquet):
         clickhouse.load(FakeHouse("MaterializedView"), parquet, "sales", "t")
 
 
+def test_clickhouse_merges_by_key(parquet):
+    cols = [("id", "Int64"), ("name", "Nullable(String)")]
+    ch = FakeHouse("MergeTree", cols)
+    assert clickhouse.load(ch, parquet, "sales", "t", ["id"]) == {"rows": 2, "replaced": True, "updated": 1}
+    kept = next(i for i, s in enumerate(ch.sql) if s.startswith("INSERT INTO"))
+    assert "WHERE (`id`) NOT IN" in ch.sql[kept] and "transform_null_in = 1" in ch.sql[kept]
+    assert ch.sql[kept + 1].startswith("EXCHANGE TABLES")
+    for bad, message in {"HAVING": "same key", "IS NULL": "no value"}.items():
+        ch = FakeHouse("MergeTree", cols)
+        ch.bad = bad
+        with pytest.raises(clickhouse.ClickHouseError, match=message):
+            clickhouse.load(ch, parquet, "sales", "t", ["id"])
+        assert not any(s.startswith("EXCHANGE") for s in ch.sql)
+    with pytest.raises(clickhouse.ClickHouseError, match="different columns"):
+        clickhouse.load(FakeHouse("MergeTree", [*cols, ("theirs", "String")]), parquet, "sales", "t", ["id"])
+
+
 def test_column_types_keep_the_values():
     types = pytest.importorskip("pyspark.sql.types")
     fields = types.StructType().add("at", "timestamp").add("n", "decimal(12,2)").add("Text", "string").fields
     assert db_export.column_types("mysql", fields) == "`at` DATETIME(6), `n` DECIMAL(12, 2), `Text` LONGTEXT"
     assert db_export.column_types("oracle", fields, {"Text"}) == \
         '"at" TIMESTAMP(6), "n" NUMBER(12, 2), "Text" CLOB'
+    assert db_export.column_types("mysql", fields, collations={"Text": "latin1_bin"}).endswith("LONGTEXT COLLATE latin1_bin")
     with pytest.raises(ValueError, match="no type"):
         db_export.column_types("sqlserver", types.StructType().add("x", types.DayTimeIntervalType()).fields)

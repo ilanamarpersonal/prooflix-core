@@ -37,7 +37,7 @@ class ExportOut(BaseModel):
     id: str
     name: str
     connection: str
-    tables: list[dict]  # {source, schema, table}
+    tables: list[dict]  # {source, schema, table, mode?, keys?}
     schedule: JobSchedule | None
     errors: list[str] = []
 
@@ -96,7 +96,8 @@ async def save_export(export_id: str, body: ExportSpec, response: Response, crea
                       scheduler: Scheduler = Depends(get_scheduler),
                       store: ConnectionStore = Depends(get_connections)) -> ExportOut:
     """Create or replace an export, schedule included. A table that is in the database already and isn't
-    this export's own is refused, unless ``replace_existing`` says its rows may be replaced."""
+    this export's own is refused, unless ``replace_existing`` says the export may change its rows (as is a
+    table it merged into and would now overwrite)."""
     if not valid_id(export_id):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
                             "Export id: lowercase letters, digits, _ and -, starting with a letter or digit")
@@ -109,13 +110,13 @@ async def save_export(export_id: str, body: ExportSpec, response: Response, crea
     if project is None:
         raise HTTPException(status.HTTP_409_CONFLICT,
                             f"The workspace has no {RUNTIME_MODULE.as_posix()}: exports need its Spark runtime")
-    own: set[tuple[str, str]] = set()  # the tables this export writes already
+    own: dict[tuple[str, str], str] = {}  # the tables this export writes already, and how
     if ws.exists(export_id):
         current = export_of(ws.load(export_id))
         if create_only or current is None:
             raise HTTPException(status.HTTP_409_CONFLICT, f"A pipeline with id '{export_id}' already exists")
         if current["connection"] == body.connection:
-            own = {target_key(t["schema"], t["table"]) for t in current["tables"]}
+            own = {target_key(t["schema"], t["table"]): t.get("mode", "overwrite") for t in current["tables"]}
     else:
         response.status_code = status.HTTP_201_CREATED
     wanted = {target_key(t.schema_, t.table): t for t in body.tables}
@@ -128,7 +129,9 @@ async def save_export(export_id: str, body: ExportSpec, response: Response, crea
                 raise HTTPException(status.HTTP_409_CONFLICT, f"The export {other['name']} already writes "
                                     f"{t['schema']}.{t['table']}: choose another table name")
     new = ExportSpec(connection=body.connection, tables=fresh) if (
-        fresh := [t for k, t in wanted.items() if k not in own]) else None
+        fresh := [t for k, t in wanted.items()
+                  # from merge to overwrite: rows other programs put there would go
+                  if k not in own or (own[k] == "merge" and t.mode == "overwrite")]) else None
     if new is not None:
         try:
             found = await asyncio.to_thread(_existing, conn, new)
@@ -141,7 +144,7 @@ async def save_export(export_id: str, body: ExportSpec, response: Response, crea
             raise HTTPException(status.HTTP_409_CONFLICT, {
                 "code": "tables_exist", "tables": [name for name, _ in found],
                 "message": f"{', '.join(name for name, _ in found)} is already in {conn.name}. "
-                           "Its rows would be replaced by the export."})
+                           "The export would change its rows."})
     try:
         definition = ws.save(export_id, render(export_id, body), project=None if ws.exists(export_id) else project)
     except PipelineValidationError as e:

@@ -363,6 +363,10 @@ export interface ExportTable {
   source: string
   schema: string
   table: string
+  /** "overwrite" (the default): the table gets exactly the gold rows; "merge": update and add rows by key */
+  mode?: "overwrite" | "merge"
+  /** merge: the columns that identify a row */
+  keys?: string[]
 }
 
 export interface DbExportIn {

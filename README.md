@@ -92,7 +92,10 @@ ZIP with a Parquet file, and a schema or the whole catalog as a ZIP.
 
 The **Exports** tab copies gold tables to PostgreSQL, MySQL, SQL Server, Oracle or
 ClickHouse (the Catalog's **Export → To a database…** opens it for the selected table). Choose (or add) a connection, tick the tables, and run it now or on a
-schedule. Each run makes the table in the database hold the rows the gold table has now;
+schedule. For each table, choose what a run does: **Full refresh (overwrite)** makes the table in
+the database hold the rows the gold table has now; **Merge (update and add)** needs key columns: it
+updates the rows with the same key, adds the new ones and leaves rows that are only in the
+database (so rows deleted from gold stay there too). Every gold row needs a key of its own;
 a failed run leaves the old rows. Prooflix asks before replacing a table that was already
 there. The database user needs to create, write and drop tables in that schema. Users need
 both the Catalog and the Ingestion tab.

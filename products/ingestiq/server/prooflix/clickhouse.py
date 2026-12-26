@@ -26,6 +26,14 @@ class ClickHouseError(RuntimeError):
     pass
 
 
+def empty_key(keys: list[str]) -> str:
+    return f"can't merge: some gold rows have no value in the key ({', '.join(keys)})"
+
+
+def repeated_key(keys: list[str]) -> str:
+    return f"can't merge: several gold rows have the same key ({', '.join(keys)}): add a column that tells them apart"
+
+
 def ident(name: str) -> str:
     return "`" + name.replace("\\", "\\\\").replace("`", "\\`") + "`"
 
@@ -109,9 +117,12 @@ class ClickHouse:
             self._request(f"INSERT INTO {table} FORMAT Parquet", body=f, length=path.stat().st_size, timeout=3600)
 
 
-def load(ch: ClickHouse, files: list[Path], database: str, name: str) -> dict:
+def load(ch: ClickHouse, files: list[Path], database: str, name: str, keys: list[str] | None = None) -> dict:
     """Make database.name hold exactly the rows of these Parquet files (at least one, all of one schema).
-    A table that is there with the same columns keeps its engine and sorting key."""
+    A table that is there with the same columns keeps its engine and sorting key.
+
+    With ``keys``, a merge: the table's rows whose key is not in the files are kept too. They are copied to
+    the staging table before the swap, so what another program writes to the table meanwhile is lost."""
     cols = [(f.name, clickhouse_type(f.type)) for f in pq.read_schema(files[0])]
     target, staging = f"{ident(database)}.{ident(name)}", f"{ident(database)}.{ident(name + STAGING_SUFFIX)}"
     where = f"database = {text(database)} AND"
@@ -122,8 +133,12 @@ def load(ch: ClickHouse, files: list[Path], database: str, name: str) -> dict:
         raise ClickHouseError(f"{database}.{name} is a view, not a table: choose another name")
     have = [(r["name"], r["type"]) for r in ch.rows(
         f"SELECT name, type FROM system.columns WHERE {where} table = {text(name)} ORDER BY position")]
+    if keys and old and {c for c, _ in have} != {c for c, _ in cols}:
+        differ = sorted({c for c, _ in have} ^ {c for c, _ in cols})
+        raise ClickHouseError(f"can't merge: {database}.{name} and the gold table have different columns "
+                              f"({', '.join(differ)})")
     ch.execute(f"DROP TABLE IF EXISTS {staging}")
-    if old and have == cols:
+    if old and (keys or have == cols):
         ch.execute(f"CREATE TABLE {staging} AS {target}")
     else:
         ddl = ", ".join(f"{ident(c)} {t}" for c, t in cols)
@@ -131,11 +146,23 @@ def load(ch: ClickHouse, files: list[Path], database: str, name: str) -> dict:
     try:
         for f in files:
             ch.insert_parquet(staging, f)
-        rows = int(ch.execute(f"SELECT count() FROM {staging}").strip())
+        count = lambda sql: int(ch.execute(f"SELECT count() FROM {sql}", timeout=3600).strip())  # noqa: E731
+        rows, updated = count(staging), 0
+        if keys:
+            key = ", ".join(ident(k) for k in keys)
+            if count(f"{staging} WHERE {' OR '.join(f'{ident(k)} IS NULL' for k in keys)}"):
+                raise ClickHouseError(empty_key(keys))
+            if count(f"(SELECT {key} FROM {staging} GROUP BY {key} HAVING count() > 1)"):
+                raise ClickHouseError(repeated_key(keys))
+            if old:
+                updated = count(f"{staging} WHERE ({key}) IN (SELECT {key} FROM {target})")
+                names = ", ".join(ident(c) for c, _ in have)
+                ch.execute(f"INSERT INTO {staging} ({names}) SELECT {names} FROM {target} WHERE ({key}) NOT IN "
+                           f"(SELECT {key} FROM {staging}) SETTINGS transform_null_in = 1", timeout=3600)
         ch.execute(f"EXCHANGE TABLES {staging} AND {target}" if old else f"RENAME TABLE {staging} TO {target}")
     finally:
         try:
             ch.execute(f"DROP TABLE IF EXISTS {staging}")  # after the swap: the old rows
         except ClickHouseError:
             pass
-    return {"rows": rows, "replaced": bool(old)}
+    return {"rows": rows, "replaced": bool(old), "updated": updated}

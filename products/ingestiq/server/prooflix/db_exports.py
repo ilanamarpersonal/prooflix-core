@@ -20,14 +20,23 @@ pipeline::
             - source: tenant1.gold.balances
               schema: public
               table: balances
+            - source: tenant1.gold.customers
+              schema: public
+              table: customers
+              mode: merge
+              keys: [customer_id]
 
-Each run makes the table in the database hold what the gold table holds now.
+Each run makes the table in the database hold what the gold table holds now (``mode: overwrite``, the
+default), or merges the gold rows into it by their key columns (``mode: merge``): rows with the same key
+are updated, new ones added, and rows only the database has stay.
 """
 
 from __future__ import annotations
 
+from typing import Literal
+
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .connections import EXPORT_FAMILIES, KINDS, Connection
 from .ingestion import JobSchedule
@@ -50,8 +59,20 @@ class ExportTable(BaseModel):
     schema_: str = Field(alias="schema", pattern=SCHEMA_PATTERN,
                          description="the schema in the database (MySQL, ClickHouse: the database)")
     table: str = Field(pattern=TABLE_PATTERN, description="the table in the database")
+    mode: Literal["overwrite", "merge"] = "overwrite"
+    keys: list[str] = Field(default=[], description="merge: the columns that identify a row")
 
     model_config = {"populate_by_name": True}
+
+    @model_validator(mode="after")
+    def _keys(self) -> "ExportTable":
+        if self.mode == "overwrite":
+            self.keys = []
+        elif not self.keys or not all(k.strip() for k in self.keys):
+            raise ValueError(f"{self.source}: a merge needs the key columns that identify a row")
+        elif len({k.lower() for k in self.keys}) < len(self.keys):
+            raise ValueError(f"{self.source}: a key column is there twice")
+        return self
 
 
 class ExportSpec(BaseModel):
@@ -95,7 +116,8 @@ def render(export_id: str, spec: ExportSpec) -> str:
             "key": "export",
             "type": "python",
             "entrypoint": ENTRYPOINT,
-            "parameters": {"connection": spec.connection, "tables": [t.model_dump(by_alias=True) for t in spec.tables]},
+            "parameters": {"connection": spec.connection,
+                           "tables": [t.model_dump(by_alias=True, exclude_defaults=True) for t in spec.tables]},
         }],
     }
     text = HEADER + yaml.safe_dump(body, sort_keys=False, default_flow_style=None, width=120, allow_unicode=True)
