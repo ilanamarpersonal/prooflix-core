@@ -269,3 +269,38 @@ def check_now(aid: int, request: Request) -> dict:
     """Check one now (queued; one check at a time), enabled or not."""
     _get(request, aid)
     return {"queued": request.app.state.automations.request(request.app, aid, objects_api._username(request))}
+
+
+def _current(request: Request, a: dict) -> dict:
+    try:
+        return oa.preview_current(request.app, a)
+    except oa.Refused as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"It can't run: {e}") from None
+    except (object_sets.SetError, ValueError) as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"The set can't be read: {e}") from None
+
+
+@router.get("/{aid}/current")
+def current_objects(aid: int, request: Request) -> dict:
+    """What **Run on current objects** would do: the action, how many objects are in the set now (``members``), how
+    many don't have its values yet (``todo``) and the first keys of those; at most ``limit`` are done at a time."""
+    return _current(request, _get(request, aid))
+
+
+class RunCurrentIn(BaseModel):
+    """What was confirmed: how many objects there were to do."""
+
+    todo: int = Field(ge=1)
+
+
+@router.post("/{aid}/current")
+def run_on_current(aid: int, body: RunCurrentIn, request: Request) -> dict:
+    """Run the guard's action on the objects in its set now, as its owner (queued). Refused when there are no longer
+    as many as was confirmed."""
+    plan = _current(request, _get(request, aid))
+    if plan["todo"] != body.todo:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"There are {plan['todo']:,} objects to change now, not "
+                            f"{body.todo:,}: look again before you run it")
+    if not request.app.state.automations.request(request.app, aid, objects_api._username(request), current=True):
+        raise HTTPException(status.HTTP_409_CONFLICT, "The guard is being checked right now: try again in a moment")
+    return {"queued": True}

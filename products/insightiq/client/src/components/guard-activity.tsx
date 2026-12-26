@@ -354,6 +354,7 @@ function ActivityDetail({ row }: { row: GuardActivityRow }) {
             <span className="font-medium">{d.action}</span>
             {values.length > 0 && `: ${values.map(([k, v]) => `${k} → ${show(v)}`).join(", ")}`}
             {d.notified && <span className="text-muted-foreground"> · notified</span>}
+            {d.current && <span className="text-muted-foreground"> · run on current objects</span>}
           </span>
           {changes.length > 0 ? (
             <details className="text-xs">

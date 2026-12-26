@@ -505,3 +505,86 @@ def test_what_the_new_triggers_may_be(client):  # noqa: F811
         r = c.post("/api/ontology/automations", json={"name": "x", "enabled": False,
                                                       "automation": {"trigger": trigger, **effects}})
         assert r.status_code == 422, (trigger, r.text)
+
+
+def _run_current(c, aid: int) -> dict:
+    store = oa.store_for(c.app.state.settings)
+    return oa.check(c.app, store.get_automation(str(c.ws.resolve()), aid), "boss", current=True)
+
+
+def test_run_on_the_objects_in_the_set_now(client, monkeypatch):  # noqa: F811
+    c = client
+    sent = []
+    c.app.state.alerts.sender = lambda ch, ev: sent.append(ev)
+    _login(c, "olga")
+    _accounts(c, [2000.0, 25000.0, 5000.0])
+    freeze = {"name": "freeze", "values": {"status": "frozen"}}
+    aid = _guard(c, {"kind": "changes", "set": BIG, "watch": ["status", "balance"]}, action=freeze, notify={})
+    url = f"/api/ontology/automations/{aid}"
+    assert _check(c, aid)["state"] == "baseline"
+    plan = c.get(f"{url}/current").json()
+    assert plan["members"] == plan["todo"] == 3 and plan["keys"] == ["A1", "A2", "A3"]
+    assert plan["kind"] == "edit" and plan["values"] == {"status": "frozen"} and plan["type"] == "Account"
+
+    # at most MAX_ACT at a time: running it again does the rest, then there is nothing left
+    _accounts(c, [2000.0, 25000.0, 6000.0])  # A3 changes before the next check: it must still fire
+    with monkeypatch.context() as m:
+        m.setattr(oa, "MAX_ACT", 2)
+        ran = _run_current(c, aid)
+    assert ran["state"] == "done" and ran["acted"] == 2 and ran["entered"] == 0 and "1 more to do" in ran["detail"]
+    assert c.get("/api/ontology/objects/Account/A1").json()["object"]["properties"]["status"] == "frozen"
+    assert c.get(f"{url}/current").json()["keys"] == ["A3"]
+    assert not c.app.state.alert_store.history() and not sent  # no notification
+    rows = c.get("/api/ontology/automations/activity").json()["activity"]
+    assert [(r["kind"], r["state"], r["key"]) for r in rows] == [("action", "done", "A2"), ("action", "done", "A1")]
+    assert all(r["detail"]["current"] for r in rows)
+    history = c.get("/api/ontology/objects/Account/A1/history").json()["runs"]
+    assert history[0]["by"] == "olga" and history[0]["reason"].startswith("Entity Guard")
+
+    # what it did doesn't fire the guard; what changed otherwise since its last check does
+    fired = _check(c, aid)
+    assert fired["entered"] == 1 and fired["objects"] == [{"key": "A3", "title": "A3"}]
+    again = _run_current(c, aid)
+    assert again["state"] == "done" and again["acted"] == 0 and "3 had the values already" in again["detail"]
+
+    # what was confirmed must still be so; one at a time
+    assert c.post(f"{url}/current", json={"todo": 3}).status_code == 409
+    assert c.post(f"{url}/current", json={"todo": 0}).status_code == 422
+    _login(c, "boss")
+    events = [e for e in c.get("/api/ontology/audit").json() if e["event"] == "automation_fired"]
+    assert any(e["detail"].get("trigger") == "current" and e["detail"]["by"] == "boss" for e in events)
+
+
+def test_run_on_current_objects_of_a_guard_never_checked(client):  # noqa: F811
+    c = client
+    aid = _make(c, "Freeze big", BIG, action={"name": "freeze", "values": {"status": "frozen"}})
+    url = f"/api/ontology/automations/{aid}"
+    n = c.get(f"{url}/current").json()["todo"]
+    assert n == 2 and c.post(f"{url}/current", json={"todo": n}).json() == {"queued": True}
+    for _ in range(100):
+        if not c.app.state.automations.queued:
+            break
+        time.sleep(0.05)
+    last = c.get(url).json()["last"]
+    assert last["acted"] == 2 and last["state"] == "done" and last["members"] == 2
+    assert _check(c, aid)["entered"] == 0  # those there then haven't entered since
+
+    c.app.state.automations.queued.add((str(c.ws.resolve()), aid))
+    _accounts(c, [2000.0, 25000.0, 5000.0])
+    assert c.post(f"{url}/current", json={"todo": 1}).status_code == 409  # being checked
+    c.app.state.automations.queued.clear()
+
+
+def test_run_on_current_objects_needs_an_action_and_the_guard(client):  # noqa: F811
+    c = client
+    act = {"name": "freeze", "values": {"status": "frozen"}}
+    note = _make(c, "Tell me", BIG, notify={})
+    leaves = _guard(c, {"kind": "leaves_set", "set": BIG}, action=act)
+    for aid in (note, leaves):
+        assert c.get(f"/api/ontology/automations/{aid}/current").status_code == 422
+        assert c.post(f"/api/ontology/automations/{aid}/current", json={"todo": 1}).status_code == 422
+    _login(c, "boss")
+    mine = _make(c, "Boss", BIG, action=act)
+    _login(c, "olga")
+    assert c.get(f"/api/ontology/automations/{mine}/current").status_code == 404
+    assert c.post(f"/api/ontology/automations/{mine}/current", json={"todo": 2}).status_code == 404

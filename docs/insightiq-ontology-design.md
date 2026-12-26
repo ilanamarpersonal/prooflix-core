@@ -612,6 +612,14 @@ Not built yet: forms of a builder's own making (a button's form is its action's)
   when it runs: a disabled owner, one without the Object Model tab, or one who may no longer run the action
   makes the check fail. The edits are the owner's, with the reason naming the automation, and are audited
   as a person's.
+- **Run on current objects** (`GET`/`POST /api/ontology/automations/{id}/current`): since the first check only takes
+  note of what is there, a guard on objects that enter a set or change has a button that runs its action on the
+  objects in its set now, as the owner, after confirming how many (refused when that number has changed since).
+  Objects that have the action's values already are left alone; at most 100 are done at a time. It is recorded as a
+  check and in the activity, sends no notification, and doesn't hide other changes from the next check.
+- **Live**: due checks start within 5 seconds. While a guard is on, its screens count down to the next check, look
+  again when it is due (every second until it is done; else every 5 seconds) and show it working, for at least a
+  second; a new or finished check reloads the checks and the activity shown.
 - **Recorded**: every check (`prooflix_automation_run`: objects in the set, entered, acted on, failures,
   the first objects' titles) on the automation's page; saving, deleting and each firing are audited
   (`automation_saved`, `automation_deleted`, `automation_fired`). Checks run one at a time on a worker

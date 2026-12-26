@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router"
 import { useQueryClient } from "@tanstack/react-query"
 import {
@@ -63,6 +63,8 @@ import type {
 import { cn, formatDateTime } from "@/lib/utils"
 import { groupChoices, SetPicker } from "@/pages/apps-page"
 import { GuardActivity } from "@/components/guard-activity"
+import { NextCheck, StateBadge, useGuardLive } from "@/components/guard-live"
+import { RunCurrentDialog, runsOnCurrent } from "@/components/run-current"
 import { ObjectAssistPanel } from "@/components/object-assist-panel"
 import { useFitToWindow } from "@/lib/use-fit-to-window"
 
@@ -78,32 +80,28 @@ const FIRED: Record<GuardTrigger, string> = {
   digest: "",
 }
 
-const STATE: Record<AutomationRun["state"], { label: string; className: string }> = {
-  running: { label: "checking", className: "border-violet-500/40 text-violet-700 dark:text-violet-300" },
-  baseline: { label: "started", className: "text-muted-foreground" },
-  done: { label: "ok", className: "border-emerald-500/40 text-emerald-700 dark:text-emerald-300" },
-  partial: { label: "some failed", className: "border-amber-500/40 text-amber-700 dark:text-amber-300" },
-  failed: { label: "failed", className: "border-red-500/40 text-red-700 dark:text-red-300" },
-  reset: { label: "before a change", className: "text-muted-foreground" },
-  interrupted: { label: "interrupted", className: "border-amber-500/40 text-amber-700 dark:text-amber-300" },
-}
-
-function StateBadge({ run }: { run: AutomationRun | null }) {
-  if (!run) return <Badge variant="outline">not checked yet</Badge>
-  const s = STATE[run.state]
-  return (
-    <Badge variant="outline" className={s.className}>
-      {s.label}
-    </Badge>
-  )
-}
-
 const INTRO =
   "When objects enter or leave an object set, or change (by a pipeline or an action), notify a channel and/or run an action on each of them; tell when a number crosses a line; or send an insight digest of your metrics, telling what stands out. A guard runs as its owner, with the owner's access, and every check is recorded."
+
+/** Reloads what guards did when one of them has run (a new check, or one that finished), however it was started. */
+function useReloadActivity(guards: Automation[]) {
+  const qc = useQueryClient()
+  const checks = guards.map((a) => `${a.id}:${checkOf(a)}`).join()
+  const seen = useRef("")
+  useEffect(() => {
+    if (seen.current && seen.current !== checks)
+      void qc.invalidateQueries({ queryKey: ["ontology", "automations", "activity"] })
+    seen.current = checks
+  }, [checks, qc])
+}
+
+/** A guard's newest check and how it stands: another value when a new one starts or it finishes */
+const checkOf = (a: Automation) => (a.last ? `${a.last.id} ${a.last.state}` : "")
 
 /** The list's checks: the guards, or why there are none (no database, an error). */
 function useGuards() {
   const list = useAutomations()
+  useReloadActivity(list.data?.automations ?? [])
   const problem = list.error ? (
     <ErrorAlert title="The guards can't be read" error={list.error} />
   ) : list.isPending ? (
@@ -175,10 +173,10 @@ function ActedOn({ guard }: { guard: Automation }) {
 }
 
 /** Run a guard's check now, from its row in the list; it spins while the check runs. */
-function RunGuard({ guard, onError }: { guard: Automation; onError: (e: unknown) => void }) {
+function RunGuard({ guard, working, onError }: { guard: Automation; working: boolean; onError: (e: unknown) => void }) {
   const qc = useQueryClient()
   const [sending, setSending] = useState(false)
-  const busy = sending || guard.running
+  const busy = sending || working
   const run = async () => {
     setSending(true)
     onError(null)
@@ -203,6 +201,48 @@ function RunGuard({ guard, onError }: { guard: Automation; onError: (e: unknown)
     >
       {busy ? <Loader2 className="animate-spin" /> : <Play />}
     </Button>
+  )
+}
+
+/** A guard in the list: how its last check went and when the next one is, live */
+function GuardRow({ guard: a, admin, onError }: { guard: Automation; admin: boolean; onError: (e: unknown) => void }) {
+  const live = useGuardLive(a)
+  return (
+    <tr className={cn("border-t align-top transition-colors duration-700", live.fresh && "bg-emerald-500/10")}>
+      <td className="py-2 pr-3">
+        <Link to={`/entity-guard/${a.id}`} className="flex items-center gap-2 font-medium hover:underline">
+          <ShieldCheck className={cn("size-4 shrink-0", a.enabled ? "text-emerald-600" : "text-muted-foreground")} />
+          {a.name}
+          {TRIGGER_BADGE[a.automation.trigger.kind] && (
+            <Badge variant="outline" className="text-[10px] font-normal">
+              {TRIGGER_BADGE[a.automation.trigger.kind]}
+            </Badge>
+          )}
+        </Link>
+        {a.description && <p className="text-muted-foreground pl-6 text-xs">{a.description}</p>}
+      </td>
+      <td className="py-2 pr-3">
+        {a.enabled ? <StateBadge run={a.last} working={live.working} /> : <Badge variant="outline">off</Badge>}
+      </td>
+      <td className="py-2 pr-3 whitespace-nowrap">
+        <ActedOn guard={a} />
+      </td>
+      <td className="text-muted-foreground py-2 pr-3 whitespace-nowrap">
+        {a.last ? formatDateTime(a.last.started) : "—"}
+      </td>
+      <td className="text-muted-foreground py-2 pr-3 whitespace-nowrap">
+        <NextCheck guard={a} now={live.now} working={live.working} />
+      </td>
+      {admin && <td className="text-muted-foreground py-2 pr-3">{a.owner ?? "—"}</td>}
+      <td className="py-2 text-right whitespace-nowrap">
+        <RunGuard guard={a} working={live.working} onError={onError} />
+        <Button asChild variant="ghost" size="icon" className="text-muted-foreground ml-6 size-7">
+          <Link to={`/entity-guard/${a.id}/settings`} aria-label={`Settings of ${a.name}`} title="Settings">
+            <Settings />
+          </Link>
+        </Button>
+      </td>
+    </tr>
   )
 }
 
@@ -284,6 +324,14 @@ export function EntityGuardPage({ view = "guards" }: { view?: "guards" | "activi
         ) : (
           <Card>
             <CardContent className="overflow-x-auto">
+              {guards.some((a) => a.enabled) && (
+                <p
+                  className="text-muted-foreground mb-3 flex items-center gap-1.5 text-xs"
+                  title="It updates by itself, as soon as a guard has run"
+                >
+                  <span className="size-2 animate-pulse rounded-full bg-emerald-500" /> Live
+                </p>
+              )}
               <table className="w-full text-sm">
                 <thead className="text-muted-foreground text-left text-xs">
                   <tr>
@@ -303,50 +351,7 @@ export function EntityGuardPage({ view = "guards" }: { view?: "guards" | "activi
                 </thead>
                 <tbody>
                   {guards.map((a) => (
-                    <tr key={a.id} className="border-t align-top">
-                      <td className="py-2 pr-3">
-                        <Link
-                          to={`/entity-guard/${a.id}`}
-                          className="flex items-center gap-2 font-medium hover:underline"
-                        >
-                          <ShieldCheck
-                            className={cn("size-4 shrink-0", a.enabled ? "text-emerald-600" : "text-muted-foreground")}
-                          />
-                          {a.name}
-                          {TRIGGER_BADGE[a.automation.trigger.kind] && (
-                            <Badge variant="outline" className="text-[10px] font-normal">
-                              {TRIGGER_BADGE[a.automation.trigger.kind]}
-                            </Badge>
-                          )}
-                        </Link>
-                        {a.description && <p className="text-muted-foreground pl-6 text-xs">{a.description}</p>}
-                      </td>
-                      <td className="py-2 pr-3">
-                        {a.enabled ? <StateBadge run={a.last} /> : <Badge variant="outline">off</Badge>}
-                      </td>
-                      <td className="py-2 pr-3 whitespace-nowrap">
-                        <ActedOn guard={a} />
-                      </td>
-                      <td className="text-muted-foreground py-2 pr-3 whitespace-nowrap">
-                        {a.last ? formatDateTime(a.last.started) : "—"}
-                      </td>
-                      <td className="text-muted-foreground py-2 pr-3 whitespace-nowrap">
-                        {a.enabled && a.next && !a.running ? formatDateTime(a.next) : "—"}
-                      </td>
-                      {list.data?.admin && <td className="text-muted-foreground py-2 pr-3">{a.owner ?? "—"}</td>}
-                      <td className="py-2 text-right whitespace-nowrap">
-                        <RunGuard guard={a} onError={setRunError} />
-                        <Button asChild variant="ghost" size="icon" className="text-muted-foreground ml-6 size-7">
-                          <Link
-                            to={`/entity-guard/${a.id}/settings`}
-                            aria-label={`Settings of ${a.name}`}
-                            title="Settings"
-                          >
-                            <Settings />
-                          </Link>
-                        </Button>
-                      </td>
-                    </tr>
+                    <GuardRow key={a.id} guard={a} admin={!!list.data?.admin} onError={setRunError} />
                   ))}
                 </tbody>
               </table>
@@ -386,6 +391,9 @@ export function GuardPage({ view }: { view: "settings" | "checks" | "activity" }
   const navigate = useNavigate()
   const [busy, setBusy] = useState<"check" | "delete" | null>(null)
   const [error, setError] = useState<unknown>(null)
+  const [onCurrent, setOnCurrent] = useState(false)
+  useReloadActivity(one.data ? [one.data] : [])
+  const live = useGuardLive(one.data)
   if (!valid) return <Navigate replace to="/entity-guard" />
   const a = one.data
   const refresh = () => void qc.invalidateQueries({ queryKey: ["ontology", "automations"] })
@@ -422,8 +430,17 @@ export function GuardPage({ view }: { view: "settings" | "checks" | "activity" }
         actions={
           a && (
             <>
-              <Button variant="outline" loading={busy === "check"} disabled={a.running} onClick={check}>
-                <Play /> {a.running ? "Checking…" : "Check now"}
+              {runsOnCurrent(a) && (
+                <Button
+                  disabled={a.running}
+                  title="Run its action now on the objects that are in its set already"
+                  onClick={() => setOnCurrent(true)}
+                >
+                  <Zap /> Run on current objects
+                </Button>
+              )}
+              <Button variant="outline" loading={busy === "check" || live.working} onClick={check}>
+                <Play /> {live.working ? "Checking…" : "Check now"}
               </Button>
               <Button variant="ghost" className="text-destructive" loading={busy === "delete"} onClick={remove}>
                 <Trash2 /> Delete
@@ -432,6 +449,17 @@ export function GuardPage({ view }: { view: "settings" | "checks" | "activity" }
           )
         }
       />
+      {a && onCurrent && (
+        <RunCurrentDialog
+          guard={a}
+          onClose={() => setOnCurrent(false)}
+          onStarted={() => {
+            setOnCurrent(false)
+            refresh()
+            navigate(`/entity-guard/${a.id}/activity`)
+          }}
+        />
+      )}
       {problem ??
         (one.error ? (
           <ErrorAlert title="The guard can't be read" error={one.error} />
@@ -440,13 +468,17 @@ export function GuardPage({ view }: { view: "settings" | "checks" | "activity" }
         ) : (
           <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-4">
             <div className="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
-              {a.enabled ? <StateBadge run={a.last} /> : <Badge variant="outline">off</Badge>}
+              {a.enabled ? <StateBadge run={a.last} working={live.working} /> : <Badge variant="outline">off</Badge>}
               {a.owner && <span>Runs as {a.owner}</span>}
               <span className="inline-flex items-center gap-1">
                 <Clock className="size-3" /> {a.enabled ? `checked on ${a.automation.trigger.schedule} (UTC)` : "off"}
               </span>
               {a.last && <span>Last check {formatDateTime(a.last.started)}</span>}
-              {a.next && !a.running && a.enabled && <span>Next {formatDateTime(a.next)}</span>}
+              {a.next && a.enabled && (
+                <span>
+                  Next <NextCheck guard={a} now={live.now} working={live.working} />
+                </span>
+              )}
             </div>
             {!!error && <ErrorAlert title="That didn't work" error={error} />}
             <TabLinks
@@ -465,7 +497,7 @@ export function GuardPage({ view }: { view: "settings" | "checks" | "activity" }
             ) : (
               <Runs
                 id={a.id}
-                latest={a.last?.id ?? null}
+                latest={checkOf(a)}
                 live={a.enabled}
                 trigger={a.automation.trigger.kind}
                 onRefresh={() => one.refetch()}
@@ -531,7 +563,7 @@ function Runs({
 }: {
   id: number
   /** the guard's newest check: a new one (or one that finished) reloads the page shown */
-  latest: number | null
+  latest: string
   live: boolean
   trigger: GuardTrigger
   onRefresh: () => Promise<unknown>
@@ -545,7 +577,7 @@ function Runs({
   const pageCount = Math.max(1, Math.ceil(total / size))
   const { refetch } = list
   useEffect(() => {
-    if (latest !== null) void refetch()
+    if (latest) void refetch()
   }, [latest, refetch])
   useEffect(() => {
     if (page > pageCount) setPage(pageCount)

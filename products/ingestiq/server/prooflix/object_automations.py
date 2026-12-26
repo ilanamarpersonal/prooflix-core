@@ -15,7 +15,8 @@ A guard (InsightIQ → Act → Entity Guard; called an automation in the code, A
   - **A number crosses a line**: a metric of the last type, or the count of objects, over the set; it fires
     when the value gets past the line, not at every check it stays there. It only notifies.
   The first check (and the first after the trigger changes) only takes note of what is there, so creating
-  "accounts with a negative balance" doesn't fire for every one of them.
+  "accounts with a negative balance" doesn't fire for every one of them. **Run on current objects** does it when
+  its owner (or an admin) asks: the action on the objects in the set now, without a notification.
 - **Notify**: an alert to Notifications channels (Settings & Management → Notifications: email, Slack,
   Teams, webhook; none chosen: all of them) through the alert engine (``alerts.py``, ``source:
   "automation"``) with the automation's name, its message, how many objects entered and their titles.
@@ -67,7 +68,7 @@ MAX_MEMBERS = 100_000  # objects a set may hold for an automation to follow it
 MAX_ACT = 100  # objects one check acts on (and names in its notification)
 MAX_CHANGES = 20  # an action function's changes kept with an object's activity (all are counted)
 DEFAULT_SCHEDULE = "*/5 * * * *"
-TICK_SECONDS = 30
+TICK_SECONDS = 5  # so a check starts within seconds of its time: people watch for it
 SEVERITIES = ("info", "warning", "critical")
 
 
@@ -208,8 +209,9 @@ def _detail(e: Exception) -> str:
     return str(getattr(e, "detail", None) or e)
 
 
-def check(app, automation: dict, by: str | None = None) -> dict:
+def check(app, automation: dict, by: str | None = None, current: bool = False) -> dict:
     """Check one automation now: which objects entered its set since the last check, and its effects on them.
+    ``current``: instead, its action on the objects in its set now (``_run_current``).
     Returns the check's summary ({state, members, entered, acted, errors, detail}); also recorded."""
     from fastapi import HTTPException
 
@@ -247,6 +249,8 @@ def check(app, automation: dict, by: str | None = None) -> dict:
         if missing:
             return finish("failed", f"{', '.join(missing)} isn't built yet: run its pipeline")
         t = visible[stages[-1]["type"]]
+        if current:
+            return _run_current(ctx, engine, store, ws, automation, d, stages, t, run_id, summary, finish, by)
         if d.trigger.kind == "digest":
             prev = next((r.get("digest") for r in store.automation_runs(ws, aid, 20)
                          if r["state"] in ("done", "partial") and r.get("digest")), None)
@@ -437,6 +441,128 @@ def _act(ctx, engine, store, ws, t, effect: ActionEffect, name: str, aid: int, k
             if len(problems) < 3:
                 problems.append(f"{k}: {_detail(e)}")
     return results
+
+
+CURRENT_TRIGGERS = ("enters_set", "changes")  # their set's objects are what they act on
+
+
+def current_plan(ctx, engine, d: AutomationDef, name: str, stages, t) -> dict:
+    """What running the action on the objects in the set now would do, with the owner's access:
+    {label, kind, values (sensitive ones masked), members, todo (those that don't have the values yet), keys (the
+    first MAX_ACT of them)}. Refused when it can't be run so."""
+    from fastapi import HTTPException
+
+    from . import ontology
+    from .api import functions as functions_api, ontology as objects_api
+
+    if d.action is None:
+        raise Refused("it has no action: it only notifies")
+    if d.trigger.kind not in CURRENT_TRIGGERS:
+        raise Refused("only a guard on objects that enter a set or change can run on its current objects")
+    q, lit, user = ontology.q, ontology.lit, ctx.state.user
+    todo = "TRUE"
+    if d.action.kind == "action":
+        reason = d.action.reason.strip() or f"Entity Guard “{name}”"
+        try:
+            a, values = objects_api._checked_action(t, d.action.name, d.action.values, reason, user)
+        except objects_api._ActionRefused as e:
+            raise Refused(f"{d.action.name}: {e}") from None
+        if a.kind == "create":
+            raise Refused(f"{a.label or a.api_name} makes a new object")
+        label, kind = a.label or a.api_name, a.kind
+        shown = {p: (ontology.MASK if p != "to" and t.prop(p).sensitive else v) for p, v in values.items()}
+        if kind == "edit" and values:  # an object that has every value already is left alone
+            todo = " OR ".join(f"CAST(r.{q(p)} AS VARCHAR) IS DISTINCT FROM "
+                               f"{'NULL' if v is None else lit(str(v))}" for p, v in values.items())
+    else:
+        try:
+            f, _ = functions_api._published_def(ctx, d.action.name)
+        except HTTPException as e:
+            raise Refused(_detail(e)) from None
+        if f.kind != "action" or f.on != t.api_name:
+            raise Refused(f"{f.name} isn't an action function on {t.api_name}")
+        if not ontology.allows(user, f.allowed, False):
+            raise Refused(f"its owner may not run {f.label or f.name}")
+        label, kind, shown = f.label or f.name, "function", d.action.values
+    pk, sql = q(t.primary_key), stages[-1]["sql"]
+    _, counts = engine.query(f"SELECT COUNT(DISTINCT r.{pk}), COUNT(DISTINCT CASE WHEN {todo} THEN r.{pk} END) "
+                             f"FROM ({sql}) AS r")
+    _, rows = engine.query(f"SELECT DISTINCT CAST(r.{pk} AS VARCHAR) AS k FROM ({sql}) AS r "
+                           f"WHERE r.{pk} IS NOT NULL AND ({todo}) ORDER BY k LIMIT {MAX_ACT}")
+    return {"label": label, "kind": kind, "values": shown, "members": int(counts[0][0]), "todo": int(counts[0][1]),
+            "keys": [r[0] for r in rows]}
+
+
+def preview_current(app, automation: dict) -> dict:
+    """``current_plan`` of a guard as it is now, for its page to confirm."""
+    from . import object_sets
+    from .api import ontology as objects_api
+    from .api.deps import CatalogPaths
+
+    d = AutomationDef.model_validate(automation["automation"])
+    ctx = owner_context(app, automation["owner"])
+    visible = objects_api._visible(ctx)
+    engine = objects_api._Engine(CatalogPaths(app.state.settings.workspace, app.state.settings.catalog_dir))
+    try:
+        stages = object_sets.compile(d.trigger.set, visible, ctx.state.user)
+        missing = [x for x in object_sets.link_tables(d.trigger.set, visible) if x not in engine.tables]
+        if missing:
+            raise Refused(f"{', '.join(missing)} isn't built yet: run its pipeline")
+        t = visible[stages[-1]["type"]]
+        return {**current_plan(ctx, engine, d, automation["name"], stages, t), "type": t.api_name, "limit": MAX_ACT}
+    finally:
+        engine.close()
+
+
+def _run_current(ctx, engine, store, ws: str, automation: dict, d: AutomationDef, stages, t, run_id: int,
+                 summary: dict, finish, by: str | None) -> dict:
+    """The guard's action on the objects in its set now (the first MAX_ACT without the action's values), recorded as
+    a check and in the activity. It sends no notification, and what the next check compares with stays as it was,
+    but for the objects acted on: other changes since the last check still fire."""
+    from . import object_sets, ontology
+    from .api import ontology as objects_api
+
+    aid, name = automation["id"], automation["name"]
+    owner = ctx.state.user.username if ctx.state.user else None
+    plan = current_plan(ctx, engine, d, name, stages, t)
+    now = _members(engine, stages[-1]["sql"], t, d.trigger.watch)
+    if now is None:
+        return finish("failed", f"the set holds more than {MAX_MEMBERS:,} objects: narrow it with filters")
+    summary["members"] = len(now)
+    before = store.automation_members(ws, aid)
+    keys = [k for k in plan["keys"] if k in now]
+    results: dict[str, dict] = {}
+    problems: list[str] = []
+    if keys:
+        pk = ontology.q(t.primary_key)
+        cols, rows = engine.query(f"SELECT * FROM ({stages[-1]['sql']}) AS r WHERE CAST(r.{pk} AS VARCHAR) IN "
+                                  f"({', '.join(ontology.lit(k) for k in keys)})")
+        edits, _ = objects_api._edits(ctx, t, keys)
+        at = cols.index(t.primary_key)
+        titles = {str(r[at]): ontology.to_object(t, cols, r, False, edits.get(str(r[at])))["title"] for r in rows}
+        summary["objects"] = [{"key": k, "title": titles.get(k)} for k in keys]
+        results = _act(ctx, engine, store, ws, t, d.action, name, aid, keys, owner, problems)
+    acted = {k for k, r in results.items() if not r.get("error")}
+    summary["acted"], summary["errors"] = len(acted), len(results) - len(acted)
+    after = _members(engine, object_sets.compile(d.trigger.set, objects_api._visible(ctx),
+                                                 ctx.state.user)[-1]["sql"], t, d.trigger.watch) or {}
+    store.replace_automation_members(ws, aid, {**(now if before is None else before),
+                                               **{k: after.get(k, now[k]) for k in acted}})
+    if results:
+        store.record_activity(ws, aid, name, automation["owner"], run_id, [
+            {"kind": "action", "state": "failed" if results[o["key"]].get("error") else "done", "type": t.api_name,
+             "key": o["key"], "title": o["title"], "detail": {**results[o["key"]], "current": True}}
+            for o in summary["objects"]])
+        store.audit(ws, owner, "automation_fired", t.api_name, None,
+                    {"automation": aid, "name": name, "trigger": "current", "by": by, "entered": 0,
+                     "acted": summary["acted"], "errors": summary["errors"]})
+    note = f"Run on its current objects: {len(acted):,} of {plan['members']:,} changed"
+    if had := plan["members"] - plan["todo"]:
+        note += f"; {had:,} had the values already"
+    if left := plan["todo"] - len(keys):
+        note += f"; {left:,} more to do (at most {MAX_ACT} at a time)"
+    state = "done" if not summary["errors"] else "partial" if acted else "failed"
+    return finish(state, "; ".join([note, *problems[:3]]))
 
 
 def _members(engine, sql: str, t, watch: list[str]) -> dict[str, list] | None:
@@ -738,22 +864,23 @@ class AutomationRunner:
     def is_running(self, app, aid: int) -> bool:
         return (self._workspace(app), aid) in self.queued
 
-    def request(self, app, aid: int, by: str | None = None) -> bool:
-        """Queue a check; False when one is already queued or running."""
+    def request(self, app, aid: int, by: str | None = None, current: bool = False) -> bool:
+        """Queue a check (``current``: its action on the objects in its set now); False when one is already queued or
+        running."""
         key = (self._workspace(app), aid)
         with self.lock:
             if key in self.queued:
                 return False
             self.queued.add(key)
-        self.pool.submit(self._run, app, key, by)
+        self.pool.submit(self._run, app, key, by, current)
         return True
 
-    def _run(self, app, key, by) -> None:
+    def _run(self, app, key, by, current=False) -> None:
         try:
             store = store_for(app.state.settings)
             a = store.get_automation(key[0], key[1]) if store else None
             if a is not None and not self._stop.is_set():
-                check(app, a, by)
+                check(app, a, by, current)
         except Exception as e:  # noqa: BLE001 - the worker keeps going
             log.warning("automation %s: %s", key[1], e)
         finally:

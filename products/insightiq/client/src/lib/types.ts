@@ -673,6 +673,21 @@ export interface Automation {
   run_count?: number
 }
 
+/** What running a guard's action on the objects in its set now would do */
+export interface GuardCurrent {
+  type: string
+  /** the action's name, what it does and the values it sets (sensitive ones masked) */
+  label: string
+  kind: "edit" | "delete" | "link" | "unlink" | "function"
+  values: Record<string, unknown>
+  /** objects in the set, and those that don't have the values yet */
+  members: number
+  todo: number
+  /** the first of those, at most ``limit``: how many are done at a time */
+  keys: string[]
+  limit: number
+}
+
 /** One thing a guard did (the Activity screen). */
 export interface GuardActivityRow {
   id: number
@@ -701,6 +716,8 @@ export interface GuardActivityRow {
     notified?: boolean
     /** a guard on changes: the watched properties that have another value */
     changed?: { property: string; before: string | null; after: string | null }[]
+    /** run by hand on the objects that were in the set (Run on current objects) */
+    current?: boolean
     /** it left because it is gone (deleted) */
     gone?: boolean
     headline?: string

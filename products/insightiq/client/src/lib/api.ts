@@ -19,6 +19,7 @@ import type {
   FunctionEdit,
   GuardActivityFilter,
   GuardActivityPage,
+  GuardCurrent,
   FunctionModule,
   FunctionResult,
   ObjectFunction,
@@ -252,6 +253,9 @@ export const api = {
     request<{ deleted: number }>(`/ontology/automations/${id}/runs/delete`, { method: "POST", ...json(which) }),
   checkAutomation: (id: number) =>
     request<{ queued: boolean }>(`/ontology/automations/${id}/check`, { method: "POST" }),
+  guardCurrent: (id: number) => request<GuardCurrent>(`/ontology/automations/${id}/current`),
+  runGuardOnCurrent: (id: number, todo: number) =>
+    request<{ queued: boolean }>(`/ontology/automations/${id}/current`, { method: "POST", ...json({ todo }) }),
   appTypes: () => request<PublishedType[]>("/ontology/apps/types"),
   apps: () => request<{ available: boolean; apps: SavedApp[] }>("/ontology/apps"),
   app: (id: number) => request<SavedApp>(`/ontology/apps/${id}`),
@@ -320,20 +324,32 @@ export function usePublish() {
   })
 }
 
+/** A guard's next check is due and hasn't been seen yet (for up to 30 s: then the server isn't running them) */
+export const isDue = (a: Automation, now = Date.now()) => {
+  const late = a.enabled && a.next ? now - new Date(a.next).getTime() : -1
+  return late >= 0 && late < 30_000
+}
+/** How soon to look at guards again: every second while one runs or is due, else when the next is due (5 s at most) */
+const lookAgain = (guards: Automation[]) => {
+  if (guards.some((a) => a.running || isDue(a))) return 1000
+  const on = guards.filter((a) => a.enabled)
+  if (!on.length) return false
+  const until = on.map((a) => (a.next ? new Date(a.next).getTime() - Date.now() : 5000)).filter((ms) => ms > 0)
+  return Math.max(500, Math.min(5000, ...until))
+}
 export const useAutomations = () =>
   useQuery({
     queryKey: ["ontology", "automations"],
     queryFn: api.automations,
-    // while a check runs, look again every few seconds
-    refetchInterval: (q) => (q.state.data?.automations.some((a) => a.running) ? 2000 : false),
+    // what a guard did shows on its own (only while visible)
+    refetchInterval: (q) => lookAgain(q.state.data?.automations ?? []),
   })
 export const useAutomation = (id: number | null) =>
   useQuery({
     queryKey: ["ontology", "automations", id],
     queryFn: () => api.automation(id!),
     enabled: id !== null,
-    // a check runs: every 2 s; the guard is on: every 10 s, so new checks show up on their own (only while visible)
-    refetchInterval: (q) => (q.state.data?.running ? 2000 : q.state.data?.enabled ? 10_000 : false),
+    refetchInterval: (q) => lookAgain(q.state.data ? [q.state.data] : []),
   })
 /** A guard's checks, a page at a time; the first page follows new checks while the guard is on (only while visible) */
 export const useAutomationRuns = (id: number, page: number, size: number, live: boolean) =>
