@@ -123,3 +123,55 @@ app.kubernetes.io/name: {{ include "prooflix.name" . }}-opensearch
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/component: opensearch
 {{- end }}
+
+{{- define "prooflix.metricsServerName" -}}
+{{- printf "%s-metrics-server" (include "prooflix.fullname" .) }}
+{{- end }}
+
+{{- define "prooflix.metricsServerSelectorLabels" -}}
+app.kubernetes.io/name: {{ include "prooflix.name" . }}-metrics-server
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: metrics-server
+{{- end }}
+
+{{/*
+"true" when this release runs metrics-server. A cluster can have only one (its APIService has a fixed
+name), so "auto" installs it where there is none and keeps the one this release installed before.
+Without a cluster to ask (helm template), "auto" leaves it out.
+*/}}
+{{- define "prooflix.metricsServerEnabled" -}}
+{{- $mode := toString .Values.metricsServer.enabled }}
+{{- if not (has $mode (list "auto" "true" "false")) }}
+{{- fail (printf "metricsServer.enabled is %q: use auto, true or false" $mode) }}
+{{- end }}
+{{- if and .Values.monitoring.enabled (not .Values.monitoring.prometheus.url) }}
+{{- if eq $mode "true" }}true
+{{- else if and (eq $mode "auto") (lookup "v1" "Namespace" "" "kube-system") }}
+{{- $api := lookup "apiregistration.k8s.io/v1" "APIService" "" "v1beta1.metrics.k8s.io" }}
+{{- $notes := dig "metadata" "annotations" dict $api | default dict }}
+{{- if not $api }}true
+{{- else if and (eq (get $notes "meta.helm.sh/release-name") .Release.Name) (eq (get $notes "meta.helm.sh/release-namespace") .Release.Namespace) }}true
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
+"true" when metrics-server doesn't check the kubelets' certificates. "auto": only on kind, whose nodes
+have self-signed ones.
+*/}}
+{{- define "prooflix.kubeletInsecureTls" -}}
+{{- $mode := toString .Values.metricsServer.kubeletInsecureTls }}
+{{- if not (has $mode (list "auto" "true" "false")) }}
+{{- fail (printf "metricsServer.kubeletInsecureTls is %q: use auto, true or false" $mode) }}
+{{- end }}
+{{- if eq $mode "true" }}true
+{{- else if eq $mode "auto" }}
+{{- $nodes := (lookup "v1" "Node" "" "").items | default list }}
+{{- $other := 0 }}
+{{- range $nodes }}
+{{- if not (hasPrefix "kind://" (dig "spec" "providerID" "" .)) }}{{- $other = add1 $other }}{{- end }}
+{{- end }}
+{{- if and $nodes (eq (int $other) 0) }}true{{- end }}
+{{- end }}
+{{- end }}

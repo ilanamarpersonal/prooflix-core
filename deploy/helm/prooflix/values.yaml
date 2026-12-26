@@ -23,7 +23,7 @@ prooflix:
 
 # Monitoring: the product at /monitoring/ shows the cluster's CPU and memory and alerts on
 # limits users set. On: a service account with read-only, cluster-wide access to nodes, pods and
-# their metrics (metrics.k8s.io; the cluster needs metrics-server). Off: the pod gets no
+# their metrics (metrics.k8s.io, from metrics-server, below). Off: the pod gets no
 # Kubernetes token and Monitoring shows "not configured".
 monitoring:
   enabled: true
@@ -35,6 +35,24 @@ monitoring:
     url: ""              # e.g. http://prometheus-operated.monitoring:9090
     user: ""             # basic sign-in
     existingSecret: ""   # a Secret with key "password" (basic) or "token" (bearer)
+
+# metrics-server: what Monitoring reads CPU and memory from. A cluster can have only one.
+metricsServer:
+  # auto: install it when the cluster has none (AKS and GKE bring their own); true: always; false:
+  # never. Not installed when monitoring is off or reads Prometheus. "auto" asks the cluster, so
+  # with tools that only render the chart (helm template, Argo CD) it is left out: set true there.
+  enabled: auto
+  # Don't check the certificates of the nodes' kubelets. auto: only on kind. Other clusters with
+  # self-signed ones (kubeadm's default) need true, or metrics-server never gets ready.
+  kubeletInsecureTls: auto
+  image:
+    repository: registry.k8s.io/metrics-server/metrics-server
+    tag: v0.9.2
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
 
 # Spark: the execution engine inside pipeline tasks (Prooflix orchestrates, Spark
 # runs the work). The image has Java 17, PySpark and the Spark packages (Delta,

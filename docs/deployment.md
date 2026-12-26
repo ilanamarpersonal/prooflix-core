@@ -61,13 +61,14 @@ flowchart TB
 | Persistent volume at `/data` | Workspaces (pipelines, code, run history), the catalog and the active choice survive restarts. The claim has `helm.sh/resource-policy: keep`. |
 | Startup, liveness and readiness probes on `/api/health` | The pod only gets traffic once the server answers. |
 | `terminationGracePeriodSeconds: 60` | Running tasks get time to finish their current step on shutdown. |
-| A read-only service account for Monitoring (`monitoring.enabled`, default on) | Monitoring reads node and pod usage (`metrics.k8s.io`, so the cluster needs metrics-server), node capacity and pod limits: a ClusterRole with `get` and `list` on `nodes` and `pods` in the core and metrics API groups, nothing else. Off: the pod mounts no Kubernetes token at all and Monitoring says it isn't configured. |
+| A read-only service account for Monitoring (`monitoring.enabled`, default on) | Monitoring reads node and pod usage (`metrics.k8s.io`, from metrics-server), node capacity and pod limits: a ClusterRole with `get` and `list` on `nodes` and `pods` in the core and metrics API groups, nothing else. Off: the pod mounts no Kubernetes token at all and Monitoring says it isn't configured. |
+| metrics-server included (`metricsServer.enabled`, default `auto`) | Monitoring reads usage from it and a cluster can have only one: the chart installs it when the cluster has none, keeps the one it installed, and leaves another's alone (AKS and GKE bring their own). `auto` asks the cluster, so with tools that only render the chart (`helm template`, Argo CD) set `true` or `false`. `metricsServer.kubeletInsecureTls` skips the check of the nodes' certificates: `auto` does so only on kind; other clusters with self-signed kubelet certificates (kubeadm's default) need `true`, or `helm install --wait` ends in a timeout because metrics-server never gets ready. |
 | Ingress off by default | Keep it internal: some tabs run code on the server; reach it with `kubectl port-forward` or an internal Ingress. |
 
 Main values: `image.repository/tag/pullPolicy`, `prooflix.scheduler`,
 `prooflix.maxDepth`, `prooflix.startDate`, `prooflix.extraEnv`,
 `persistence.size/storageClass/existingClaim`, `sourceData.*`, `dataLake.*`,
-`ingress.*`, `resources`, `monitoring.enabled`, `monitoring.prometheus.*` (`url`, `user`, `existingSecret` with key
+`ingress.*`, `resources`, `metricsServer.*`, `monitoring.enabled`, `monitoring.prometheus.*` (`url`, `user`, `existingSecret` with key
 `password` or `token`: Monitoring reads Prometheus instead of metrics-server).
 
 **System parameters in the pod.** The chart sets these environment variables;
@@ -220,4 +221,5 @@ release but keeps the volume.
   memory, not across nodes.
 * Only folders under `/data` survive a pod restart; the folder picker can
   browse the whole container filesystem.
-* No authentication: anyone who can reach the server can import and run code.
+* Users with the Workspace or System tab can change code that runs on the server: give
+  those tabs only to trusted people.
