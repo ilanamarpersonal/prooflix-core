@@ -59,6 +59,11 @@ export function ObjectsNav({ active }: { active: "search" | "sets" | "proposals"
   )
 }
 
+type SetBody = { name: string; description: string; shared: boolean; set: ObjectSetDef }
+
+/** What is saved of a set, as text: to tell whether there is something to save */
+const snapshot = (b: SetBody) => JSON.stringify([b.name, b.description.trim(), b.shared, b.set])
+
 /** Object sets: start from a type, filter, follow links step by step; save, share and export. */
 export function SetsPage() {
   const { id } = useParams()
@@ -70,6 +75,8 @@ export function SetsPage() {
   const saved = sets.data?.sets.find((x) => String(x.id) === id) ?? null
   const [def, setDef] = useState<ObjectSetDef | null>(null)
   const [meta, setMeta] = useState({ name: "", description: "", shared: false })
+  // what was last saved (or opened): the save button waits for a change ("": a new set, not saved yet)
+  const [baseline, setBaseline] = useState("")
   const [result, setResult] = useState<SetResult | null>(null)
   const [offset, setOffset] = useState(0)
   const location = useLocation()
@@ -82,8 +89,12 @@ export function SetsPage() {
       const same = def !== null && JSON.stringify(def) === JSON.stringify(saved.set)
       setDef(structuredClone(saved.set))
       setMeta({ name: saved.name, description: saved.description, shared: saved.shared })
+      setBaseline(snapshot(saved))
       if (!same) setResult(null)
-    } else if (!id && types.data && !def) {
+    } else if (!id) {
+      setBaseline("")
+    }
+    if (!saved && !id && types.data && !def) {
       // opened with a set (Studio's drill-down: the objects behind a number or a bar), else from the first type
       setDef(opened ? structuredClone(opened) : { type: types.data[0]?.api_name ?? "", filters: [], steps: [] })
     }
@@ -112,11 +123,9 @@ export function SetsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opened, id, types.data, location.key])
   const save = useMutation({
-    mutationFn: () => {
-      const body = { ...meta, name: meta.name.trim() || "Untitled set", set: def! }
-      return saved ? api.updateSet(saved.id, body) : api.createSet(body)
-    },
-    onSuccess: (r) => {
+    mutationFn: (body: SetBody) => (saved ? api.updateSet(saved.id, body) : api.createSet(body)),
+    onSuccess: (r, body) => {
+      setBaseline(snapshot(body)) // a change made while it was saving is still to be saved
       void qc.invalidateQueries({ queryKey: ["ontology", "sets"] })
       if (!saved) navigate(`/objects/sets/${r.id}`, { replace: true })
     },
@@ -132,6 +141,9 @@ export function SetsPage() {
     mutationFn: (format: "csv" | "parquet") => api.startExport(def!, format, meta.name.trim() || "objects"),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ["ontology", "exports"] }),
   })
+
+  const body = def && { ...meta, name: meta.name.trim() || "Untitled set", set: def }
+  const dirty = !!body && snapshot(body) !== baseline
 
   // the type each step lands on, to offer its links and properties
   const chain = useMemo(() => {
@@ -299,14 +311,22 @@ export function SetsPage() {
                 </div>
                 {save.error && <ErrorAlert title="Not saved" error={save.error} />}
                 {exporting.error && <ErrorAlert title="The export didn't start" error={exporting.error} />}
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Button
                     loading={save.isPending}
-                    disabled={sets.data?.available === false}
-                    onClick={() => save.mutate()}
+                    disabled={sets.data?.available === false || !dirty}
+                    title={dirty ? undefined : "Everything is saved"}
+                    onClick={() => body && save.mutate(body)}
                   >
                     <Save /> {saved ? "Save changes" : "Save set"}
                   </Button>
+                  {saved && !save.isPending && (
+                    <span
+                      className={cn("text-xs", dirty ? "text-amber-700 dark:text-amber-300" : "text-muted-foreground")}
+                    >
+                      {dirty ? "Unsaved changes." : "Saved."}
+                    </span>
+                  )}
                   <Button
                     variant="outline"
                     loading={exporting.isPending && exporting.variables === "csv"}
