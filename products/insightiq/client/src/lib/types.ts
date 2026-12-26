@@ -716,6 +716,8 @@ export interface GuardActivityFilter {
   type?: string
   since?: string
   until?: string
+  /** false: leaves out what since deleted guards did */
+  deleted?: boolean
 }
 
 export interface GuardActivityPage {

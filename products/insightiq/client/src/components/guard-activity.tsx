@@ -39,6 +39,7 @@ const NONE = { guard: "", kind: "", state: "", type: "", from: "", to: "" }
  */
 export function GuardActivity({ guard }: { guard?: number }) {
   const [picked, setPicked] = useState(NONE)
+  const [showDeleted, setShowDeleted] = useState(false)
   const [page, setPage] = useState(1)
   const [size, setSize] = useState(25)
   const list = useGuardActivity(
@@ -49,6 +50,7 @@ export function GuardActivity({ guard }: { guard?: number }) {
       type: picked.type,
       since: dayStart(picked.from),
       until: dayStart(picked.to, 1),
+      deleted: guard === undefined && !showDeleted ? false : undefined,
     },
     page,
     size,
@@ -77,6 +79,8 @@ export function GuardActivity({ guard }: { guard?: number }) {
     setPicked((was) => ({ ...was, ...change }))
     setPage(1)
   }
+  const guards = list.data?.guards ?? []
+  const anyDeleted = guard === undefined && guards.some((g) => g.deleted)
   const filtered = Object.values(picked).some(Boolean)
   const fit = useFitToWindow<HTMLDivElement>()
   return (
@@ -90,12 +94,14 @@ export function GuardActivity({ guard }: { guard?: number }) {
             onChange={(e) => pick({ guard: e.target.value })}
           >
             <option value="">Every guard</option>
-            {list.data?.guards.map((g) => (
-              <option key={g.id} value={g.id}>
-                {g.name}
-                {g.deleted ? " (deleted)" : ""}
-              </option>
-            ))}
+            {guards
+              .filter((g) => showDeleted || !g.deleted)
+              .map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                  {g.deleted ? " (deleted)" : ""}
+                </option>
+              ))}
           </select>
         )}
         <select
@@ -155,6 +161,22 @@ export function GuardActivity({ guard }: { guard?: number }) {
             onChange={(e) => pick({ to: e.target.value })}
           />
         </label>
+        {anyDeleted && (
+          <label className="text-muted-foreground flex items-center gap-1.5 text-xs">
+            <input
+              type="checkbox"
+              className="accent-violet-600"
+              checked={showDeleted}
+              onChange={(e) => {
+                setShowDeleted(e.target.checked)
+                // a deleted guard that was picked is no longer in the list
+                const gone = guards.some((g) => g.deleted && String(g.id) === picked.guard)
+                pick(!e.target.checked && gone ? { guard: "" } : {})
+              }}
+            />
+            Show deleted guards
+          </label>
+        )}
         {filtered && (
           <Button variant="ghost" size="sm" onClick={() => pick(NONE)}>
             Clear

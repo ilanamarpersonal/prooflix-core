@@ -624,7 +624,8 @@ Not built yet: forms of a builder's own making (a button's form is its action's)
   notifies, per line crossed, and per digest sent. Objects past a
   check's 100 are one row with their count; a check that found nothing new adds none. Users see their own guards',
   admins all. Kept in `prooflix_automation_activity` (sensitive values masked), also after the checks or the guard
-  are deleted; the first time, it is filled from the audit log, which has no failures and no objects of guards that
+  are deleted: what since deleted guards did is hidden until **Show deleted guards** is ticked (`deleted=false`), never
+  erased; the first time, it is filled from the audit log, which has no failures and no objects of guards that
   only notify.
 
 - **Insight digest** (trigger `digest`): on its schedule (daily at 07:00 UTC by default) the guard measures up to 5

@@ -335,6 +335,10 @@ def test_activity_lists_what_every_kind_of_guard_did(client):  # noqa: F811
     gone = c.get(f"{url}?guard={freeze}").json()
     assert gone["total"] == 1 and gone["activity"][0]["deleted"] and gone["activity"][0]["name"] == "Freeze big"
     assert {"id": freeze, "name": "Freeze big", "deleted": True} in gone["guards"]
+    every, kept = c.get(url).json(), c.get(f"{url}?deleted=false").json()  # left out when asked, never erased
+    assert freeze in {a["automation"] for a in every["activity"]} and kept["total"] == every["total"] - 1
+    assert freeze not in {a["automation"] for a in kept["activity"]}
+    assert keys(f"deleted=false&guard={freeze}") == (0, []) and keys(f"deleted=false&guard={watch}") == (1, [watch])
 
     # others see theirs only; an admin sees all; without the tab, nothing
     _login(c, "boss")

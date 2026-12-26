@@ -771,9 +771,10 @@ class OntologyStore:
 
     def automation_activity(self, workspace: str, owner: str | None = None, *, aid: int | None = None,
                             kind: str | None = None, state: str | None = None, object_type: str | None = None,
-                            since: str | None = None, until: str | None = None, limit: int = 25,
-                            offset: int = 0) -> tuple[list[dict], int]:
-        """What automations did, newest first (``owner``: only theirs), a page at a time, and how many there are.
+                            since: str | None = None, until: str | None = None, deleted: bool = True,
+                            limit: int = 25, offset: int = 0) -> tuple[list[dict], int]:
+        """What automations did, newest first (``owner``: only theirs), a page at a time, and how many there are;
+        without ``deleted``, only of the automations that still exist.
         ``since`` and ``until`` (not included) are times as ``_now`` writes them."""
         self._ensure()
         where, args = ["workspace = ?"], [workspace]
@@ -782,6 +783,9 @@ class OntologyStore:
             if value is not None:
                 where.append(test)
                 args.append(value)
+        if not deleted:
+            where.append("automation IN (SELECT id FROM prooflix_automation WHERE workspace = ?)")
+            args.append(workspace)
         tests = " AND ".join(where)
         with self._cursor() as cur:
             cur.execute(self._sql(f"SELECT COUNT(*) FROM prooflix_automation_activity WHERE {tests}"), tuple(args))

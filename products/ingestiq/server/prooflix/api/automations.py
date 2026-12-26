@@ -146,15 +146,17 @@ def _utc(value: datetime | None) -> str | None:
 def automation_activity(request: Request, guard: int | None = None,
                         kind: Literal["action", "entered", "left", "changed", "threshold", "digest"] | None = None,
                         state: Literal["done", "failed"] | None = None, type: str | None = None,
-                        since: datetime | None = None, until: datetime | None = None,
+                        since: datetime | None = None, until: datetime | None = None, deleted: bool = True,
                         offset: int = Query(0, ge=0), limit: int = Query(25, ge=1, le=100)) -> dict:
     """What the user's automations did (an admin's: every one), newest first, a page at a time: actions on objects,
-    objects that entered a set, digests sent. With the automations and object types there are to filter by."""
+    objects that entered a set, digests sent. With the automations and object types there are to filter by.
+    ``deleted=false`` leaves out what since deleted automations did (it is kept)."""
     store, ws = objects_api._need_store(request), objects_api._workspace(request)
     owner = None if _is_admin(request) else objects_api._username(request)
     try:
         rows, total = store.automation_activity(ws, owner, aid=guard, kind=kind, state=state, object_type=type,
-                                                since=_utc(since), until=_utc(until), limit=limit, offset=offset)
+                                                since=_utc(since), until=_utc(until), deleted=deleted, limit=limit,
+                                                offset=offset)
         past, types = store.activity_filters(ws, owner)
         now = {a["id"]: a["name"] for a in store.list_automations(ws, owner)}
     except StoreError as e:
