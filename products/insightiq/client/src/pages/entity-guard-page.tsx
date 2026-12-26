@@ -1038,34 +1038,37 @@ function Editor({
           </Section>
         )}
 
-        {!!error && <ErrorAlert title="It can't be saved" error={error} />}
-        <div className="flex flex-wrap items-center gap-2">
-          <Button loading={saving} disabled={!dirty || !!missing} onClick={save}>
-            {automation && !dirty ? <Check /> : <Save />} {!automation ? "Create guard" : dirty ? "Save" : "Saved"}
-          </Button>
-          {onCancel && (
-            <Button variant="ghost" onClick={onCancel}>
-              Cancel
+        {/* always in view, so a long form can be saved from anywhere in it */}
+        <div className="bg-card sticky bottom-0 z-10 -mx-6 -mb-6 grid gap-3 rounded-b-xl border-t px-6 py-3">
+          {!!error && <ErrorAlert title="It can't be saved" error={error} />}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button loading={saving} disabled={!dirty || !!missing} onClick={save}>
+              {automation && !dirty ? <Check /> : <Save />} {!automation ? "Create guard" : dirty ? "Save" : "Saved"}
             </Button>
-          )}
-          {automation && !dirty && savedAt && (
-            <span className="text-xs text-emerald-700 dark:text-emerald-300">
-              Saved at {savedAt.toLocaleTimeString()}.
+            {onCancel && (
+              <Button variant="ghost" onClick={onCancel}>
+                Cancel
+              </Button>
+            )}
+            {automation && !dirty && savedAt && (
+              <span className="text-xs text-emerald-700 dark:text-emerald-300">
+                Saved at {savedAt.toLocaleTimeString()}.
+              </span>
+            )}
+            {automation && dirty && !missing && (
+              <span className="text-xs text-amber-700 dark:text-amber-300">Unsaved changes.</span>
+            )}
+            {dirty && missing && <span className="text-xs text-amber-700 dark:text-amber-300">{missing}</span>}
+            <span className="text-muted-foreground text-xs">
+              {def.trigger.kind === "digest"
+                ? automation
+                  ? "Changing its objects, metrics or segments starts again from today's values."
+                  : "Its first digest is sent at once with today's values; later ones tell what changed. Check now is on its page once it's created."
+                : automation
+                  ? "Changing what it follows starts again from how things are now."
+                  : "Its first check only takes note of how things are: what happens later fires it. Check now is on its page once it's created."}
             </span>
-          )}
-          {automation && dirty && !missing && (
-            <span className="text-xs text-amber-700 dark:text-amber-300">Unsaved changes.</span>
-          )}
-          {dirty && missing && <span className="text-xs text-amber-700 dark:text-amber-300">{missing}</span>}
-          <span className="text-muted-foreground text-xs">
-            {def.trigger.kind === "digest"
-              ? automation
-                ? "Changing its objects, metrics or segments starts again from today's values."
-                : "Its first digest is sent at once with today's values; later ones tell what changed. Check now is on its page once it's created."
-              : automation
-                ? "Changing what it follows starts again from how things are now."
-                : "Its first check only takes note of how things are: what happens later fires it. Check now is on its page once it's created."}
-          </span>
+          </div>
         </div>
       </CardContent>
     </Card>
