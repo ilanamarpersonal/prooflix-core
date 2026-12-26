@@ -284,6 +284,6 @@ needs a new image: rebuild, load it, and `kubectl rollout restart deploy/proofli
 `terraform destroy` removes the release but keeps the volume. State is stored
 locally in `terraform.tfstate`, which is not committed.
 
-Prooflix has no login, so don't expose it publicly. Pipeline tasks run inside
+Open it right after installing: the first person creates the admin account. Don't expose it publicly. Pipeline tasks run inside
 the server container, so libraries that imported projects need must be in the
 image.

@@ -31,6 +31,11 @@ flowchart LR
   (`/app/products/ingestiq/server`, `/app/products/ingestiq/client/dist`,
   `/app/products/portal/client/dist`, `/app/products/insightiq/client/dist`, `/app/products/settings/client/dist`, `/app/products/monitoring/client/dist`), because the server finds the clients
   relative to its product folder.
+* **Third-party licences:** each build writes `/app/THIRD-PARTY-LICENSES.txt`, every Python, Java and npm package
+  in the image with its licence text (`products/ingestiq/licences/collect.py`); most of these licences ask for it
+  when the image is given to others. The build stops at a package whose licence is unknown or not allowed (a GPL
+  library), or that has no text: add the text to `licences/texts/<package>.txt`. To read the file:
+  `docker run --rm --entrypoint cat prooflix:dev /app/THIRD-PARTY-LICENSES.txt`.
 * Runs as a non-root user (uid 10001) with
   `prooflix serve --host 0.0.0.0 --port 8000`.
 * Data lives under `/data`: `PROOFLIX_WORKSPACES=/data/workspaces`,
@@ -57,7 +62,7 @@ flowchart TB
 | Startup, liveness and readiness probes on `/api/health` | The pod only gets traffic once the server answers. |
 | `terminationGracePeriodSeconds: 60` | Running tasks get time to finish their current step on shutdown. |
 | A read-only service account for Monitoring (`monitoring.enabled`, default on) | Monitoring reads node and pod usage (`metrics.k8s.io`, so the cluster needs metrics-server), node capacity and pod limits: a ClusterRole with `get` and `list` on `nodes` and `pods` in the core and metrics API groups, nothing else. Off: the pod mounts no Kubernetes token at all and Monitoring says it isn't configured. |
-| Ingress off by default | There is no login; reach it with `kubectl port-forward` or an internal Ingress. |
+| Ingress off by default | Keep it internal: some tabs run code on the server; reach it with `kubectl port-forward` or an internal Ingress. |
 
 Main values: `image.repository/tag/pullPolicy`, `prooflix.scheduler`,
 `prooflix.maxDepth`, `prooflix.startDate`, `prooflix.extraEnv`,

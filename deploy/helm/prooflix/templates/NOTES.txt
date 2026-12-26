@@ -16,4 +16,4 @@ WARNING: persistence is off. Imported projects, run history and the catalog
 are lost whenever the pod restarts.
 {{- end }}
 
-Prooflix has no login: do not expose it publicly.
+The first person to open it creates the admin account: do that before you give others the address.

@@ -40,6 +40,8 @@ COPY products/monitoring/client/ products/monitoring/client/
 RUN npm run build --workspace @prooflix/ingestiq-client --workspace @prooflix/portal-client \
     --workspace @prooflix/insightiq-client --workspace @prooflix/settings-client \
     --workspace @prooflix/monitoring-client
+COPY products/ingestiq/licences/npm.mjs products/ingestiq/licences/
+RUN node products/ingestiq/licences/npm.mjs > /npm-licences.json
 
 # --- Stage 2: the Python server -----------------------------------------------
 FROM python:3.12-slim
@@ -76,6 +78,13 @@ USER 10001
 RUN .venv/bin/python -c "from pyspark.sql import SparkSession; \
 SparkSession.builder.master('local[1]').config('spark.jars.packages', '${SPARK_PACKAGES}') \
 .config('spark.jars.ivy', '/opt/spark-ivy').getOrCreate().stop()"
+
+# What the image has from others, with the licence texts. The build stops at a package whose
+# licence is unknown or doesn't fit (GPL libraries): see licences/collect.py
+USER root
+RUN --mount=type=bind,source=products/ingestiq/licences,target=/licences \
+    --mount=type=bind,from=client,source=/npm-licences.json,target=/npm-licences.json \
+    PYTHONDONTWRITEBYTECODE=1 .venv/bin/python /licences/collect.py /npm-licences.json /opt/spark-ivy /app/THIRD-PARTY-LICENSES.txt
 
 COPY --from=client /src/products/ingestiq/client/dist /app/products/ingestiq/client/dist
 COPY --from=client /src/products/portal/client/dist /app/products/portal/client/dist
