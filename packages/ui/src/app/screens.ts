@@ -1,6 +1,7 @@
 import {
   Activity,
   ArrowDownToLine,
+  ArrowUpFromLine,
   BellRing,
   Boxes,
   Database,
@@ -123,6 +124,22 @@ export const SCREENS: Screen[] = [
       "How do I find a table and its columns?",
       "What do bronze, silver and gold mean?",
       "How do I see a table's history?",
+    ],
+  },
+  {
+    id: "exports",
+    product: "ingestiq",
+    group: "data",
+    tab: ["catalog", "ingestion"], // the Catalog's tables, through Ingestion's connections: needs both
+    label: "Exports",
+    icon: ArrowUpFromLine,
+    color: "#0F8AA6",
+    home: "/exports",
+    prefixes: ["/exports"],
+    suggestions: [
+      "How do I copy a gold table to a database?",
+      "How do I export to ClickHouse every night?",
+      "What happens to a table that is already in the database?",
     ],
   },
   {

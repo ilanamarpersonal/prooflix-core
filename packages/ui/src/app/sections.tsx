@@ -15,8 +15,11 @@ export interface Section {
   color?: string
   /** where the tab starts */
   home: string
-  /** the access tab it opens with, when it isn't a tab of its own (Functions and Entity Guard: the Object Model's) */
-  tab?: string
+  /**
+   * the access tab it opens with, when it isn't a tab of its own (Functions and Entity Guard: the Object Model's);
+   * several: the user needs all of them (Exports: Catalog and Ingestion)
+   */
+  tab?: string | string[]
   /** URL prefixes that belong to this tab */
   prefixes: string[]
   /** questions AI Assist offers as quick links on this tab, before anything is asked */
@@ -48,9 +51,12 @@ export function useCurrentSection(): Section | undefined {
   return sectionIn(sections, useLocation().pathname)
 }
 
+/** Whether a user with these access tabs has the screen. */
+const opens = (s: Section, allowed: string[]) => [s.tab ?? s.id].flat().every((t) => allowed.includes(t))
+
 /** The tabs a user sees: their tabs when sign-in is on, else every tab but Users. */
 export function visibleSections<S extends Section>(sections: S[], allowed: string[] | null): S[] {
-  return allowed ? sections.filter((s) => allowed.includes(s.tab ?? s.id)) : sections.filter((s) => s.id !== "users")
+  return allowed ? sections.filter((s) => opens(s, allowed)) : sections.filter((s) => s.id !== "users")
 }
 
 /**
@@ -66,8 +72,8 @@ export function useScreens(): (id: string) => { label: string; open: () => void 
       const own = sections.find((s) => s.id === id)
       if (own) return { label: own.label, open: () => navigate(own.home) }
       const other = SCREENS.find((s) => s.id === id)
-      const visible = !auth?.enabled || !!auth.user?.visible_tabs.includes(other?.tab ?? id)
-      if (!other || !visible || other.product === productId) return null
+      if (!other || (auth?.enabled && !opens(other, auth.user?.visible_tabs ?? [])) || other.product === productId)
+        return null
       return { label: other.label, open: () => window.location.assign(productHref(other.product, other.home)) }
     },
     [sections, navigate, auth, productId],

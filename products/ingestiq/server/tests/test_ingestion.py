@@ -31,7 +31,7 @@ def test_jdbc_urls_per_type():
         "sqlserver": "com.microsoft.sqlserver.jdbc.SQLServerDriver",
         "mysql": "com.mysql.cj.jdbc.Driver",
         "postgresql": "org.postgresql.Driver",
-        "kafka": "", "s3": "", "azure": "", "gcs": "",
+        "kafka": "", "clickhouse": "", "s3": "", "azure": "", "gcs": "",
     }
     kafka = Connection("k", "kafka", "broker", 9092, "", "")
     assert kafka.jdbc_url == "broker:9092"  # a Kafka connection's address is its bootstrap server
@@ -113,7 +113,8 @@ JOB = {
 def test_connection_and_job_api(client):
     c, ws = client
     kinds = c.get("/api/ingestion/kinds").json()
-    assert [k["kind"] for k in kinds] == ["oracle", "sqlserver", "mysql", "postgresql", "kafka", "s3", "azure", "gcs"]
+    assert [k["kind"] for k in kinds] == ["oracle", "sqlserver", "mysql", "postgresql", "kafka", "clickhouse", "s3", "azure",
+                                         "gcs"]
     oracle_fields = [f["key"] for f in kinds[0]["fields"]]
     assert "connect_by" in oracle_fields and "encrypt" not in oracle_fields
 

@@ -58,6 +58,9 @@ import {
   type AiAssistSqlFix,
   type AiAssistSqlWrite,
   type MethodStats,
+  type DbExport,
+  type DbExportIn,
+  type DbExports,
 } from "./types"
 
 // shared by every product: the API helper, its error and the 401 event
@@ -185,6 +188,14 @@ export const api = {
     request<StorageFolder[]>(`/ingestion/connections/${encodeURIComponent(name)}/folders`),
   kafkaTopics: (name: string) => request<KafkaTopic[]>(`/ingestion/connections/${encodeURIComponent(name)}/topics`),
   cdcCheck: (name: string) => request<CdcCheck>(`/ingestion/connections/${encodeURIComponent(name)}/cdc-check`),
+  dbExports: () => request<DbExports>("/ingestion/exports"),
+  saveDbExport: (id: string, body: DbExportIn, createOnly: boolean, replaceExisting: boolean) =>
+    request<DbExport>(
+      `/ingestion/exports/${encodeURIComponent(id)}?create_only=${createOnly}&replace_existing=${replaceExisting}`,
+      { method: "PUT", body: JSON.stringify(body) },
+    ),
+  deleteDbExport: (id: string) => request<void>(`/ingestion/exports/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  runDbExport: (id: string) => request<Run>(`/ingestion/exports/${encodeURIComponent(id)}/runs`, { method: "POST" }),
   ingestionJobs: () => request<IngestionJobs>("/ingestion/jobs"),
   ingestionMethods: () => request<MethodStats[]>("/ingestion/methods"),
   saveIngestionJob: (id: string, body: IngestionJobIn, createOnly: boolean) =>
@@ -554,6 +565,7 @@ export function useSaveDbConnection() {
     mutationFn: ({ name, body }: { name: string; body: DbConnectionIn }) => api.saveDbConnection(name, body),
     onSuccess: (_, { name }) => {
       qc.invalidateQueries({ queryKey: ["ingestion", "connections"] })
+      qc.invalidateQueries({ queryKey: ["ingestion", "exports"] })
       qc.invalidateQueries({ queryKey: ["ingestion", "tables", name] })
     },
   })
@@ -564,6 +576,49 @@ export function useDeleteDbConnection() {
   return useMutation({
     mutationFn: (name: string) => api.deleteDbConnection(name),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["ingestion", "connections"] }),
+  })
+}
+
+export const useDbExports = () =>
+  useQuery({ queryKey: ["ingestion", "exports"], queryFn: api.dbExports, refetchInterval: 10_000 })
+
+/** Saves an export and, with `run`, starts it. */
+export function useSaveDbExport() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async (v: {
+      id: string
+      body: DbExportIn
+      createOnly: boolean
+      replaceExisting: boolean
+      run: boolean
+    }) => {
+      const saved = await api.saveDbExport(v.id, v.body, v.createOnly, v.replaceExisting)
+      if (v.run) await api.runDbExport(v.id)
+      return saved
+    },
+    onSettled: () => {
+      for (const key of [["ingestion", "exports"], ["pipelines"], ["runs"]]) qc.invalidateQueries({ queryKey: key })
+    },
+  })
+}
+
+export function useRunDbExport() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) => api.runDbExport(id),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["runs"] }),
+  })
+}
+
+export function useDeleteDbExport() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) => api.deleteDbExport(id),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["ingestion", "exports"] })
+      qc.invalidateQueries({ queryKey: ["pipelines"] })
+    },
   })
 }
 

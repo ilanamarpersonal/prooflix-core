@@ -90,6 +90,13 @@ in the workspace, or a folder in `catalog/` (next to `workspaces/`, set with
 adds CSV or JSON files as tables; **Export** downloads a table as CSV, or as a
 ZIP with a Parquet file, and a schema or the whole catalog as a ZIP.
 
+The **Exports** tab copies gold tables to PostgreSQL, MySQL, SQL Server, Oracle or
+ClickHouse (the Catalog's **Export → To a database…** opens it for the selected table). Choose (or add) a connection, tick the tables, and run it now or on a
+schedule. Each run makes the table in the database hold the rows the gold table has now;
+a failed run leaves the old rows. Prooflix asks before replacing a table that was already
+there. The database user needs to create, write and drop tables in that schema. Users need
+both the Catalog and the Ingestion tab.
+
 ## System parameters
 
 The **System** tab lists every server setting (`PROOFLIX_*`) with the value in
@@ -128,7 +135,7 @@ users and choose for each one:
 
 * **Role:** an admin sees every tab and manages users; a user sees only their tabs.
 * **Tabs:** which of Pipelines, Ingestion, SQL Editor, Catalog, Workspace
-  and System the user sees. The server enforces it too: a user can't
+  and System the user sees (Exports shows with both Ingestion and Catalog). The server enforces it too: a user can't
   call the API of a tab they don't have. Workspace (it changes the code pipelines
   run) and System (it changes the server's configuration) are as powerful as an
   admin, so give them only to trusted people; only admins save pipelines with shell

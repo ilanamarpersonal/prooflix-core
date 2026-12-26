@@ -1,8 +1,9 @@
-"""Connections that ingestion jobs read from (the Ingestion tab).
+"""Connections that ingestion jobs read from (the Ingestion tab) and database exports write to (Exports).
 
 A connection is a relational database (Oracle, SQL Server, MySQL or PostgreSQL), a
 Kafka cluster (``family`` "stream") or a bucket of cloud object storage (``family`` "storage": S3,
-Azure Blob / ADLS, Google Cloud Storage; see ``storage.py``). Each type asks for its own fields (``KINDS``): Oracle connects to a service name
+Azure Blob / ADLS, Google Cloud Storage; see ``storage.py``), or ClickHouse (``family`` "warehouse"),
+which exports write to and nothing reads from. Each type asks for its own fields (``KINDS``): Oracle connects to a service name
 or a SID, SQL Server has encryption settings, MySQL and PostgreSQL a database.
 Connections are server-wide and kept in ``PROOFLIX_HOME/connections.json``
 (readable by the server's user only), never in the workspace, so passwords don't
@@ -59,7 +60,7 @@ class FieldSpec:
 
 
 _HOST = FieldSpec("host", "Host", help="Name or IP address the Prooflix server reaches the database at")
-_USER = FieldSpec("user", "User", help="A read-only user is enough")
+_USER = FieldSpec("user", "User", help="A read-only user is enough to ingest; exports need one that may create tables")
 _PASSWORD = FieldSpec("password", "Password", "password", required=False)
 
 
@@ -75,7 +76,7 @@ class Kind:
     fields: tuple[FieldSpec, ...]
     jdbc_url: Callable[["Connection"], str]  # Kafka: the bootstrap server, host:port
     watermark: Callable[[str, int | None], bool]  # (column type, scale) -> can mark new rows
-    family: str = "database"  # database | stream | storage
+    family: str = "database"  # database | stream | storage | warehouse (exports only)
     cdc: bool = False  # Database CDC can read its change log (MySQL binlog, PostgreSQL logical decoding)
 
     @property
@@ -149,6 +150,15 @@ KINDS: dict[str, Kind] = {
             FieldSpec("user", "User", required=False, help="With SASL security only"),
             _PASSWORD,
         ), lambda c: f"{c.host}:{c.port}", lambda t, s: False, family="stream"),
+        # over its HTTP interface (clickhouse.py), not JDBC
+        Kind("clickhouse", "ClickHouse", "", (
+            _HOST, FieldSpec("port", "HTTP port", "number", 8123, help="8123, or 8443 with TLS"),
+            FieldSpec("use_tls", "Use TLS (https)", "bool", False, required=False),
+            FieldSpec("database", "Database", default="default"),
+            FieldSpec("user", "User", default="default", help="A user that may create tables in the database"),
+            _PASSWORD,
+        ), lambda c: f"{'https' if c.options.get('use_tls') else 'http'}://{c.host}:{c.port}",
+             lambda t, s: False, family="warehouse"),
         # cloud object storage (storage.py): one bucket or container; the files are read by object_ingest
         Kind("s3", "Amazon S3", "", (
             FieldSpec("host", "Endpoint", default="s3.amazonaws.com",
@@ -181,6 +191,7 @@ KINDS: dict[str, Kind] = {
         ), lambda c: f"gs://{c.database}", lambda t, s: False, family="storage"),
     )
 }
+EXPORT_FAMILIES = ("database", "warehouse")  # what db_exports.py can write to
 OPTION_KEYS = {"connect_by", "encrypt", "trust_server_certificate", "security_protocol", "sasl_mechanism", "region",
                "use_tls"}
 
@@ -367,23 +378,24 @@ _PRIMARY_KEY_SQL = {
 }
 
 
-def _connect(conn: Connection):
-    """A DB-API connection with the pure-Python driver for the kind."""
+def _connect(conn: Connection, wait: int | None = None):
+    """A DB-API connection with the pure-Python driver for the kind. ``wait``: seconds a statement may
+    take (browsing needs little; an export's last step copies a whole table)."""
     if conn.kind == "postgresql":
         import pg8000.dbapi
 
         return pg8000.dbapi.connect(host=conn.host, port=int(conn.port), database=conn.database,
-                                    user=conn.user, password=conn.password, timeout=TIMEOUT)
+                                    user=conn.user, password=conn.password, timeout=wait or TIMEOUT)
     if conn.kind == "mysql":
         import pymysql
 
         return pymysql.connect(host=conn.host, port=int(conn.port), database=conn.database, user=conn.user,
-                               password=conn.password, connect_timeout=TIMEOUT, read_timeout=60)
+                               password=conn.password, connect_timeout=TIMEOUT, read_timeout=wait or 60)
     if conn.kind == "sqlserver":
         import pytds
 
         return pytds.connect(server=conn.host, port=int(conn.port), database=conn.database, user=conn.user,
-                             password=conn.password, login_timeout=TIMEOUT, timeout=60)
+                             password=conn.password, login_timeout=TIMEOUT, timeout=wait or 60)
     if conn.kind == "oracle":
         import oracledb
 

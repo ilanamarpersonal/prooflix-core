@@ -15,8 +15,8 @@ changing one is fine, but on purpose: update this file in the same change and sa
    workspace (`prooflix-assets-bundle/workspace/<project>`). The only fixed contract
    between them is a task entrypoint plus `ctx` (`TaskContext`). The one exception is
    **platform tasks** (`prooflix/tasks`): generic Spark tasks the platform's own screens
-   generate pipelines for (`jdbc_ingest` for the Ingestion tab, `link_tables` for the
-   Object Model's computed links). They hold no business logic (their parameters say what
+   generate pipelines for (`jdbc_ingest` for the Ingestion tab, `db_export` for the
+   Exports tab, `link_tables` for the Object Model's computed links). They hold no business logic (their parameters say what
    to do) and use the workspace's Spark runtime (`runtime.spark_session`, `runtime.catalog`,
    `infra.materialization`), so Spark keeps one configuration, the workspace's.
 3. **Delta in Unity Catalog through Spark is the storage of record.** Bronze, silver
@@ -28,7 +28,8 @@ changing one is fine, but on purpose: update this file in the same change and sa
    objects when they are read, never writes to the lake. The fast-search indexes are copies
    in OpenSearch (`search_index.py`), built by reading the lake the same way. Exports of
    object sets read it the same way too. Computed links are built by Spark, in pipelines
-   the Object Model generates (`link_pipelines.py`). The one
+   the Object Model generates (`link_pipelines.py`). Copies of gold tables in other databases
+   (`db_exports.py`) are outputs, written by Spark and never read back. The one
    exception is the Catalog's **Drop schema → Delete permanently** (admins only when
    users are on): on an explicit request it deletes the schema's table folders; Unity
    Catalog registrations are left for Spark to drop.

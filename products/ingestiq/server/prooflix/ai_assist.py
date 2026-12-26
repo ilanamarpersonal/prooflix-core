@@ -536,7 +536,8 @@ work runs in Spark, writing Delta tables registered in Unity Catalog (catalog = 
 schemas bronze, silver, gold). Its screens: Pipelines (pipelines, runs, Run with \
 parameters), Ingestion (jobs copying source databases into bronze), Workspace (the \
 project files), SQL Editor (read-only DuckDB SQL over the data lake), Catalog (catalogs, \
-schemas and tables; import, export, drop), \
+schemas and tables; import, download, drop), Exports (copies gold tables to PostgreSQL, \
+MySQL, SQL Server, Oracle or ClickHouse, by hand or on a schedule), \
 Alerts, System (server parameters), Users and AI Assist (admins).
 
 The user asks from one of these screens; you get which one and, when the screen shows \

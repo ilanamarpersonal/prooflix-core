@@ -29,8 +29,9 @@ import { cn, formatDateTime } from "@/lib/utils"
 
 const NEW = "\u0000new"
 // the tabs a user can be given, in menu order (Users is for admins only)
-// every product's tabs (IngestIQ's, then InsightIQ's); Users and AI Assist are admins only
-const GIVABLE = SCREENS.filter((s) => s.id !== "users" && s.id !== "ai-assist")
+// every product's tabs (IngestIQ's, then InsightIQ's); Users and AI Assist are admins only,
+// and a screen with a `tab` opens with other tabs' access (Lineage, Exports): it isn't given by itself
+const GIVABLE = SCREENS.filter((s) => s.id !== "users" && s.id !== "ai-assist" && !s.tab)
 // tabs that change code or configuration running on the server: as powerful as an admin
 const TRUSTED: Record<string, string> = {
   workspace: "can change the code pipelines run on the server",

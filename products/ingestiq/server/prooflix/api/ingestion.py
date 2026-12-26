@@ -16,6 +16,8 @@ from pydantic import BaseModel, Field
 from ..connections import (KINDS, Connection, ConnectionStore, DatabaseUnreachable, cdc_check, describe,
                            kinds_for_client, topics)
 from .. import uploads
+from ..clickhouse import ClickHouse, ClickHouseError
+from ..db_exports import export_of
 from ..storage import folders as storage_folders
 from ..engine import PipelineExecutor, Scheduler
 from ..flows import flow_of, folder_readers
@@ -107,7 +109,7 @@ class CdcCheck(BaseModel):
 
 
 def _jobs_using(ws: Workspace, name: str) -> list[str]:
-    return [j["id"] for d in ws.load_all().values() if (j := job_of(d)) and j["connection"] == name]
+    return [j["id"] for d in ws.load_all().values() if (j := job_of(d) or export_of(d)) and j["connection"] == name]
 
 
 def _find(store: ConnectionStore, name: str) -> Connection:
@@ -148,7 +150,7 @@ def delete_connection(name: str, store: ConnectionStore = Depends(get_connection
                       ws: Workspace = Depends(get_workspace)) -> Response:
     used = _jobs_using(ws, name)
     if used:
-        raise HTTPException(status.HTTP_409_CONFLICT, f"Used by ingestion job{'s' if len(used) > 1 else ''} "
+        raise HTTPException(status.HTTP_409_CONFLICT, f"Used by job{'s' if len(used) > 1 else ''} "
                             f"{', '.join(used)}; delete or change those first")
     if not store.delete(name):
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"No connection named '{name}'")
@@ -162,6 +164,8 @@ async def test_connection(name: str, store: ConnectionStore = Depends(get_connec
         family = KINDS[conn.kind].family
         if family == "storage":
             found = await asyncio.to_thread(_folders, conn)
+        elif family == "warehouse":
+            found = await asyncio.to_thread(_warehouse_tables, conn)
         else:
             found = await asyncio.to_thread(topics if family == "stream" else describe, conn)
     except DatabaseUnreachable as e:
@@ -190,6 +194,13 @@ async def source_topics(name: str, store: ConnectionStore = Depends(get_connecti
         return await asyncio.to_thread(topics, conn)
     except DatabaseUnreachable as e:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(e)) from None
+
+
+def _warehouse_tables(conn: Connection) -> list[tuple[str, str]]:
+    try:
+        return ClickHouse.of(conn.for_task()).tables()
+    except ClickHouseError as e:
+        raise DatabaseUnreachable(str(e)) from None
 
 
 def _folders(conn: Connection) -> list[dict]:
@@ -419,6 +430,7 @@ def check_connection(store: ConnectionStore, method: str, name: str, what: str =
                  "files": f"A Cloud storage {what} reads a storage connection (S3, Azure, GCS)"}
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, reads.get(method) or (
             f"{name} is a Kafka connection: use the Kafka method" if kind.family == "stream"
+            else f"{name} is a {kind.label} connection: tables are only exported to it" if kind.family == "warehouse"
             else f"{name} is cloud storage: use the Cloud storage method"))
     if method == "cdc" and not kind.cdc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,

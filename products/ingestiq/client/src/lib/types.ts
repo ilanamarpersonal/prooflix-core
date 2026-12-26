@@ -275,8 +275,8 @@ export interface DbField {
 export interface DbKind {
   kind: string
   label: string
-  /** "stream": Kafka; "database": the relational databases */
-  family: "database" | "stream" | "storage"
+  /** "stream": Kafka; "database": the relational databases; "warehouse": ClickHouse, only exported to */
+  family: "database" | "stream" | "storage" | "warehouse"
   /** Database CDC can read its change log */
   cdc: boolean
   fields: DbField[]
@@ -356,6 +356,35 @@ export interface IngestionJob extends Omit<IngestionJobIn, "schedule"> {
   name: string
   schedule: { cron: string; timezone: string; enabled: boolean; next_run: string | null } | null
   errors: string[]
+}
+
+/** A gold table and where it goes in the database (MySQL, ClickHouse: schema is the database). */
+export interface ExportTable {
+  source: string
+  schema: string
+  table: string
+}
+
+export interface DbExportIn {
+  name: string | null
+  connection: string
+  tables: ExportTable[]
+  schedule: { cron: string; timezone: string; enabled: boolean } | null
+}
+
+/** Gold tables copied out to a database: a pipeline, run by hand or on its schedule. */
+export interface DbExport extends Omit<DbExportIn, "schedule"> {
+  id: string
+  name: string
+  schedule: { cron: string; timezone: string; enabled: boolean; next_run: string | null } | null
+  errors: string[]
+}
+
+export interface DbExports {
+  exports: DbExport[]
+  /** the saved connections tables can be exported to */
+  destinations: { name: string; kind: string; label: string; default_schema: string }[]
+  task_ready: boolean
 }
 
 /** A folder of a storage connection that holds files: a possible table. */

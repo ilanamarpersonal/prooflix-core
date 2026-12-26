@@ -22,6 +22,7 @@ import { DataGrid } from "@/components/data-grid"
 import { DropSchemaPanel, type Dropped } from "@/components/drop-schema-panel"
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { PageHeader } from "@prooflix/ui/app/page-header"
+import { useSections } from "@prooflix/ui/app/sections"
 import { ResizeDivider } from "@prooflix/ui/components/resize-divider"
 import { Alert, AlertDescription, AlertTitle } from "@prooflix/ui/components/ui/alert"
 import { Badge } from "@prooflix/ui/components/ui/badge"
@@ -68,6 +69,7 @@ export function CatalogPage() {
   const selectedSchema = catalog.data?.find((s) => s.name === (selected?.schema ?? schemaParam)) ?? null
   const tableCount = catalog.data?.reduce((n, s) => n + s.tables.length, 0) ?? 0
   const [importing, setImporting] = useState(false)
+  const exportsScreen = useSections().sections.some((s) => s.id === "exports") // the user has the Exports screen
   const [dropped, setDropped] = useState<Dropped | null>(null)
   const hidden = useHiddenSchemas()
   const restore = useRestoreSchema()
@@ -130,6 +132,9 @@ export function CatalogPage() {
                 what={exportTarget.what}
                 target={exportTarget.target}
                 single={!!selected}
+                databaseHref={
+                  exportsScreen ? `/exports?${new URLSearchParams(Object.entries(exportTarget.target))}` : undefined
+                }
               />
             ) : (
               <Button variant="outline" disabled>
@@ -288,17 +293,20 @@ export function CatalogPage() {
   )
 }
 
-/** Export button with a menu: CSV, or Parquet files in a ZIP. */
+/** Export button with a menu: CSV, Parquet files in a ZIP, or gold tables to a database. */
 function ExportMenu({
   label,
   what,
   target,
   single,
+  databaseHref,
 }: {
   label: string
   what: string
   target: { table?: string; schema?: string }
   single: boolean
+  /** the Exports screen with this selection; missing for users who don't have it */
+  databaseHref?: string
 }) {
   const [open, setOpen] = useState(false)
   const box = useRef<HTMLDivElement>(null)
@@ -353,6 +361,16 @@ function ExportMenu({
               <span className="text-muted-foreground text-xs">{o.hint}</span>
             </a>
           ))}
+          {databaseHref && (
+            <Link
+              role="menuitem"
+              to={databaseHref}
+              className="hover:bg-accent mt-1 flex flex-col rounded border-t px-2 py-1.5 text-sm"
+            >
+              <span>To a database…</span>
+              <span className="text-muted-foreground text-xs">gold tables, on the Exports screen</span>
+            </Link>
+          )}
         </div>
       )}
     </div>

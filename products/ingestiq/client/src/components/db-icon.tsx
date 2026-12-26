@@ -31,6 +31,19 @@ const ICONS: Record<string, { title: string; color: string; node: React.ReactNod
       />
     ),
   },
+  // drawn bars in its yellow, not ClickHouse's own logo
+  clickhouse: {
+    title: "ClickHouse",
+    color: "#D9A800",
+    node: (
+      <g fill="currentColor">
+        <rect x="2" y="3" width="3" height="18" />
+        <rect x="7" y="3" width="3" height="18" />
+        <rect x="12" y="3" width="3" height="18" />
+        <rect x="17" y="10" width="3" height="4" />
+      </g>
+    ),
+  },
   // a drawn mark (brokers linked to a hub), not Apache Kafka's logo
   kafka: {
     title: "Kafka",

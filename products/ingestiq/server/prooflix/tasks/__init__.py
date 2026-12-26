@@ -11,6 +11,8 @@ to copy, a link's SQL).
 - ``prooflix.tasks.kafka_ingest:run``: appends the messages of Kafka topics to bronze (Kafka jobs).
 - ``prooflix.tasks.object_ingest:run``: appends the new files of cloud storage folders to bronze
   (Cloud storage jobs); ``run_uploads`` does the same for the files uploaded in the Ingestion tab.
+- ``prooflix.tasks.db_export:run``: copies gold tables out to a database, ClickHouse included (the
+  Exports tab).
 - ``prooflix.tasks.link_tables:build``: builds the table of a computed link from its Spark SQL
   (the Object Model's computed links).
 - ``prooflix.tasks.fast_search:rebuild``: rebuilds the Object Model's fast-search indexes through the
@@ -44,6 +46,7 @@ PLATFORM_TASKS = frozenset({
     "prooflix.tasks.kafka_ingest:run",
     "prooflix.tasks.object_ingest:run",
     "prooflix.tasks.object_ingest:run_uploads",
+    "prooflix.tasks.db_export:run",
     "prooflix.tasks.link_tables:build",
     "prooflix.tasks.fast_search:rebuild",
 })

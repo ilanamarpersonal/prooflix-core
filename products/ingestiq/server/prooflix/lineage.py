@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import re
 
+from .db_exports import ENTRYPOINT as DB_EXPORT
 from .ontology import ObjectType, layer_of
 
 PARAM = re.compile(r"\$\{\s*params\.([A-Za-z_]\w*)\s*\}")
@@ -142,6 +143,10 @@ def _pipelines(g: _Graph, pipelines: dict, tables: dict) -> None:
                     for name in tables:  # the bronze table of that name, in each tenant's catalog
                         if layer_of(name) == "bronze" and name.split(".")[-1] == target:
                             g.edge(me, g.table(name, tables))
+            elif task.entrypoint == DB_EXPORT:
+                for x in filled.get("tables") or []:
+                    if isinstance(x, dict) and x.get("source") in tables:
+                        g.edge(g.table(x["source"], tables), me)
             elif not task.entrypoint.startswith("prooflix."):
                 reads, writes = _infer(task, pid, filled, tenant, tables)
                 for name in reads:

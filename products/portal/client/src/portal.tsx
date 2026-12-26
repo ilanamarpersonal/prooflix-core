@@ -4,6 +4,7 @@ import { AlertTriangle, ArrowRight, Bell, Loader2, Search } from "lucide-react"
 
 import { request } from "@prooflix/ui/app/request"
 import { SCREENS } from "@prooflix/ui/app/screens"
+import { visibleSections } from "@prooflix/ui/app/sections"
 import { useAuthStatus, type AuthStatus } from "@prooflix/ui/auth/api"
 import { LoginPage } from "@prooflix/ui/auth/login-page"
 import { UserMenu } from "@prooflix/ui/auth/user-menu"
@@ -163,7 +164,7 @@ function JumpTo({ tabs, products }: { tabs: string[]; products: string[] }) {
   const [active, setActive] = useState(0)
   const input = useRef<HTMLInputElement>(null)
   const screens = useMemo(
-    () => SCREENS.filter((s) => tabs.includes(s.tab ?? s.id) && products.includes(s.product)),
+    () => visibleSections(SCREENS, tabs).filter((s) => products.includes(s.product)),
     [tabs, products],
   )
   const matches = q.trim()
