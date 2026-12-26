@@ -65,7 +65,7 @@ implementation: copy its structure, not its screens.
 
 ## Moving a screen between products
 
-The SQL Editor, Catalog and ClickHouse once moved to InsightIQ and back this way. Use `git mv` for the page and the components only it
+The SQL Editor and Catalog once moved to InsightIQ and back this way. Use `git mv` for the page and the components only it
 uses, move its hooks and types from one `lib/api.ts` / `lib/types.ts` to the other, change its
 `product` in `SCREENS` and its entry in `PRODUCT_TABS`, and add it to `LEGACY_ROUTES` so old links
 redirect. Any component both products still need goes to `packages/ui`. Links to it from the

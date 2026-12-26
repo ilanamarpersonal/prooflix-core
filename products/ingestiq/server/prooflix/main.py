@@ -19,7 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 
 from . import __version__
-from .api import clickhouse as clickhouse_api, flows as flows_api, ingestion as ingestion_api, pipelines, runs, schedules, sql, system, workspace as workspace_api
+from .api import flows as flows_api, ingestion as ingestion_api, pipelines, runs, schedules, sql, system, workspace as workspace_api
 from .alerts import AlertsFileError
 from .api import alerts as alerts_api
 from .api import home as home_api
@@ -146,7 +146,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(sql.router)
     app.include_router(sql.catalog_router)
     app.include_router(system.router)
-    app.include_router(clickhouse_api.router)
     app.include_router(ingestion_api.router)
     app.include_router(flows_api.router)
     app.include_router(alerts_api.router)
@@ -179,7 +178,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 PRODUCT_PATHS = {"ingestiq": "/ingestiq", "insightiq": "/insightiq", "settings": "/settings", "monitoring": "/monitoring"}
 LEGACY_ROUTES = {
     **{t: "ingestiq" for t in ("pipelines", "runs", "ingestion", "workspace", "alerts")},
-    **{t: "ingestiq" for t in ("sql", "catalog", "clickhouse")},
+    **{t: "ingestiq" for t in ("sql", "catalog")},
     **{t: "settings" for t in ("system", "users", "ai-assist")},
 }
 

@@ -106,7 +106,6 @@ flowchart TB
 | `engine/runners.py` | Executes `python` (import + call, printout captured) and `shell` (subprocess) tasks |
 | `engine/scheduler.py` | Starts runs on their cron schedules: ticks every second, no catch-up, no overlap |
 | `api/sql.py` | Catalog listing, SQL queries, import and export over the data lake with DuckDB. Delta tables (a folder with `_delta_log`, at any depth under `data/`) are always one table each, read at their current version: the schema is their parent folder and the catalog the first folder in `data/` (`data/tenant1/lakehouse/bronze/accounts` is `tenant1.bronze.accounts`, as Spark registers it in Unity Catalog). When the data lake folder points inside a catalog (`PROOFLIX_DATA_LAKE=…/tenant1/lakehouse`), the catalog is the folder above it, so the names stay the same; only folder names are read there |
-| `clickhouse.py` | Copies a catalog table into ClickHouse over its HTTP interface: maps the columns to ClickHouse types (`Int64`, `Float64`, `String`, `Date32`, `DateTime64(6, 'UTC')`, ..., each `Nullable`), loads the rows as Parquet into a staging table and swaps it in (`EXCHANGE TABLES`) |
 | `auth.py` | Users (`PROOFLIX_HOME/users.json`, scrypt hashes), the password rules, signed session cookies, the lockout after wrong passwords, and which API paths each tab opens |
 | `api/auth.py` | Sign in and out, the first admin, changing your password, and the Users tab's routes |
 | `ontology.py` | InsightIQ's ontology: object types (source table in any layer, row rules, properties, links) in `ontology/<type>.yaml` (drafts in `ontology/.drafts/`), the object view each read goes through, the wizard's checks, search and links |
@@ -148,7 +147,6 @@ flowchart TB
 | `api/ingestion.py` | The Ingestion tab: connections (save, test, list tables) and jobs |
 | `flows.py` | Ingestion flows: a flow (parameters, schedule, ordered steps: `ingest`, `code`, `pipeline`) as a generated pipeline whose first line marks it a flow, and back; the step catalog's reader of a project's `src/` (public top-level functions, their arguments and type hints, read with `ast`, never imported) and the output keys of each function's newest successful run. See [ingestion-flows-design.md](ingestion-flows-design.md) |
 | `api/flows.py` | The Ingestion tab's flows and step catalog (`/api/ingestion/flows`, `/api/ingestion/step-catalog`) |
-| `api/clickhouse.py` | The ClickHouse tab: connection status, the gold tables with their ClickHouse columns, and the import |
 | `delta_log.py` | Replays a Delta table's `_delta_log` (newest checkpoint, then later commits) to list the Parquet files of its current version, so overwritten rows aren't read twice. Refuses deletion vectors and column mapping. |
 | `api/workspace.py` | The active workspace's files: tree, file content, import of uploaded folders, removal to trash |
 | `api/workspaces.py` | Create, list, activate and forget workspaces; list server folders for the folder picker |
@@ -332,14 +330,6 @@ Interactive docs are at `http://127.0.0.1:8000/docs` while the server runs.
 | PUT | `/api/workspaces/active` | `{path}` | The list, with `path` active. `409` while runs are going. |
 | DELETE | `/api/workspaces?path=` | | The list without `path`. Its folder is never touched; one in the workspaces folder is remembered as hidden. Removing the active workspace switches to another first (none if it was the last; `409` while runs are going). `400` for `PROOFLIX_WORKSPACE`. |
 | GET | `/api/fs/dirs?path=` | | `{path, parent, dirs}`: sub-folders on the server, for the folder picker. Default: the workspaces folder. |
-
-**ClickHouse** (gold tables copied for outside queries)
-
-| Method | Path | Body | Response |
-|---|---|---|---|
-| GET | `/api/clickhouse/status` | | `{configured, reachable, url, public_url, reader, version, error, tables: [{database, name, rows, bytes}]}` |
-| GET | `/api/clickhouse/gold-tables` | | `[{table, target, rows, columns: [{name, clickhouse_type}], error}]`: every table of a `gold` schema and the ClickHouse table it becomes (`tenant1.gold.x` -> `tenant1.x`) |
-| POST | `/api/clickhouse/import` | `{tables: ["tenant1.gold.x", ...]}` | One result per table: `{table, target, ok, rows, columns, replaced, seconds, error}`. Each table is replaced as a whole; one failing leaves its old copy and doesn't stop the others. `409` when ClickHouse isn't configured. |
 
 **Object Model** (InsightIQ's ontology; `/api/ontology` belongs to the `ontology` tab (shown as Object Model), `/api/ontology/objects` to `objects` or `ontology`; definitions are `ontology/<type>.yaml` in the active workspace, drafts `ontology/.drafts/<type>.yaml`)
 
@@ -653,9 +643,6 @@ default and where it comes from, and edits them:
 | `PROOFLIX_SEARCH_USER` / `_PASSWORD` | none | For an OpenSearch with its security on; the password is never shown |
 | `PROOFLIX_PROMETHEUS_URL` | unset (metrics-server) | Prometheus that Monitoring reads Kubernetes CPU and memory, and their history, from; it needs kube-state-metrics, the kubelet's cAdvisor metrics and node-exporter |
 | `PROOFLIX_PROMETHEUS_USER` / `_PASSWORD` / `_TOKEN` | none | Basic sign-in, or a bearer token; the password and token are never shown |
-| `PROOFLIX_CLICKHOUSE_URL` | unset (tab off) | ClickHouse HTTP endpoint gold tables are copied to |
-| `PROOFLIX_CLICKHOUSE_USER` / `_PASSWORD` | `default` / none | The user Prooflix writes with; the password is never shown in the System tab |
-| `PROOFLIX_CLICKHOUSE_PUBLIC_URL` / `_READER` | unset | The address and read-only user shown to people who query it from outside |
 | `PROOFLIX_DATA_LAKE` | unset | Default data lake folder (bronze, gold, checkpoints; read by the catalog and SQL): every workspace's `data/` links there, unless the workspace chose its own |
 
 ## Security note

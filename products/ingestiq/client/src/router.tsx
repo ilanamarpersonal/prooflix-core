@@ -1,4 +1,4 @@
-import { createBrowserRouter } from "react-router"
+import { createBrowserRouter, Navigate } from "react-router"
 
 import { ProductApp } from "@prooflix/ui/app/product-app"
 import { useIngestiqBusy } from "@/components/ingestion-activity"
@@ -6,7 +6,6 @@ import { useIngestiqBusy } from "@/components/ingestion-activity"
 import { useIngestiqCommands } from "@/lib/commands"
 import { AlertsPage } from "@/pages/alerts-page"
 import { CatalogPage } from "@/pages/catalog-page"
-import { ClickHousePage } from "@/pages/clickhouse-page"
 import { IngestionPage } from "@/pages/ingestion-page"
 import { NewPipelinePage } from "@/pages/new-pipeline-page"
 import { PipelineDetailPage } from "@/pages/pipeline-detail-page"
@@ -44,7 +43,7 @@ export const router = createBrowserRouter(
         { path: "ingestion", element: <IngestionPage /> },
         { path: "sql", element: <SqlEditorPage /> },
         { path: "catalog", element: <CatalogPage /> },
-        { path: "clickhouse", element: <ClickHousePage /> },
+        { path: "clickhouse", element: <Navigate replace to="/catalog" /> }, // the tab was removed: old bookmarks
         { path: "workspace", element: <WorkspacePage /> },
         { path: "alerts", element: <AlertsPage /> },
       ],

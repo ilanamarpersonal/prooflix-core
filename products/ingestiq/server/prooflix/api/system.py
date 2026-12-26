@@ -215,28 +215,6 @@ PARAMS: tuple[_Param, ...] = (
         _parse_dir,
     ),
     _Param(
-        "PROOFLIX_CLICKHOUSE_URL",
-        "ClickHouse HTTP endpoint the ClickHouse tab copies gold tables to.",
-        "not set: the ClickHouse tab is off",
-        lambda s: s.clickhouse_url,
-        _parse_http_url,
-    ),
-    _Param(
-        "PROOFLIX_CLICKHOUSE_USER",
-        "ClickHouse user Prooflix creates and loads the tables with.",
-        "default",
-        lambda s: s.clickhouse_user,
-        _parse_text,
-    ),
-    _Param(
-        "PROOFLIX_CLICKHOUSE_PASSWORD",
-        "Password of that ClickHouse user (never shown).",
-        "none",
-        lambda s: s.clickhouse_password or None,
-        _parse_text,
-        secret=True,
-    ),
-    _Param(
         "PROOFLIX_DATABASE_URL",
         "PostgreSQL of InsightIQ's object model: versions of published types, actions' edits, the audit log.",
         "not set: actions and the audit log are off",
@@ -310,20 +288,6 @@ PARAMS: tuple[_Param, ...] = (
         lambda s: s.prometheus_token or None,
         _parse_text,
         secret=True,
-    ),
-    _Param(
-        "PROOFLIX_CLICKHOUSE_PUBLIC_URL",
-        "Where people outside connect to query ClickHouse (shown in the ClickHouse tab).",
-        "the ClickHouse URL",
-        lambda s: s.clickhouse_public_url,
-        _parse_http_url,
-    ),
-    _Param(
-        "PROOFLIX_CLICKHOUSE_READER",
-        "The read-only ClickHouse user they connect as (shown in the ClickHouse tab).",
-        "not set",
-        lambda s: s.clickhouse_reader,
-        _parse_text,
     ),
 )
 _BY_NAME = {p.name: p for p in PARAMS}

@@ -55,9 +55,6 @@ import {
   type DropSchemaResult,
   type DropCatalogResult,
   type SqlResult,
-  type ClickHouseStatus,
-  type GoldTable,
-  type ClickHouseImportResult,
   type AiAssistSqlFix,
   type AiAssistSqlWrite,
   type MethodStats,
@@ -270,8 +267,6 @@ export const api = {
     }),
   sqlQuery: (sql: string, limit = 1000) =>
     request<SqlResult>("/sql/query", { method: "POST", body: JSON.stringify({ sql, limit }) }),
-  clickhouseStatus: () => request<ClickHouseStatus>("/clickhouse/status"),
-  goldTables: () => request<GoldTable[]>("/clickhouse/gold-tables"),
   aiAssistSqlWrite: (description: string, currentSql: string) =>
     request<AiAssistSqlWrite>("/ai-assist/sql/write", {
       method: "POST",
@@ -279,8 +274,6 @@ export const api = {
     }),
   aiAssistSqlFix: (sql: string, error: string) =>
     request<AiAssistSqlFix>("/ai-assist/sql/fix", { method: "POST", body: JSON.stringify({ sql, error }) }),
-  importToClickHouse: (tables: string[]) =>
-    request<ClickHouseImportResult[]>("/clickhouse/import", { method: "POST", body: JSON.stringify({ tables }) }),
 }
 
 const isActive = (r?: { status: Run["status"] }) => !!r && !TERMINAL_STATUSES.includes(r.status)
@@ -679,18 +672,6 @@ export function useRemoveWorkspaceItem() {
       qc.invalidateQueries({ queryKey: ["pipelines"] })
       qc.invalidateQueries({ queryKey: ["sql"] })
     },
-  })
-}
-
-export const useClickHouseStatus = () => useQuery({ queryKey: ["clickhouse", "status"], queryFn: api.clickhouseStatus })
-
-export const useGoldTables = () => useQuery({ queryKey: ["clickhouse", "gold"], queryFn: api.goldTables })
-
-export function useImportToClickHouse() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (tables: string[]) => api.importToClickHouse(tables),
-    onSettled: () => qc.invalidateQueries({ queryKey: ["clickhouse", "status"] }),
   })
 }
 

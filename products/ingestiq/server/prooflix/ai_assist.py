@@ -536,8 +536,8 @@ work runs in Spark, writing Delta tables registered in Unity Catalog (catalog = 
 schemas bronze, silver, gold). Its screens: Pipelines (pipelines, runs, Run with \
 parameters), Ingestion (jobs copying source databases into bronze), Workspace (the \
 project files), SQL Editor (read-only DuckDB SQL over the data lake), Catalog (catalogs, \
-schemas and tables; import, export, drop), ClickHouse (copies of gold \
-tables), Alerts, System (server parameters), Users and AI Assist (admins).
+schemas and tables; import, export, drop), \
+Alerts, System (server parameters), Users and AI Assist (admins).
 
 The user asks from one of these screens; you get which one and, when the screen shows \
 an error, its text. Answer questions about using Prooflix, about that error, and about \
@@ -563,7 +563,7 @@ class GeneralReply(BaseModel):
     can_fix: bool = Field(description=(
         "True only when the user has a problem (an error, something not working) that changing one of the "
         "server's settings in the System tab might fix. False for questions, explanations and navigation."))
-    open_screen: Literal["none", "pipelines", "ingestion", "workspace", "sql", "catalog", "clickhouse", "alerts",
+    open_screen: Literal["none", "pipelines", "ingestion", "workspace", "sql", "catalog", "alerts",
                          "system", "users", "ai-assist"] = Field(description=(
         "The screen to offer a button to, when the user asks to go to one or the answer sends them there; "
         "otherwise none."))

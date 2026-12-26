@@ -391,32 +391,32 @@ def test_a_failed_run_gets_proposed_fixes_to_review(client, fake):
 
 def test_any_screen_gets_proposed_setting_changes(client, fake):
     c = client
-    body = {"page": "ClickHouse (/clickhouse)", "error": "ClickHouse is not reachable at http://localhost:8123"}
+    body = {"page": "Monitoring (/monitoring)", "error": "Prometheus is not reachable at http://localhost:9090"}
     assert c.post("/api/ai-assist/fix", json=body).status_code == 409  # no key yet
     c.put("/api/ai-assist/settings", json={"model": "claude-haiku-5-5", "api_key": KEY})
-    c.put("/api/system/parameters/PROOFLIX_CLICKHOUSE_PASSWORD", json={"value": "hunter2xyz"})
-    fake.answer = SettingsFix(summary="Point Prooflix at port 18123 and start ClickHouse.", changes=[
-        SettingChange(name="PROOFLIX_CLICKHOUSE_URL", value="http://localhost:18123", reason="it listens there"),
-        SettingChange(name="PROOFLIX_CLICKHOUSE_PASSWORD", value="x", reason="secret: dropped"),
+    c.put("/api/system/parameters/PROOFLIX_PROMETHEUS_PASSWORD", json={"value": "hunter2xyz"})
+    fake.answer = SettingsFix(summary="Point Prooflix at port 19090 and start Prometheus.", changes=[
+        SettingChange(name="PROOFLIX_PROMETHEUS_URL", value="http://localhost:19090", reason="it listens there"),
+        SettingChange(name="PROOFLIX_PROMETHEUS_PASSWORD", value="x", reason="secret: dropped"),
         SettingChange(name="PROOFLIX_NOPE", value="1", reason="unknown: dropped"),
-    ], steps=["Start the ClickHouse container", " "])
+    ], steps=["Start the Prometheus container", " "])
 
     r = c.post("/api/ai-assist/fix", json=body)
     assert r.status_code == 200
     out = r.json()
-    assert out["steps"] == ["Start the ClickHouse container"]
-    assert [ch["name"] for ch in out["changes"]] == ["PROOFLIX_CLICKHOUSE_URL"]
-    assert out["changes"][0]["value"] == "http://localhost:18123"
+    assert out["steps"] == ["Start the Prometheus container"]
+    assert [ch["name"] for ch in out["changes"]] == ["PROOFLIX_PROMETHEUS_URL"]
+    assert out["changes"][0]["value"] == "http://localhost:19090"
     sent = fake.calls[-1]["messages"][0]["content"]
-    assert "PROOFLIX_CLICKHOUSE_URL" in sent and "ClickHouse is not reachable" in sent
-    assert "PROOFLIX_CLICKHOUSE_PASSWORD" not in sent and "hunter2xyz" not in sent  # secrets never sent
+    assert "PROOFLIX_PROMETHEUS_URL" in sent and "Prometheus is not reachable" in sent
+    assert "PROOFLIX_PROMETHEUS_PASSWORD" not in sent and "hunter2xyz" not in sent  # secrets never sent
 
     # applying is the System tab's own save
-    assert c.put("/api/system/parameters/PROOFLIX_CLICKHOUSE_URL", json={"value": "http://localhost:18123"}).status_code == 200
+    assert c.put("/api/system/parameters/PROOFLIX_PROMETHEUS_URL", json={"value": "http://localhost:19090"}).status_code == 200
     assert c.post("/api/ai-assist/fix", json={"page": "Catalog"}).status_code == 422  # nothing to fix
 
     # only users with the System tab may ask
-    c.post("/api/users", json={"username": "pat", "password": GOOD, "tabs": ["clickhouse"]})
+    c.post("/api/users", json={"username": "pat", "password": GOOD, "tabs": ["catalog"]})
     c.post("/api/users", json={"username": "sys", "password": GOOD, "tabs": ["system"]})
     c.post("/api/auth/logout")
     c.post("/api/auth/login", json={"username": "pat", "password": GOOD})
@@ -430,11 +430,11 @@ def test_any_screen_gets_proposed_setting_changes(client, fake):
 def test_general_answers_say_if_a_fix_applies_and_which_screen_to_open(client, fake):
     c = client
     c.put("/api/ai-assist/settings", json={"model": "claude-haiku-5-5", "api_key": KEY})
-    fake.answer = GeneralReply(answer="Use the button below.", can_fix=False, open_screen="clickhouse")
-    r = c.post("/api/ai-assist/ask", json={"question": "Take me to the ClickHouse tab", "page": "Catalog"})
-    assert r.json()["open_screen"] == "clickhouse" and r.json()["can_fix"] is False
-    fake.answer = GeneralReply(answer="ClickHouse is down.", can_fix=True, open_screen="none")
-    r = c.post("/api/ai-assist/ask", json={"question": "Why is it unreachable?", "page": "ClickHouse"})
+    fake.answer = GeneralReply(answer="Use the button below.", can_fix=False, open_screen="alerts")
+    r = c.post("/api/ai-assist/ask", json={"question": "Take me to the Alerts tab", "page": "Catalog"})
+    assert r.json()["open_screen"] == "alerts" and r.json()["can_fix"] is False
+    fake.answer = GeneralReply(answer="Prometheus is down.", can_fix=True, open_screen="none")
+    r = c.post("/api/ai-assist/ask", json={"question": "Why is it unreachable?", "page": "Prometheus"})
     assert r.json()["can_fix"] is True and r.json()["open_screen"] == ""
 
 

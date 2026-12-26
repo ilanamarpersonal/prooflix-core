@@ -66,11 +66,10 @@ flowchart LR
   executes runs on its asyncio event loop, starts scheduled runs, keeps run
   history and answers SQL queries over the data lake. It also serves the built
   clients (the portal at `/`, IngestIQ under `/ingestiq/`, InsightIQ under `/insightiq/`, Settings under `/settings/`), so production needs nothing else.
-* **Client**: a single-page app with seven sections: **Pipelines** (list, graph,
+* **Client**: a single-page app with six sections: **Pipelines** (list, graph,
   YAML, triggers, runs with live output), **Ingestion** (database connections and
   jobs that copy their tables into bronze, by hand or on a cron schedule), **SQL Editor**, **Catalog**,
-  **Workspace** (files, import, create and switch workspaces), **ClickHouse**
-  (copy gold tables to ClickHouse for outside queries) and **System** (the system
+  **Workspace** (files, import, create and switch workspaces) and **System** (the system
   parameters: view, edit, restart).
 * **CLI**: the same engine without the web UI, for scripts and CI. It uses the
   active workspace unless `--workspace` is given.

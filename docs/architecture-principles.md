@@ -21,8 +21,8 @@ changing one is fine, but on purpose: update this file in the same change and sa
    `infra.materialization`), so Spark keeps one configuration, the workspace's.
 3. **Delta in Unity Catalog through Spark is the storage of record.** Bronze, silver
    and gold are external Delta tables registered in Unity Catalog, written by Spark.
-   DuckDB in the server reads them only for the SQL Editor, Catalog, ClickHouse
-   copies and InsightIQ's ontology (object views, `ontology.py`), at their current
+   DuckDB in the server reads them only for the SQL Editor, Catalog
+   and InsightIQ's ontology (object views, `ontology.py`), at their current
    version (`delta_log.py`), and never writes them. Changes made by the object model's
    actions are rows in its PostgreSQL database (`ontology_store.py`), laid over the
    objects when they are read, never writes to the lake. The fast-search indexes are copies
@@ -59,7 +59,7 @@ changing one is fine, but on purpose: update this file in the same change and sa
    users in, and a user can open a product when they have one of its tabs
    (`PRODUCT_TABS`), so product access never needs a second check.
 9. **Least privilege towards other systems.** Read-only database users for
-   ingestion, a read-only ClickHouse user for outside queries, internal services
+   ingestion, internal services
    not exposed by default.
 10. **Safety switches can't be turned off from the UI**, for example `PROOFLIX_AUTH`.
 11. **Fail closed on security state.** If a security file in `PROOFLIX_HOME`
@@ -94,8 +94,8 @@ changing one is fine, but on purpose: update this file in the same change and sa
 17. **The system start date** (`PROOFLIX_START_DATE`) is where a first run starts
     when nothing more specific is given. It reaches tasks as `ctx.start_date` and
     `${system.start_date}`.
-18. **Swaps are atomic:** a ClickHouse copy loads a staging table and swaps it in
-    (`EXCHANGE TABLES`); files are written to a temporary file and renamed.
+18. **Swaps are atomic:** a new search index is built beside the old one and its alias is
+    moved to it; files are written to a temporary file and renamed.
 
 ## Code and API
 
@@ -111,7 +111,7 @@ changing one is fine, but on purpose: update this file in the same change and sa
     per layer (`infra/config.py`, the `Dockerfile` `SPARK_PACKAGES`, Helm values) and
     kept in sync.
 22. **Everything installable is in the Helm chart and the image** (Java, Spark
-    packages, JDBC drivers, Unity Catalog, ClickHouse); a pod starts without
+    packages, JDBC drivers, Unity Catalog); a pod starts without
     downloading anything.
 23. **Tests and docs change with the code.** Every API route has tests (sign-in on
     and off where it matters); `README.md`, `docs/server.md` (routes and

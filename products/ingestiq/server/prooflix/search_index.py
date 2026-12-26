@@ -19,8 +19,8 @@ edits as for any read.
 - **State** (indexed version, the definition's hash, counts) is kept in OpenSearch itself, in
   ``prooflix-index-state``, so the index and its state live and die together.
 
-Indexing reads the lake through the SQL Editor's locked-down DuckDB and writes only to OpenSearch,
-like the ClickHouse copies (principle 3). One job runs at a time.
+Indexing reads the lake through the SQL Editor's locked-down DuckDB and writes only to OpenSearch
+(principle 3). One job runs at a time.
 """
 
 from __future__ import annotations

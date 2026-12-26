@@ -118,8 +118,8 @@ The full reference is in [docs/server.md](docs/server.md#configuration).
 ## Users and sign-in
 
 Prooflix asks everyone to sign in, on the **portal** at `/`. After sign-in the portal shows a
-tile for each product the user can open (IngestIQ: ingestion, pipelines, SQL, catalog,
-ClickHouse; InsightIQ: the Object Model and its objects; Monitoring: Kubernetes CPU and memory), with a **Settings & Management** link (System, Users, AI Assist settings)
+tile for each product the user can open (IngestIQ: ingestion, pipelines, SQL, catalog;
+InsightIQ: the Object Model and its objects; Monitoring: Kubernetes CPU and memory), with a **Settings & Management** link (System, Users, AI Assist settings)
 for admins and users with the System tab, and every
 product has a product switcher in its top bar. A user can open a product when they have one
 of its tabs. On the first start, the sign-in page creates the first **admin** (there is no
@@ -127,8 +127,8 @@ default account). In the **Users** tab, admins add
 users and choose for each one:
 
 * **Role:** an admin sees every tab and manages users; a user sees only their tabs.
-* **Tabs:** which of Pipelines, Ingestion, SQL Editor, Catalog, Workspace,
-  ClickHouse and System the user sees. The server enforces it too: a user can't
+* **Tabs:** which of Pipelines, Ingestion, SQL Editor, Catalog, Workspace
+  and System the user sees. The server enforces it too: a user can't
   call the API of a tab they don't have. Workspace (it changes the code pipelines
   run) and System (it changes the server's configuration) are as powerful as an
   admin, so give them only to trusted people; only admins save pipelines with shell
@@ -188,14 +188,6 @@ schedule runs like any other. Its task, the platform task `prooflix.tasks.jdbc_i
 (it ships with Prooflix, see `products/ingestiq/server/prooflix/tasks`), reads the database
 with Spark over JDBC and writes Delta tables `tenant1.bronze.<table>`, using the workspace's
 Spark runtime.
-
-## ClickHouse
-
-The **ClickHouse** tab copies gold tables (the tables of a `gold` schema, such as
-`tenant1.gold.agg_transactions_per_date`) into ClickHouse with the same columns and
-types, as `tenant1.agg_transactions_per_date`. People outside Prooflix query them
-there with a read-only user (`SELECT` only). The Helm chart runs ClickHouse; see
-[docs/deployment.md](docs/deployment.md) for outside access and running it locally.
 
 ## Use it from the command line
 

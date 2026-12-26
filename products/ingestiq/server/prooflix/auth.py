@@ -44,7 +44,7 @@ ROLES = ("admin", "user")
 
 # The tabs of the products (SCREENS in packages/ui/src/app/screens.ts) a user can be given.
 TABS = (
-    "pipelines", "ingestion", "sql", "catalog", "workspace", "clickhouse", "alerts", "system",
+    "pipelines", "ingestion", "sql", "catalog", "workspace", "alerts", "system",
     "ontology", "objects", "apps", "monitoring", "notifications",
 )
 # Tabs only admins see: Users, and AI Assist (the Claude account settings).
@@ -52,7 +52,7 @@ ADMIN_TABS = ("users", "ai-assist")
 # The products this server serves (packages/ui/src/lib/products.ts) -> their tabs. A user can open
 # a product when they have one of its tabs, so access stays defined by tabs alone (principle 8).
 PRODUCT_TABS: dict[str, tuple[str, ...]] = {
-    "ingestiq": ("pipelines", "ingestion", "workspace", "sql", "catalog", "clickhouse", "alerts"),
+    "ingestiq": ("pipelines", "ingestion", "workspace", "sql", "catalog", "alerts"),
     "insightiq": ("ontology", "objects", "apps"),  # the ontology: build object types, explore objects, Studio ("apps")
     "settings": ("system", "notifications", "users", "ai-assist"),  # Settings & Management
     "monitoring": ("monitoring",),  # Kubernetes CPU and memory, and alerts on limits
@@ -71,7 +71,6 @@ TAB_PATHS: dict[str, tuple[str, ...]] = {
     "/api/workspace": ("workspace",),
     "/api/workspaces": ("workspace",),
     "/api/fs": ("workspace", "system"),  # the folder picker
-    "/api/clickhouse": ("clickhouse",),
     "/api/alerts": ("alerts",),  # rules and recent alerts; the channels' list for choosing among them
     "/api/notifications": ("notifications",),  # channels and the mail server: where alerts go
     "/api/monitoring": ("monitoring",),  # usage, limits (anyone with the tab edits them) and their alerts
