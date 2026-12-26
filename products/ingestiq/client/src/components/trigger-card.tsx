@@ -73,7 +73,8 @@ export function TriggerCard({ pipeline }: { pipeline: PipelineDetail }) {
         <div className="ml-auto flex gap-2">
           {schedule && (
             <Button variant="outline" size="sm" onClick={togglePause} disabled={setSchedule.isPending}>
-              <span className="contents">{schedule.enabled ? <Pause /> : <Play />}</span> {schedule.enabled ? "Pause" : "Resume"}
+              <span className="contents">{schedule.enabled ? <Pause /> : <Play />}</span>{" "}
+              {schedule.enabled ? "Pause" : "Resume"}
             </Button>
           )}
           <Button variant="outline" size="sm" onClick={() => setEditing(!editing)} aria-expanded={editing}>
@@ -151,7 +152,7 @@ export function TriggerFields({
             className={cn(
               "rounded-md border px-3 py-1.5 text-sm transition-colors",
               form.kind === kind
-                ? "border-primary bg-primary text-primary-foreground"
+                ? "border-button bg-button text-button-foreground"
                 : "hover:bg-accent text-muted-foreground hover:text-foreground",
             )}
           >
@@ -273,9 +274,7 @@ export function TriggerFields({
       )}
 
       {form.kind === "manual" ? (
-        <p className="text-muted-foreground">
-          {manualText}
-        </p>
+        <p className="text-muted-foreground">{manualText}</p>
       ) : (
         <div className="text-muted-foreground flex flex-wrap items-baseline gap-x-2 gap-y-1">
           <code className="text-foreground font-mono">{cron}</code>
@@ -290,7 +289,6 @@ export function TriggerFields({
           ) : null}
         </div>
       )}
-
     </>
   )
 }
@@ -306,10 +304,7 @@ function TriggerEditor({ pipeline, onDone }: { pipeline: PipelineDetail; onDone:
       <TriggerFields trigger={trigger} />
       {setSchedule.error && <ErrorAlert title="Could not save the trigger" error={setSchedule.error} />}
       <div className="flex gap-2">
-        <Button
-          onClick={save}
-          disabled={setSchedule.isPending || trigger.blocked}
-        >
+        <Button onClick={save} disabled={setSchedule.isPending || trigger.blocked}>
           {setSchedule.isPending && <Loader2 className="animate-spin" />} Save trigger
         </Button>
         <Button variant="ghost" onClick={onDone}>

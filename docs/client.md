@@ -12,7 +12,7 @@ shared package `packages/ui` (`@prooflix/ui`), which every product uses (princip
 
 | `@prooflix/ui` | What it holds |
 |---|---|
-| `styles.css` | theme tokens (light and dark), status colours, chart colours (`chart-cpu`, `chart-memory`), radius, base styles |
+| `styles.css` | theme tokens (light and dark), the main button colour (`button`), status colours, chart colours (`chart-cpu`, `chart-memory`), radius, base styles |
 | `components/ui/*` | shadcn/ui primitives: alert, badge, button (with `loading`: a spinner in place of its icons, not clickable, while work goes on), card, input, label, separator, skeleton, table, tabs, textarea |
 | `components/icon-tile`, `components/theme-toggle` | menu icon tiles; the light/dark switch (`setTheme`) |
 | `layout/product-shell` | the frame of every product: top bar (logo, product name, actions), grouped side menu, theme switch |

@@ -20,6 +20,8 @@ colours, controls and behaviour.
   ```
 - **Primitives:** import from `@prooflix/ui/components/ui/<name>` (button, card, table, tabs,
   input, badge, alert, ...).
+- **Button colour:** the main button (`<Button>`, the default variant) has the logo's yellow-to-red blend
+  (the `button-gradient` utility; `button*` tokens). A picked choice in a hand-made picker is flat `bg-button`. Secondary actions use `outline` or `ghost`, so one action stands out.
 - **Menu icons:** use `IconTile` with a colour per tab, as IngestIQ does.
 - **Theme switching:** use `ThemeToggle` or `setTheme` (key `prooflix-theme`), so every
   product switches together.

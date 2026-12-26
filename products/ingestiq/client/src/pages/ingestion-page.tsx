@@ -2096,7 +2096,7 @@ function ConnectionForm({
             className={cn(
               "flex items-center gap-2 rounded-md border px-3 py-1.5 text-sm transition-colors",
               k.kind === kindId
-                ? "border-primary bg-primary text-primary-foreground"
+                ? "border-button bg-button text-button-foreground"
                 : "hover:bg-accent text-muted-foreground hover:text-foreground",
             )}
           >

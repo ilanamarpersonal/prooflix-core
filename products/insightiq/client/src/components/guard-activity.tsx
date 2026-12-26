@@ -1,3 +1,4 @@
+import { Search } from "lucide-react"
 import { useEffect, useState } from "react"
 import { Link } from "react-router"
 
@@ -31,26 +32,31 @@ function dayStart(value: string, days = 0): string | undefined {
   return value ? new Date(y, m - 1, d + days).toISOString() : undefined
 }
 
-const NONE = { guard: "", kind: "", state: "", type: "", from: "", to: "" }
+const NONE = { guard: "", kind: "", state: "", type: "", from: "", to: "", deleted: false }
+type Picked = typeof NONE
+
+/** Something is filtered (showing deleted guards only adds to the list) */
+const filters = (p: Picked) => Object.values({ ...p, deleted: false }).some(Boolean)
 
 /**
  * What guards did, newest first: each object an action ran on (or failed on), each object that entered, left or changed in a guard
  * that only notifies, each line crossed, and each digest sent. ``guard``: one guard's; without it, every guard's the user sees.
  */
 export function GuardActivity({ guard }: { guard?: number }) {
+  // what the fields say, and what the list shows: Search applies the one to the other
   const [picked, setPicked] = useState(NONE)
-  const [showDeleted, setShowDeleted] = useState(false)
+  const [applied, setApplied] = useState(NONE)
   const [page, setPage] = useState(1)
   const [size, setSize] = useState(25)
   const list = useGuardActivity(
     {
-      guard: guard ?? (picked.guard ? Number(picked.guard) : undefined),
-      kind: picked.kind,
-      state: picked.state,
-      type: picked.type,
-      since: dayStart(picked.from),
-      until: dayStart(picked.to, 1),
-      deleted: guard === undefined && !showDeleted ? false : undefined,
+      guard: guard ?? (applied.guard ? Number(applied.guard) : undefined),
+      kind: applied.kind,
+      state: applied.state,
+      type: applied.type,
+      since: dayStart(applied.from),
+      until: dayStart(applied.to, 1),
+      deleted: guard === undefined && !applied.deleted ? false : undefined,
     },
     page,
     size,
@@ -75,17 +81,41 @@ export function GuardActivity({ guard }: { guard?: number }) {
       setPage(1)
     },
   }
-  const pick = (change: Partial<typeof NONE>) => {
-    setPicked((was) => ({ ...was, ...change }))
+  const pick = (change: Partial<Picked>) => setPicked((was) => ({ ...was, ...change }))
+  const changed = JSON.stringify(picked) !== JSON.stringify(applied)
+  // Search spins until the answer is here, and for at least a moment (a quick one would show nothing); the list's own
+  // polling and turning pages don't spin it
+  const [searching, setSearching] = useState(false)
+  const [moment, setMoment] = useState(false)
+  const search = (next: Picked) => {
+    setSearching(true)
+    setMoment(true)
+    setPicked(next)
+    setApplied(next)
     setPage(1)
+    if (JSON.stringify(next) === JSON.stringify(applied)) void list.refetch()
   }
+  useEffect(() => {
+    if (!moment) return
+    const timer = setTimeout(() => setMoment(false), 600)
+    return () => clearTimeout(timer)
+  }, [moment])
+  useEffect(() => {
+    if (searching && !moment && !list.isFetching) setSearching(false)
+  }, [searching, moment, list.isFetching])
   const guards = list.data?.guards ?? []
   const anyDeleted = guard === undefined && guards.some((g) => g.deleted)
-  const filtered = Object.values(picked).some(Boolean)
+  const filtered = filters(applied)
   const fit = useFitToWindow<HTMLDivElement>()
   return (
     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
-      <div className="flex flex-wrap items-center gap-2 text-sm">
+      <form
+        className="flex flex-wrap items-center gap-2 text-sm"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (!searching) search(picked)
+        }}
+      >
         {guard === undefined && (
           <select
             className={cn(selectClass, "max-w-56")}
@@ -95,7 +125,7 @@ export function GuardActivity({ guard }: { guard?: number }) {
           >
             <option value="">Every guard</option>
             {guards
-              .filter((g) => showDeleted || !g.deleted)
+              .filter((g) => picked.deleted || !g.deleted)
               .map((g) => (
                 <option key={g.id} value={g.id}>
                   {g.name}
@@ -166,23 +196,33 @@ export function GuardActivity({ guard }: { guard?: number }) {
             <input
               type="checkbox"
               className="accent-violet-600"
-              checked={showDeleted}
+              checked={picked.deleted}
               onChange={(e) => {
-                setShowDeleted(e.target.checked)
+                const deleted = e.target.checked
                 // a deleted guard that was picked is no longer in the list
-                const gone = guards.some((g) => g.deleted && String(g.id) === picked.guard)
-                pick(!e.target.checked && gone ? { guard: "" } : {})
+                const gone = !deleted && guards.some((g) => g.deleted && String(g.id) === picked.guard)
+                pick(gone ? { deleted, guard: "" } : { deleted })
               }}
             />
             Show deleted guards
           </label>
         )}
-        {filtered && (
-          <Button variant="ghost" size="sm" onClick={() => pick(NONE)}>
+        <Button type="submit" size="sm" loading={searching}>
+          <Search /> Search
+        </Button>
+        {(filtered || filters(picked)) && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={searching}
+            onClick={() => search({ ...NONE, deleted: picked.deleted })}
+          >
             Clear
           </Button>
         )}
-      </div>
+        {changed && <span className="text-xs text-amber-700 dark:text-amber-300">Press Search to apply.</span>}
+      </form>
       {list.error && <ErrorAlert title="The activity can't be read" error={list.error} />}
       <Card ref={fit.ref} style={fit.style} className="min-h-0">
         <CardContent className="flex min-h-0 flex-1 flex-col gap-2">

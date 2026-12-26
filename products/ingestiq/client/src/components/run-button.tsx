@@ -113,7 +113,9 @@ export function RunButton({
           title={disabledTitle ?? "More ways to run"}
           className={cn(
             "rounded-l-none px-1.5 has-[>svg]:px-1.5",
-            variant === "default" ? "border-primary-foreground/25 border-l" : "-ml-px",
+            variant === "default"
+              ? "border-button-foreground/25 border-l bg-(--button-edge) bg-none! hover:brightness-95"
+              : "-ml-px",
           )}
           onClick={() => {
             place()

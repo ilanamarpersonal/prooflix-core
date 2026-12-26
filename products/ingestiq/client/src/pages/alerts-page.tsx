@@ -515,7 +515,7 @@ function ChoiceRow({
           onClick={o.click}
           className={cn(
             "rounded-md border px-3 py-1.5 text-sm",
-            o.on ? "border-primary bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-accent",
+            o.on ? "border-button bg-button text-button-foreground" : "text-muted-foreground hover:bg-accent",
           )}
         >
           {o.label}

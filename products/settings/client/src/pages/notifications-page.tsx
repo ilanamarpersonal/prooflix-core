@@ -353,7 +353,7 @@ function ChannelForm({
                 className={cn(
                   "flex items-center gap-2 rounded-md border px-3 py-1.5 text-sm disabled:opacity-40",
                   k.kind === kind
-                    ? "border-primary bg-primary text-primary-foreground"
+                    ? "border-button bg-button text-button-foreground"
                     : "text-muted-foreground hover:bg-accent",
                 )}
               >

@@ -258,7 +258,7 @@ function UserForm({ user, me, onDone }: { user: AppUser | null; me: string; onDo
                   className={cn(
                     "rounded-md border px-3 py-1.5 text-sm disabled:opacity-50",
                     role === r
-                      ? "border-primary bg-primary text-primary-foreground"
+                      ? "border-button bg-button text-button-foreground"
                       : "text-muted-foreground hover:bg-accent",
                   )}
                 >
