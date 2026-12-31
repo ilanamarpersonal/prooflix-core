@@ -67,6 +67,7 @@ import {
 } from "@/lib/api"
 import type {
   CatalogFunction,
+  CatalogPipeline,
   CodeFlowStep,
   DbConnection,
   DbKind,
@@ -101,7 +102,7 @@ const title = (id: string) =>
     .replace(/^./, (c) => c.toUpperCase())
 
 /** A step's name from what it does: the function's name, the pipeline's id, the connection. */
-function suggestedKey(step: FlowStep): string {
+export function suggestedKey(step: FlowStep): string {
   const base =
     step.kind === "code"
       ? step.entrypoint.split(":").pop()
@@ -118,7 +119,7 @@ function suggestedKey(step: FlowStep): string {
 }
 
 /** Why an ingest row can't be saved as it is: its source or its bronze table is taken. */
-type Clash = { source?: string; target?: string }
+export type Clash = { source?: string; target?: string }
 
 /**
  * Each ingest row's clash, by "<step index>:<row index>": a table is ingested once, so a source read by an earlier row
@@ -1180,7 +1181,9 @@ function StepPanel({
           />
         )}
         {step.kind === "code" && <CodeFields step={step} onChange={onChange} catalog={catalog} refs={refs} />}
-        {step.kind === "pipeline" && <PipelineFields step={step} onChange={onChange} catalog={catalog} refs={refs} />}
+        {step.kind === "pipeline" && (
+          <PipelineFields step={step} onChange={onChange} pipelines={catalog?.pipelines} refs={refs} />
+        )}
         {step.kind === "search" && <SearchFields step={step} onChange={onChange} catalog={catalog} />}
         <CommonFields
           step={step}
@@ -1360,7 +1363,8 @@ const METHODS: { id: IngestFlowStep["method"]; label: string; family: DbKind["fa
   { id: "folder", label: "Shared folder sub-folders", family: null },
 ]
 
-function IngestFields({
+/** An Ingest step's method, connection and tables (a pipeline's ingestion step too: ingest-step-panel.tsx). */
+export function IngestFields({
   step,
   onChange,
   connections,
@@ -1835,18 +1839,20 @@ function CodeFields({
   )
 }
 
-function PipelineFields({
+/** The pipeline a step runs and its parameters (a pipeline's own step too: pipeline-step-panel.tsx). */
+export function PipelineFields({
   step,
   onChange,
-  catalog,
+  pipelines: listed,
   refs,
 }: {
   step: PipelineFlowStep
-  onChange: (step: FlowStep) => void
-  catalog: StepCatalog | undefined
+  onChange: (step: PipelineFlowStep) => void
+  /** undefined: loading */
+  pipelines: CatalogPipeline[] | undefined
   refs: RefGroup[]
 }) {
-  const pipelines = catalog?.pipelines ?? []
+  const pipelines = listed ?? []
   const p = pipelines.find((x) => x.id === step.pipeline)
   const declared = Object.entries(p?.parameters ?? {})
   const extra = Object.keys(step.parameters).filter((k) => p && !(k in p.parameters))
@@ -1871,7 +1877,7 @@ function PipelineFields({
             onChange({ ...step, pipeline: e.target.value, parameters: keep })
           }}
         >
-          <option value="">{catalog ? "Choose…" : "Loading…"}</option>
+          <option value="">{listed ? "Choose…" : "Loading…"}</option>
           {step.pipeline && !p && <option value={step.pipeline}>{step.pipeline} (not found)</option>}
           {pipelines.map((x) => (
             <option key={x.id} value={x.id}>

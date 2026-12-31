@@ -15,9 +15,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
 from .. import linked_folders
+from ..config import Settings
 from ..linked_folders import KINDS, LINK_NAMES, FolderError, Kind
 from ..pipelines import Workspace
 from .deps import get_workspace
+from .step_rights import check_file_steps_kept, check_may_remove
 
 router = APIRouter(prefix="/api/workspace", tags=["workspace"])
 
@@ -63,7 +65,11 @@ def _node(root: Path, p: Path) -> WorkspaceNode:
         return WorkspaceNode(
             name=p.name, path=rel, type="dir", children=[_node(root, c) for c in entries]
         )
-    return WorkspaceNode(name=p.name, path=rel, type="file", size=p.stat().st_size)
+    try:
+        size = p.stat().st_size
+    except OSError:  # a link to a folder that is gone (source/, data/), or a file deleted meanwhile
+        size = None
+    return WorkspaceNode(name=p.name, path=rel, type="file", size=size)
 
 
 def resolve_inside(root: Path, rel: str, protected: Path | None = None) -> Path:
@@ -159,6 +165,9 @@ def import_files(body: ImportIn, request: Request, ws: Workspace = Depends(get_w
             },
         )
 
+    for rel in existing:
+        check_file_steps_kept(request, root, (root / rel).resolve(), decoded[rel])
+
     for rel, data in decoded.items():
         target = root / rel
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -193,6 +202,7 @@ def remove_item(
     target = resolve_inside(root, rel, request.app.state.settings.home)
     if target == root or not target.exists():
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"'{path}' not found")
+    check_may_remove(request, root, target)
     kind: Literal["dir", "file"] = "dir" if target.is_dir() else "file"
     files = sum(1 for p in target.rglob("*") if p.is_file()) if kind == "dir" else 1
     stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -266,6 +276,7 @@ async def save_file(body: FileSave, request: Request, ws: Workspace = Depends(ge
     if body.modified is not None and abs(st.st_mtime - body.modified) > 1e-6:
         raise HTTPException(status.HTTP_409_CONFLICT,
                             "The file changed since you opened it; reload it, then make your change again")
+    check_file_steps_kept(request, ws.root, target, data)
     tmp = target.with_name(f".{target.name}.saving")
     tmp.write_bytes(data)
     os.chmod(tmp, st.st_mode & 0o777)
@@ -286,6 +297,8 @@ class LinkedFolderOut(BaseModel):
     server_default: str | None  # PROOFLIX_SOURCE_DATA / PROOFLIX_DATA_LAKE (Helm sourceData / dataLake)
     linked: bool  # the workspace's folder is a link to it
     reset: bool = False  # reset to the workspace's own folder, ignoring the server default
+    start_date: str | None = None  # source data: PROOFLIX_START_DATE in use; older files are skipped on a table's first run
+    problem: str | None = None  # why loads from a folder can't use it: it is inside the project tree
 
 
 class LinkedFolderIn(BaseModel):
@@ -299,7 +312,7 @@ def _kind(name: str) -> Kind:
     return URL_KINDS[name]
 
 
-def _folder_out(ws: Workspace, r: linked_folders.Resolved) -> LinkedFolderOut:
+def _folder_out(ws: Workspace, r: linked_folders.Resolved, settings: Settings) -> LinkedFolderOut:
     here = ws.root.resolve() / KINDS[r.kind].link
     return LinkedFolderOut(
         kind=r.kind,
@@ -310,6 +323,9 @@ def _folder_out(ws: Workspace, r: linked_folders.Resolved) -> LinkedFolderOut:
         server_default=str(r.server_default) if r.server_default else None,
         linked=here.is_symlink() and here.resolve() == r.path,
         reset=r.reset,
+        start_date=settings.start_date if r.kind == "source_data" else None,
+        problem=linked_folders.outside_error(r.kind, r.path, settings.project_folders)
+        if settings.external_folders else None,
     )
 
 
@@ -317,7 +333,8 @@ def _folder_out(ws: Workspace, r: linked_folders.Resolved) -> LinkedFolderOut:
 def get_linked_folder(name: str, request: Request, ws: Workspace = Depends(get_workspace)) -> LinkedFolderOut:
     """The active workspace's source data (``source-data``) or data lake (``data-lake``) folder."""
     kind = _kind(name)
-    return _folder_out(ws, linked_folders.resolve(ws.root, kind, request.app.state.settings.folder_defaults[kind]))
+    settings = request.app.state.settings
+    return _folder_out(ws, linked_folders.resolve(ws.root, kind, settings.folder_defaults[kind]), settings)
 
 
 @router.put("/folders/{name}", response_model=LinkedFolderOut)
@@ -339,8 +356,9 @@ def set_linked_folder(
     try:
         settings = request.app.state.settings
         r = linked_folders.set_workspace_setting(
-            ws.root, kind, path, settings.folder_defaults[kind], settings.home, reset=body.reset
+            ws.root, kind, path, settings.folder_defaults[kind], settings.home, reset=body.reset,
+            outside=settings.project_folders if settings.external_folders else None,
         )
     except (FolderError, OSError) as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
-    return _folder_out(ws, r)
+    return _folder_out(ws, r, settings)

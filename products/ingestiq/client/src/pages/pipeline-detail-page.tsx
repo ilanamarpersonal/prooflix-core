@@ -1,10 +1,13 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router"
-import { ArrowUpRight, FileCode2, List, Loader2, PanelRightOpen, Trash2, Workflow, X } from "lucide-react"
+import { ArrowUpRight, FileCode2, List, Loader2, PanelRightOpen, Pencil, Plus, Trash2, Workflow, X } from "lucide-react"
 
 import { ErrorAlert, ValidationErrors } from "@prooflix/ui/app/error-alert"
+import { IngestStepPanel } from "@/components/ingest-step-panel"
+import { PipelineStepPanel } from "@/components/pipeline-step-panel"
 import { KeyValues } from "@/components/key-values"
 import { PageHeader } from "@prooflix/ui/app/page-header"
+import { PipelineDetailsForm } from "@/components/pipeline-details-form"
 import { PipelineApiPanel } from "@/components/pipeline-api-panel"
 import { PipelineGraph } from "@/components/pipeline-graph"
 import { RunButton } from "@/components/run-button"
@@ -22,7 +25,16 @@ import { Button } from "@prooflix/ui/components/ui/button"
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@prooflix/ui/components/ui/card"
 import { Skeleton } from "@prooflix/ui/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@prooflix/ui/components/ui/tabs"
-import { ApiError, useDeletePipeline, usePipeline, useRunTree, useRuns } from "@/lib/api"
+import {
+  ApiError,
+  useAuthStatus,
+  useDeletePipeline,
+  useIngestSteps,
+  usePipeline,
+  usePipelineStep,
+  useRunTree,
+  useRuns,
+} from "@/lib/api"
 import type { RunStatus } from "@/lib/types"
 import { cn, formatDateTime, formatDuration } from "@/lib/utils"
 
@@ -36,6 +48,31 @@ export function PipelineDetailPage() {
   const del = useDeletePipeline()
   const [params] = useSearchParams()
   const [selected, setSelected] = useState<string | null>(null)
+  const ingest = useIngestSteps(pipelineId, !!pipeline?.valid)
+  const removeStep = usePipelineStep(pipelineId)
+  const auth = useAuthStatus().data
+  // with users on, only an admin may delete a pipeline or a step (the server checks it too)
+  const canDelete = !auth?.enabled || auth.user?.role === "admin"
+  // the step being edited (key null: one being added), instead of the selected task
+  const [editing, setEditing] = useState<{ kind: "ingest" | "pipeline"; key: string | null } | null>(null)
+  const [renaming, setRenaming] = useState(false)
+  // Open task: brings the task's card into view and outlines it for a moment (it is below the graph)
+  const taskCard = useRef<HTMLDivElement>(null)
+  const [opened, setOpened] = useState(0)
+  useEffect(() => {
+    if (!opened) return
+    taskCard.current?.scrollIntoView({ block: "nearest", behavior: "smooth" })
+    const timer = setTimeout(() => setOpened(0), 1500)
+    return () => clearTimeout(timer)
+  }, [opened])
+  const edit = (kind: "ingest" | "pipeline", key: string | null) => {
+    setSelected(null)
+    setEditing({ kind, key })
+  }
+  const show = (key: string | null) => {
+    setEditing(null)
+    setSelected(key)
+  }
   // a run of this pipeline that is (or was, on this visit) running: its printout shows under the graph
   const activeId = runs.data?.find((r) => r.pipeline === pipelineId && isRunActive(r))?.id
   const [watched, setWatched] = useState<string | null>(null)
@@ -70,9 +107,27 @@ export function PipelineDetailPage() {
   const selectedTask = tasks.find((t) => t.key === selected)
 
   // A task's links: its source code and the pipeline it calls.
+  const deleteStep = (key: string) => {
+    const waiting = pipeline.graph.edges.filter((e) => e.source === key).map((e) => e.target)
+    const after = pipeline.graph.edges.filter((e) => e.target === key).map((e) => e.source)
+    const only = pipeline.graph.nodes.length === 1
+    const then = only
+      ? " It is the only step: the pipeline can't run until you add another."
+      : !waiting.length
+        ? ""
+        : after.length
+          ? ` ${waiting.join(", ")} will run after ${after.join(", ")} instead.`
+          : ` ${waiting.join(", ")} will no longer wait for it.`
+    if (!confirm(`Delete the step ${key} from ${pipeline.name}?${then} Tables it wrote stay.`)) return
+    removeStep.mutate({ key, step: null, before: [] }, { onSuccess: () => show(null) })
+  }
   const taskLinks = (key: string): TaskAction[] => {
     const node = pipeline.graph.nodes.find((n) => n.key === key)
     const links: TaskAction[] = []
+    if (ingest.data?.steps.some((s) => s.key === key))
+      links.push({ label: "Edit ingestion", icon: Pencil, onSelect: () => edit("ingest", key) })
+    if (ingest.data?.pipeline_steps.some((s) => s.key === key))
+      links.push({ label: "Edit step", icon: Pencil, onSelect: () => edit("pipeline", key) })
     if (node?.source_file)
       links.push({
         label: "Open source code",
@@ -85,6 +140,8 @@ export function PipelineDetailPage() {
         icon: Workflow,
         onSelect: () => navigate(`/pipelines/${node.pipeline}`),
       })
+    if (canDelete && pipeline.valid && ingest.data && !ingest.data.generated)
+      links.push({ label: "Delete step", icon: Trash2, onSelect: () => deleteStep(key) })
     return links
   }
 
@@ -104,6 +161,18 @@ export function PipelineDetailPage() {
         title={
           <span className="flex min-w-0 items-center gap-2">
             <span className="truncate">{pipeline.name}</span>
+            {pipeline.valid && ingest.data && !ingest.data.generated && !renaming && (
+              <Button
+                variant="ghost"
+                size="icon"
+                className="text-muted-foreground size-7 shrink-0"
+                aria-label="Edit name and description"
+                title="Edit name and description"
+                onClick={() => setRenaming(true)}
+              >
+                <Pencil />
+              </Button>
+            )}
             <RunningBadge runs={activeRuns} className="text-sm" />
           </span>
         }
@@ -115,9 +184,11 @@ export function PipelineDetailPage() {
                 <List /> All pipelines
               </Link>
             </Button>
-            <Button variant="outline" onClick={remove} disabled={del.isPending}>
-              <Trash2 /> Delete
-            </Button>
+            {canDelete && (
+              <Button variant="outline" onClick={remove} disabled={del.isPending}>
+                <Trash2 /> Delete
+              </Button>
+            )}
             {pipeline.file && (
               <Button variant="outline" asChild>
                 <Link to={`/workspace?${new URLSearchParams({ path: pipeline.file })}`}>
@@ -132,6 +203,7 @@ export function PipelineDetailPage() {
       />
 
       <div className="mb-4 grid gap-4">
+        {renaming && <PipelineDetailsForm pipeline={pipeline} onDone={() => setRenaming(false)} />}
         {del.error && <ErrorAlert title="Could not delete" error={del.error} />}
         <ValidationErrors errors={pipeline.errors} />
         {pipeline.valid && <TriggerCard pipeline={pipeline} />}
@@ -183,23 +255,83 @@ export function PipelineDetailPage() {
 
         <TabsContent value="graph" className="grid grid-cols-[minmax(0,1fr)] gap-4">
           <div className="grid min-w-0 content-start gap-4">
+            {pipeline.valid && ingest.data && (
+              <div className="flex flex-wrap items-center justify-end gap-3">
+                {ingest.data.refused && <span className="text-muted-foreground text-xs">{ingest.data.refused}</span>}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!!ingest.data.refused || (editing?.kind === "ingest" && editing.key === null)}
+                  onClick={() => edit("ingest", null)}
+                >
+                  <Plus /> Add ingestion step
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={ingest.data.generated || (editing?.kind === "pipeline" && editing.key === null)}
+                  onClick={() => edit("pipeline", null)}
+                >
+                  <Plus /> Add pipeline step
+                </Button>
+              </div>
+            )}
             {pipeline.graph.nodes.length ? (
               <PipelineGraph
                 nodes={pipeline.graph.nodes}
                 edges={pipeline.graph.edges}
                 statuses={liveStatuses}
-                selected={selected}
-                onSelect={setSelected}
+                selected={editing ? editing.key : selected}
+                onSelect={show}
                 actions={(n) => [
-                  { label: "Open task", icon: PanelRightOpen, onSelect: () => setSelected(n.key) },
+                  selected === n.key && !editing
+                    ? { label: "Close task", icon: X, onSelect: () => show(null) }
+                    : {
+                        label: "Open task",
+                        icon: PanelRightOpen,
+                        onSelect: () => {
+                          show(n.key)
+                          setOpened((c) => c + 1)
+                        },
+                      },
                   ...taskLinks(n.key),
                 ]}
               />
             ) : (
-              <p className="text-muted-foreground text-sm">Fix the YAML errors to see the graph.</p>
+              <p className="text-muted-foreground rounded-lg border border-dashed p-6 text-center text-sm">
+                {pipeline.valid
+                  ? "No steps yet. Add an ingestion step or a pipeline step, or write one in the YAML tab."
+                  : "Fix the YAML errors to see the graph."}
+              </p>
             )}
-            {selectedTask && (
-              <Card className="gap-3">
+            {removeStep.error && (
+              <ErrorAlert title={`Could not delete ${removeStep.variables?.key}`} error={removeStep.error} />
+            )}
+            {editing?.kind === "pipeline" && ingest.data && (
+              <PipelineStepPanel
+                key={editing.key ?? "new"}
+                pipeline={pipeline}
+                step={ingest.data.pipeline_steps.find((s) => s.key === editing.key) ?? null}
+                folderReaders={ingest.data.folder_readers}
+                canDelete={canDelete}
+                onDone={show}
+              />
+            )}
+            {editing?.kind === "ingest" && ingest.data && (
+              <IngestStepPanel
+                key={editing.key ?? "new"}
+                pipeline={pipeline}
+                step={ingest.data.steps.find((s) => s.key === editing.key) ?? null}
+                canDelete={canDelete}
+                ingestKeys={ingest.data.steps.map((s) => s.key)}
+                onDone={show}
+              />
+            )}
+            {selectedTask && !editing && (
+              <Card
+                ref={taskCard}
+                className={cn("scroll-my-4 gap-3 transition-shadow", !!opened && "ring-primary ring-2")}
+              >
                 <CardHeader>
                   <CardTitle className="flex items-center gap-2">
                     <TaskTypeIcon type={selectedTask.type as "python"} /> {String(selectedTask.key)}

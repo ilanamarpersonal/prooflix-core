@@ -1,0 +1,174 @@
+{{- if .Values.compute.enabled }}
+{{- $ns := include "prooflix.computeNamespace" . }}
+{{- $c := .Values.compute }}
+{{- if eq $ns .Release.Namespace }}
+{{- fail "compute.namespace must not be the release's own namespace: workers may create pods, which could mount the server's Secrets" }}
+{{- end }}
+# Distributed compute: where the workers of runs live and what they may do (prooflix/kube_jobs.py creates them).
+{{- if $c.createNamespace }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $ns }}
+  labels:
+    {{- include "prooflix.labels" . | nindent 4 }}
+---
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "prooflix.fullname" . }}-compute
+  labels:
+    {{- include "prooflix.labels" . | nindent 4 }}
+data:
+  compute.json: {{ include "prooflix.computeConfig" . | quote }}
+---
+# The server creates and removes workers' Jobs and sees their pods: nothing else, and only here
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: prooflix-server
+  namespace: {{ $ns }}
+  labels:
+    {{- include "prooflix.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/log"]   # why a worker stopped, for the run's log
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: prooflix-server
+  namespace: {{ $ns }}
+  labels:
+    {{- include "prooflix.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: prooflix-server}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "prooflix.fullname" . }}
+    namespace: {{ .Release.Namespace }}
+---
+# A worker is a Spark driver: it creates its executors' pods and their config map. No volume claims: Spark's own
+# clean-up could otherwise delete the lake's.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: prooflix-worker
+  namespace: {{ $ns }}
+  labels:
+    {{- include "prooflix.labels" . | nindent 4 }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: prooflix-executor
+  namespace: {{ $ns }}
+  labels:
+    {{- include "prooflix.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: prooflix-worker
+  namespace: {{ $ns }}
+  labels:
+    {{- include "prooflix.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "get", "list", "watch", "patch", "delete", "deletecollection"]
+  - apiGroups: [""]
+    resources: ["configmaps", "services"]
+    verbs: ["create", "get", "list", "watch", "update", "delete", "deletecollection"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: prooflix-worker
+  namespace: {{ $ns }}
+  labels:
+    {{- include "prooflix.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: prooflix-worker}
+subjects:
+  - kind: ServiceAccount
+    name: prooflix-worker
+    namespace: {{ $ns }}
+{{- with $c.quota }}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: prooflix-compute
+  namespace: {{ $ns }}
+  labels:
+    {{- include "prooflix.labels" $ | nindent 4 }}
+spec:
+  hard:
+    {{- toYaml . | nindent 4 }}
+{{- end }}
+{{- if $c.networkPolicy.enabled }}
+{{- $api := $c.networkPolicy.kubernetesApi }}
+{{- if not $api }}
+{{- $service := lookup "v1" "Service" "default" "kubernetes" }}
+{{- if not $service }}
+{{- fail "compute.networkPolicy.kubernetesApi: name the Kubernetes API's addresses (there is no cluster to ask)" }}
+{{- end }}
+{{- $api = list (dict "cidr" (printf "%s/32" $service.spec.clusterIP) "port" 443) }}
+{{- range (lookup "discovery.k8s.io/v1" "EndpointSlice" "default" "").items }}
+{{- if eq (get (.metadata.labels | default dict) "kubernetes.io/service-name") "kubernetes" }}
+{{- $port := (first .ports).port }}
+{{- range .endpoints }}{{- range .addresses }}
+{{- $api = append $api (dict "cidr" (printf "%s/%s" . (ternary "128" "32" (contains ":" .))) "port" $port) }}
+{{- end }}{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: prooflix-compute
+  namespace: {{ $ns }}
+  labels:
+    {{- include "prooflix.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # only a run's own pods: a driver and its executors
+    - from: [{podSelector: {}}]
+  egress:
+    - to: [{podSelector: {}}]
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}}]  # DNS
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Release.Namespace }}}}
+          podSelector:
+            matchLabels:
+              {{- include "prooflix.selectorLabels" . | nindent 14 }}
+      ports: [{port: 8000}]
+    {{- if and .Values.unityCatalog.enabled (not .Values.unityCatalog.uri) }}
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Release.Namespace }}}}
+          podSelector:
+            matchLabels:
+              {{- include "prooflix.unityCatalogSelectorLabels" . | nindent 14 }}
+      ports: [{port: {{ .Values.unityCatalog.port }}}]
+    {{- end }}
+    {{- range $api }}
+    - to: [{ipBlock: {cidr: {{ .cidr }}}}]
+      ports: [{port: {{ .port }}}]
+    {{- end }}
+    {{- with $c.networkPolicy.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- end }}

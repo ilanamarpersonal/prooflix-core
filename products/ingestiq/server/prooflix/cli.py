@@ -1,4 +1,4 @@
-"""Command line interface: ``prooflix serve | validate | run``."""
+"""Command line interface: ``prooflix serve | validate | run | worker | storage-check``."""
 
 from __future__ import annotations
 
@@ -39,7 +39,24 @@ def main(argv: list[str] | None = None) -> int:
         help="parameter override; VALUE is parsed as JSON, else used as text (repeatable)",
     )
 
+    sub.add_parser("worker", help="run a distributed run's tasks (started by the server, in a pod)")
+
+    storage = sub.add_parser("storage-check", help="check that several Spark applications can write to a shared folder")
+    storage.add_argument("folder", type=Path, help="a folder on the share; the check makes and removes its own in it")
+    storage.add_argument("--writers", type=int, default=4, help="writers on this machine")
+    storage.add_argument("--files", type=int, default=500, help="commit files they race for")
+    storage.add_argument("--name", help="several machines: the race's name, the same on each")
+    storage.add_argument("--writer", type=int, help="several machines: this one's number, from 0")
+    storage.add_argument("--of", type=int, help="several machines: how many")
+    storage.add_argument("--count", type=int, metavar="WRITERS", help="several machines: count, once all have finished")
+
     args = parser.parse_args(argv)
+    if args.command == "worker":  # before any settings: a worker has none of the server's
+        from .worker import main as worker
+
+        return worker()
+    if args.command == "storage-check":
+        return _storage_check(args)
     if args.workspace:
         os.environ["PROOFLIX_WORKSPACE"] = str(args.workspace.expanduser().resolve())
     settings = Settings.from_env()
@@ -85,11 +102,44 @@ def _validate(settings: Settings) -> int:
     return 0 if ok else 1
 
 
+def _storage_check(args: argparse.Namespace) -> int:
+    import uuid
+
+    from . import storage_check
+
+    several = args.writer is not None or args.count is not None
+    if several and not args.name:
+        print("Give the race a --name, the same on every machine", file=sys.stderr)
+        return 2
+    folder = args.folder / f".prooflix-storage-check-{args.name or uuid.uuid4().hex[:8]}"
+    try:
+        if args.writer is not None:
+            storage_check.write(folder, args.writer, args.of or 1, args.files)
+            print("This writer is done")
+            return 0
+        if args.count is not None:
+            twice, none = storage_check.count(folder, args.count, args.files)
+        else:
+            twice, none = storage_check.race(folder, args.writers, args.files)
+    except (OSError, RuntimeError) as e:
+        print(f"The check failed: {e}", file=sys.stderr)
+        return 1
+    print(f"{args.files} commit files: {twice} with two winners, {none} with none")
+    print("OK: several Spark applications can write here" if not twice and not none
+          else "NOT SAFE: keep PROOFLIX_MAX_WORKERS at 1 on this folder")
+    return 0 if not twice and not none else 1
+
+
 async def _run(settings: Settings, pipeline_id: str, raw_params: list[str]) -> int:
     from .engine import PipelineExecutor
     from .pipelines import PipelineError, Workspace
     from .runs import RunStatus, RunStore
+    from .runtime import folder_rule
 
+    if settings.compute != "local":
+        print("Tasks run in workers here (PROOFLIX_COMPUTE): start the run in the web client or with the API",
+              file=sys.stderr)
+        return 2
     params = {}
     for item in raw_params:
         key, sep, value = item.partition("=")
@@ -107,9 +157,10 @@ async def _run(settings: Settings, pipeline_id: str, raw_params: list[str]) -> i
         found = connections.get(name)
         return found.for_task() if found is not None else None
 
+    workspace = Workspace(settings.workspace)
     executor = PipelineExecutor(
-        Workspace(settings.workspace), store, max_depth=settings.max_depth, start_date=settings.start_date,
-        connections=connection,
+        workspace, store, max_depth=settings.max_depth, start_date=settings.start_date,
+        connections=connection, refuse=folder_rule(settings, workspace),
     )
     try:
         run = await executor.run(pipeline_id, params)

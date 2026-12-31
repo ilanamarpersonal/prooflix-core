@@ -41,7 +41,7 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime, timedelta, timezone
 
-from . import workspace_runtime
+from . import bronze_catalog, workspace_runtime
 from .jdbc import literal, quote, read, select_sql
 
 SCHEMA = "bronze"
@@ -145,6 +145,7 @@ def run(
     start_date: str | None = None,
     from_date: str | None = None,
     to_date: str | None = None,
+    tenant_id: str | None = None,
     ctx=None,
 ) -> dict:
     from pyspark.sql import functions as F
@@ -157,7 +158,7 @@ def run(
     kind = conn["kind"]
     rt = workspace_runtime()
     spark = rt.get_spark(ctx)
-    catalog = rt.tenant_catalog(ctx, schemas=(SCHEMA,))
+    catalog = bronze_catalog(rt, ctx, SCHEMA, tenant_id)
     log(f"{connection}: {kind} at {conn['jdbc_url']}")
     in_range = bool(from_date or to_date)
     low, high = _range(from_date, to_date)

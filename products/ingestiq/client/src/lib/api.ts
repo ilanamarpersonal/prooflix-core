@@ -19,6 +19,9 @@ import {
   type DbKind,
   type IngestionJob,
   type Flow,
+  type IngestFlowStep,
+  type PipelineFlowStep,
+  type PipelineIngestSteps,
   type FlowIn,
   type FlowPreview,
   type StepCatalog,
@@ -80,6 +83,24 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ source }),
     }),
+  ingestSteps: (id: string) => request<PipelineIngestSteps>(`/pipelines/${encodeURIComponent(id)}/ingest-steps`),
+  /** add an ingestion step (key null) or change the step key; before: the steps that wait for it */
+  saveIngestStep: (id: string, key: string | null, step: IngestFlowStep, before: string[]) =>
+    request<PipelineDetail>(
+      `/pipelines/${encodeURIComponent(id)}/ingest-steps${key === null ? "" : `/${encodeURIComponent(key)}`}`,
+      { method: key === null ? "POST" : "PUT", body: JSON.stringify({ step, before }) },
+    ),
+  /** add a step that runs another pipeline (key null) or change the step key */
+  savePipelineStep: (id: string, key: string | null, step: PipelineFlowStep, before: string[]) =>
+    request<PipelineDetail>(
+      `/pipelines/${encodeURIComponent(id)}/pipeline-steps${key === null ? "" : `/${encodeURIComponent(key)}`}`,
+      { method: key === null ? "POST" : "PUT", body: JSON.stringify({ step, before }) },
+    ),
+  /** any step, an ingestion step or not; what waited for it waits for what it waited for */
+  removeStep: (id: string, key: string) =>
+    request<PipelineDetail>(`/pipelines/${encodeURIComponent(id)}/tasks/${encodeURIComponent(key)}`, {
+      method: "DELETE",
+    }),
   taskCode: (id: string, task: string) =>
     request<TaskCode>(`/pipelines/${encodeURIComponent(id)}/tasks/${encodeURIComponent(task)}/code`),
   deletePipeline: (id: string) => request<void>(`/pipelines/${id}`, { method: "DELETE" }),
@@ -90,6 +111,8 @@ export const api = {
       body: JSON.stringify({ name, days, pipelines }),
     }),
   revokeTriggerToken: (id: string) => request<void>(`/trigger-tokens/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  setDetails: (id: string, details: { name: string; description: string | null }) =>
+    request<PipelineDetail>(`/pipelines/${id}/details`, { method: "PUT", body: JSON.stringify(details) }),
   setSchedule: (id: string, schedule: { cron: string; timezone: string; enabled: boolean }) =>
     request<PipelineDetail>(`/pipelines/${id}/schedule`, { method: "PUT", body: JSON.stringify(schedule) }),
   removeSchedule: (id: string) => request<PipelineDetail>(`/pipelines/${id}/schedule`, { method: "DELETE" }),
@@ -355,10 +378,51 @@ export function useSavePipeline() {
   })
 }
 
+/** Under the pipeline's own key: refreshed with it, after a YAML save too. */
+export const useIngestSteps = (id: string, enabled: boolean) =>
+  useQuery({ queryKey: ["pipelines", id, "ingest-steps"], queryFn: () => api.ingestSteps(id), enabled })
+
+/** Add (key null) or change a step of a pipeline (one that ingests or runs a pipeline); step null: remove a step. */
+export function usePipelineStep(id: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({
+      key,
+      step,
+      before,
+    }: {
+      key: string | null
+      step: IngestFlowStep | PipelineFlowStep | null
+      before: string[]
+    }) =>
+      !step
+        ? api.removeStep(id, key!)
+        : step.kind === "ingest"
+          ? api.saveIngestStep(id, key, step, before)
+          : api.savePipelineStep(id, key, step, before),
+    onSuccess: (data) => {
+      qc.setQueryData(["pipelines", id], data)
+      qc.invalidateQueries({ queryKey: ["pipelines"] })
+    },
+  })
+}
+
 export const useTriggerTokens = (everyone: boolean) =>
   useQuery({ queryKey: ["trigger-tokens", everyone], queryFn: () => api.triggerTokens(everyone) })
 
 /** Set (schedule given) or remove (null) a pipeline's schedule. */
+/** A pipeline's name and description. */
+export function useSetDetails(id: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (details: { name: string; description: string | null }) => api.setDetails(id, details),
+    onSuccess: (data) => {
+      qc.setQueryData(["pipelines", data.id], data)
+      qc.invalidateQueries({ queryKey: ["pipelines"] })
+    },
+  })
+}
+
 export function useSetSchedule() {
   const qc = useQueryClient()
   return useMutation({

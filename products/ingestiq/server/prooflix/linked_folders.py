@@ -22,6 +22,12 @@ When it is not the workspace's own folder, Prooflix makes ``source`` / ``data`` 
 symbolic link to it, so pipeline code and shell tasks keep using ``source/...`` and
 ``data/...`` and work on the files in place. A real folder with files in it is
 never replaced: move its files first.
+
+**Outside the project tree.** On a server that isn't in Kubernetes (``Settings.external_folders``),
+data loaded from a folder stays out of the project: the folder read and the data lake written must both
+be outside the workspaces and outside any git checkout (``project_tree``). A folder inside can't be
+chosen, and a pipeline that loads from a folder (it has a ``source_dir`` parameter) doesn't start. A
+folder that was in use before stays linked, so its tables can still be read.
 """
 
 from __future__ import annotations
@@ -165,6 +171,34 @@ def _overlaps(folder: Path, protected: Path) -> bool:
     return inside(folder, protected) or inside(protected, folder)
 
 
+def project_tree(target: Path, workspaces: tuple[Path, ...] = ()) -> Path | None:
+    """The project ``target`` is in: one of ``workspaces``, or a git checkout. None when it is outside.
+
+    A home folder that is itself a git checkout (dotfiles) doesn't count: everything would be inside it."""
+    target = Path(target).resolve()
+    for folder in workspaces:
+        if inside(target, Path(folder).resolve()):
+            return Path(folder).resolve()
+    home = Path.home().resolve()
+    return next((p for p in (target, *target.parents) if p != home and (p / ".git").exists()), None)
+
+
+def outside_error(kind: Kind, folder: Path, workspaces: tuple[Path, ...]) -> str | None:
+    """Why ``folder`` can't be used for loads from a folder, or None when it is outside the project tree."""
+    tree = project_tree(folder, workspaces)
+    if tree is None:
+        return None
+    return (f"The {KINDS[kind].label} '{folder}' is inside the project '{tree}'. Data loaded from a folder must stay "
+            "outside the project tree: choose a folder elsewhere on this computer")
+
+
+def load_error(root: Path, project: Path, source_dir: object, workspaces: tuple[Path, ...]) -> str | None:
+    """Why a run that loads from ``source_dir`` can't start: the folder it reads, or the data lake it writes."""
+    source = (Path(project) / str(source_dir or KINDS["source_data"].link)).resolve()
+    lake = (Path(root) / KINDS["data_lake"].link).resolve()
+    return outside_error("source_data", source, workspaces) or outside_error("data_lake", lake, workspaces)
+
+
 def link(workspace: Path, kind: Kind, folder: Path, protected: Path | None = None) -> None:
     """Make ``<workspace>/<link>`` point at ``folder`` (or be a plain folder when it is that folder).
 
@@ -227,9 +261,11 @@ def set_workspace_setting(
     server_default: Path | None,
     protected: Path | None = None,
     reset: bool = False,
+    outside: tuple[Path, ...] | None = None,
 ) -> Resolved:
     """Choose the workspace's folder for ``kind`` (None: back to the server default or its own folder;
     ``reset``: its own folder even when there is a server default). No files are moved or deleted.
+    ``outside``: the workspaces' folders, when a chosen folder must be outside the project tree.
 
     The link is changed first, so nothing is saved when the folder can't be used.
     """
@@ -243,6 +279,8 @@ def set_workspace_setting(
         target = Path(server_default).expanduser().resolve()
     else:
         target = workspace / KINDS[kind].link
+    if chosen is not None and outside is not None and (error := outside_error(kind, chosen, outside)):
+        raise FolderError(error)
     link(workspace, kind, target, protected)
     _write_setting(workspace, kind, chosen, reset)
     return resolve(workspace, kind, server_default)

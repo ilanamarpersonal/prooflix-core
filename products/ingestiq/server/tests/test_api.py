@@ -40,8 +40,13 @@ def test_list_and_detail(client):
     assert client.get("/api/pipelines/nope").status_code == 404
 
 
+def test_an_invalid_id_says_what_is_allowed(client):
+    r = client.put("/api/pipelines/E2E", json={"source": "name: x\ntasks: []\n"})
+    assert r.status_code == 422 and "use lowercase letters" in r.text
+
+
 def test_validate_save_delete(client):
-    bad = client.post("/api/pipelines/new_one/validate", json={"source": "tasks: []"}).json()
+    bad = client.post("/api/pipelines/new_one/validate", json={"source": "tasks: nothing"}).json()
     assert bad["valid"] is False
 
     src = "tasks:\n  - {key: hi, type: pipeline, pipeline: hello_world}\n"

@@ -50,6 +50,8 @@ PLATFORM_TASKS = frozenset({
     "prooflix.tasks.link_tables:build",
     "prooflix.tasks.fast_search:rebuild",
 })
+# those that need the server itself (its indexer) and no Spark: never sent to a run's worker (run_workers.py)
+SERVER_TASKS = frozenset({"prooflix.tasks.fast_search:rebuild"})
 # pipelines written before these tasks moved here still run them
 LEGACY_ENTRYPOINTS = {
     "bronze.jdbc_ingest:run": "prooflix.tasks.jdbc_ingest:run",
@@ -66,6 +68,11 @@ def is_platform(entrypoint: str) -> bool:
 def runtime_project(ws) -> Path | None:
     """The workspace project whose src/ has the runtime platform tasks need (pipelines go there)."""
     return next((p for p in ws.projects() if (p / RUNTIME_MODULE).is_file()), None)
+
+
+def bronze_catalog(rt: SimpleNamespace, ctx, schema: str, tenant_id: str | None):
+    """The catalog an ingestion task writes: the run's tenant's, else the workspace's default one."""
+    return rt.tenant_catalog(ctx, schemas=(schema,), **({"catalog": tenant_id} if tenant_id else {}))
 
 
 def workspace_runtime() -> SimpleNamespace:

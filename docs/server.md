@@ -92,6 +92,7 @@ flowchart TB
 | `config.py` | `Settings` from environment variables and the values edited in the System tab (`<PROOFLIX_HOME>/parameters.json`, which win): workspaces folder, default workspace, home folder, catalog folder, scheduler on/off, max nesting depth, CORS origins, start date, linked folder defaults, client build folder |
 | `main.py` | Builds the FastAPI app: makes the registry, builds the active workspace's services into `app.state`, starts/stops the scheduler with the app, serves the clients when built: the portal (`portal_dist`) at `/`, IngestIQ (`client_dist`) under `/ingestiq/`, InsightIQ (`insightiq_dist`) under `/insightiq/`, Monitoring (`monitoring_dist`) under `/monitoring/` and Settings & Management (`settings_dist`) under `/settings/`; starts and stops the Monitoring poller with the scheduler; old links to a tab (`/pipelines/...`, `/sql`, `/ingestiq/catalog`) redirect to the product that has it (`LEGACY_ROUTES`) |
 | `linked_folders.py` | The source data (`source/`) and data lake (`data/`) folders per workspace (its setting, `PROOFLIX_SOURCE_DATA` / `PROOFLIX_DATA_LAKE`, or its own folder) and the links to them |
+| `ingest_steps.py`, `pipelines/task_yaml.py` | Ingestion methods as steps of hand-written pipelines, and the edits of one task's lines in a YAML file |
 | `workspaces.py` | `WorkspaceRegistry`: finds the workspaces in the workspaces folder, tracks added ones and the active one, saved to `<PROOFLIX_HOME>/workspaces.json` |
 | `runtime.py` | `build_services()` makes `Workspace`, `RunStore`, `PipelineExecutor` and `Scheduler` for a workspace; `switch_workspace()` swaps them in `app.state`; `restart()` reads the parameters again and rebuilds everything, for **Restart server** (both refused while runs are going) |
 | `cli.py` | `prooflix serve`, `prooflix validate`, `prooflix run <id> -p key=value` (tasks get the saved database connections, `ctx.connection`, as in the server) |
@@ -101,6 +102,7 @@ flowchart TB
 | `pipelines/templating.py` | Finds and resolves `${params...}`, `${tasks...}`, `${run...}` and `${system...}` references |
 | `pipelines/graph.py` | Cycle detection, transitive dependencies, shortest path (used to report recursive calls) |
 | `pipelines/cron.py` | Parses cron expressions (5 fields, or 6 with seconds first) and computes the next times in a time zone, DST-aware |
+| `pipelines/details_yaml.py` | Changes a pipeline's `name` and `description` while keeping the rest of the file and its comments |
 | `pipelines/schedule_yaml.py` | Adds, replaces or removes a pipeline's `schedule:` block while keeping the rest of the file and its comments |
 | `engine/executor.py` | Creates runs, schedules task DAGs, runs sub-pipelines as child runs, handles retries, timeouts and cancellation |
 | `engine/runners.py` | Executes `python` (import + call, printout captured) and `shell` (subprocess) tasks |
@@ -253,6 +255,37 @@ flowchart TD
 | Cancel a child run only | The child becomes `CANCELLED`. The parent task fails with "was cancelled" and its downstream tasks are skipped. |
 | Server restarts mid-run | On startup `RunStore.recover_interrupted()` marks leftover `RUNNING`/`PENDING` runs as `FAILED`. |
 
+### Distributed runs
+
+With `PROOFLIX_COMPUTE=kubernetes`, a run's Python tasks execute in a **worker**: a Kubernetes Job with the run's own Spark
+application, which asks for executors on other machines. Sub-pipelines use the root run's worker. Shell tasks and the Rebuild fast
+search step stay on the server, and a run with nothing else never starts a worker.
+
+| Module | What it does |
+|---|---|
+| `compute.py` | Profiles, the worker's Job, the executors' pod template and the Spark settings |
+| `kube_jobs.py` | Creates, watches and deletes the Jobs |
+| `run_workers.py` | The server's side: which worker a run has, its calls, and what happens when a worker is lost |
+| `api/worker.py` | `/api/worker/*`: what a worker asks the server, with its run's token |
+| `worker.py` | `prooflix worker`, the program in the pod |
+| `code_package.py` | The project's `src/`, `conf/` and `seeds/`, packed once per run |
+| `storage_check.py` | `prooflix storage-check` |
+
+* **Code** is packed when the run's first task needs the worker, and stays that version for the whole run. In the worker, `data/` and
+  `source/` are links to the shared volumes, so task code doesn't change. Spark gives the executors the same files at the same
+  path (`/work/code`), so a job may read `seeds/x.csv` on them too.
+* **Profile:** `compute:` in the pipeline ([pipelines.md](pipelines.md#compute-profiles)). A run with no profile of its own takes the
+  largest that its sub-pipelines name, otherwise the default.
+* **Limit:** a run over `PROOFLIX_MAX_WORKERS` waits, and its log says so. Waiting doesn't count towards `timeout_seconds`.
+* **Stop and timeout:** the task sees `ctx.stopping()` and its Spark jobs are cancelled. After 30 seconds its worker is deleted.
+  Unlike in local mode, a timed-out attempt has always ended before the next one starts.
+* **Lost worker:** no heartbeat for 60 seconds, or its pod ended. The Job is deleted, and the task starts again in a new worker **only
+  once the old pod is gone**, so two attempts never write at the same time. This happens once per task, on top of its `retries`, and not when the
+  worker ran out of memory. The end of the dead worker's own output is added to the task's log.
+* **Server restart:** the run is marked `FAILED`, as in local mode. Its worker leaves by itself, and the new server removes any that are left before it starts another.
+* **Tokens:** the token in the Job works once, to register. The worker then gets another that only it knows, which dies with it. Connections are
+  given only when a task's parameters or the pipeline's `connections:` name them.
+
 ## Scheduler
 
 `engine/scheduler.py` runs inside the server and is started and stopped with
@@ -297,10 +330,16 @@ Interactive docs are at `http://127.0.0.1:8000/docs` while the server runs.
 | GET | `/api/pipelines/{id}` | | `PipelineDetail`: summary + `source`, `spec`, `graph{nodes,edges}`, `used_by` |
 | POST | `/api/pipelines/{id}/validate` | `{source}` | `{valid, errors}`. Validates unsaved YAML against the rest of the workspace. |
 | PUT | `/api/pipelines/{id}[?create_only=true]` | `{source}` | `201`/`200 PipelineDetail`, `422 {detail:{errors}}`, `409` if `create_only` and it exists |
-| DELETE | `/api/pipelines/{id}` | | `204`, or `409` when other pipelines call it |
+| DELETE | `/api/pipelines/{id}` | | `204`, or `409` when other pipelines call it; admins only (`403`) |
+| PUT | `/api/pipelines/{id}/details` | `{name, description}` | `PipelineDetail`; changes only those lines of the YAML, the id stays. `409` for a file another screen makes |
 | PUT | `/api/pipelines/{id}/schedule` | `{cron, timezone, enabled}` | `PipelineDetail`; writes the `schedule:` block into the YAML. `422` for an invalid cron or time zone. |
 | DELETE | `/api/pipelines/{id}/schedule` | | `PipelineDetail` without a schedule (runs only when started) |
 | GET | `/api/pipelines/{id}/tasks/{key}/code` | | `{type, language, path, content, line}`: the Python module (at the function), shell command or sub-pipeline YAML a task runs |
+| GET | `/api/pipelines/{id}/ingest-steps` | | `{steps, refused, generated, pipeline_steps, folder_readers}`: its steps that are ingestion methods, as a flow's Ingest steps, and why they can't be changed here (`null`: they can) |
+| POST | `/api/pipelines/{id}/ingest-steps` | `{step, before}` | `201 PipelineDetail`. Adds an ingestion step (`after`: the steps it waits for; `before`: the steps that wait for it), changing only its lines in the YAML. Needs the Ingestion tab too (`403`); `409` for a table already ingested or a file another screen makes, `422` for a bad step |
+| PUT | `/api/pipelines/{id}/ingest-steps/{key}` | `{step, before}` | `PipelineDetail`. Changes a step, method and name included (a new name is followed everywhere) |
+| POST, PUT | `/api/pipelines/{id}/pipeline-steps`, `/api/pipelines/{id}/pipeline-steps/{key}` | `{step: {kind: "pipeline", key, pipeline, parameters, after, ...}, before}` | `PipelineDetail`. Adds or changes a step that runs another pipeline, checked as when the YAML is saved (`422`: unknown pipeline or parameter, a pipeline that runs itself). `409` for one that loads the shared folder (an ingestion step) |
+| DELETE | `/api/pipelines/{id}/tasks/{key}` | | `PipelineDetail`. Removes any step, for admins only (`403`); the steps that waited for it wait for what it waited for. `422` when its output is used elsewhere, deleting the only step leaves `tasks: []`, a pipeline that can't run until it has a step (`409` when another pipeline runs it, `422` when it has an active schedule); `409` for a file another screen makes; an ingestion step needs the Ingestion tab too |
 | POST | `/api/pipelines/{id}/runs` | `{parameters}` | `202 Run` (its `parameters` are the values used, defaults included), `404`, `422 {detail:{errors}}` (invalid pipeline, unknown parameters, or values that don't match their declaration: every problem listed) |
 | POST | `/api/schedules/preview` | `{cron, timezone}` | `{valid, cron, next_runs[5], error}`: checks a cron without saving |
 | GET | `/api/runs?pipeline=&root_only=true&limit=50` | | `Run[]`, newest first |
@@ -317,7 +356,7 @@ Interactive docs are at `http://127.0.0.1:8000/docs` while the server runs.
 | PUT | `/api/workspace/file` | `{path, content, modified}` | Saves an existing text file (up to 1 MB) and returns it. `409` when the file changed since it was opened (`modified`), `404` for hidden or missing files, `413` too large, `422` binary; never reaches `PROOFLIX_HOME` |
 | POST | `/api/workspace/import` | `{files: [{path, content_base64}], overwrite}` | `{written, pipelines}`; `409` with `conflicts` when files exist and `overwrite` is false |
 | DELETE | `/api/workspace/item?path=` | | Moves a file or folder to `.prooflix/trash/<time>/` |
-| GET | `/api/workspace/folders/{source-data,data-lake}` | | `{kind, link, path, origin, workspace_setting, server_default, linked, reset}`: the folder `source/` or `data/` uses and whether it is the workspace's choice, the server default or its own folder (`reset`: chosen over the server default) |
+| GET | `/api/workspace/folders/{source-data,data-lake}` | | `{kind, link, path, origin, workspace_setting, server_default, linked, reset, start_date, problem}`: the folder `source/` or `data/` uses and whether it is the workspace's choice, the server default or its own folder (`reset`: chosen over the server default). `start_date` (source data): the system start date in use |
 | PUT | `/api/workspace/folders/{source-data,data-lake}` | `{path, reset}` | Sets the active workspace's folder (`null`: back to the default; `reset: true`: the workspace's own folder even over the server default, saved as `null` in its settings, no files touched); `source/` or `data/` becomes a link to it. `400` if it doesn't exist, is inside the workspace, or the workspace's own folder holds files |
 
 **Workspaces**
@@ -470,7 +509,7 @@ A limit alerts once every sample of a target has been at or above it for `sustai
 | PUT | `/api/users/{name}` | `{role, tabs, password, disabled}` | The user; a new password or disabling ends their sessions. The last admin can't be demoted, disabled or deleted, nor can you disable or delete yourself |
 | DELETE | `/api/users/{name}` | | `204` |
 
-Each API path belongs to the tabs that use it (`TAB_PATHS` in `auth.py`): for example `/api/sql` to the SQL Editor and the Catalog, `/api/runs` to Pipelines and Ingestion; a test fails when a new route belongs to none. Ingestion runs its jobs through `/api/ingestion/jobs/{id}/runs` and its flows through `/api/ingestion/flows/{id}/runs`, not `/api/pipelines`. A flow with a `code` or `pipeline` step can only be saved, previewed, run or deleted by a user who also has the Pipelines tab (`403` otherwise); the step catalog then says `can_code: false` and lists no functions or pipelines. A `search` step (Rebuild fast search) likewise needs the Object Model tab (`ontology`; `can_search`). Only admins can save a pipeline with a shell task (`403`), Python tasks may only call functions defined in the workspace's `src/`, and no workspace route or linked folder reaches `PROOFLIX_HOME`.
+Each API path belongs to the tabs that use it (`TAB_PATHS` in `auth.py`): for example `/api/sql` to the SQL Editor and the Catalog, `/api/runs` to Pipelines and Ingestion; a test fails when a new route belongs to none. Ingestion runs its jobs through `/api/ingestion/jobs/{id}/runs` and its flows through `/api/ingestion/flows/{id}/runs`, not `/api/pipelines`. A flow with a `code` or `pipeline` step can only be saved, previewed, run or deleted by a user who also has the Pipelines tab (`403` otherwise); the step catalog then says `can_code: false` and lists no functions or pipelines. A `search` step (Rebuild fast search) likewise needs the Object Model tab (`ontology`; `can_search`). Only admins can delete a pipeline or one of its steps (`403`), whatever the way (`api/step_rights.py`): the Delete buttons, saving the YAML without the step (a renamed step counts), or saving, replacing or removing the file in the Workspace tab; jobs, flows and exports are deleted on their own screens by users with those tabs. Only admins can save a pipeline with a shell task (`403`), Python tasks may only call functions defined in the workspace's `src/`, and no workspace route or linked folder reaches `PROOFLIX_HOME`.
 
 **Ingestion** (database connections and the jobs that copy their tables into bronze)
 
@@ -531,6 +570,10 @@ The Ingestion tab runs jobs through `POST /api/ingestion/jobs/{id}/runs` (no dat
 | DELETE | `/api/catalog/catalogs/{catalog}?mode=hide\|delete` | | Drops every schema of a catalog (a tenant such as `tenant1`) the same way; `delete` also removes the folders left empty up to the data lake folder. Returns the schemas and the deleted tables (qualified) |
 | GET | `/api/catalog/hidden` | | Names of the hidden schemas |
 | DELETE | `/api/catalog/hidden/{schema}` | | Shows a hidden schema again (204; 404 if it isn't hidden) |
+
+The workers of distributed runs call `/api/worker/*` (`register`, `package`, `next`, `heartbeat`, `calls/{id}`,
+`calls/{id}/connections/{name}`) with their run's bearer token. A user's session, an admin's included, is refused with `401`; in local mode they
+answer `404`.
 
 ### External trigger API
 
@@ -643,6 +686,7 @@ default and where it comes from, and edits them:
 | `PROOFLIX_START_DATE` | unset (all data) | Where data processing starts when the system is initialized: a pipeline with no checkpoint yet processes data from this date on. ISO 8601 date (`2026-01-01`) or time, stored as UTC. Pipelines read it as `ctx.start_date`, `${system.start_date}` or, in shell tasks, `$PROOFLIX_START_DATE` (see [pipelines.md](pipelines.md#references-)) |
 | `PROOFLIX_HOME` | `~/.prooflix` | Server-wide state: the workspace list, the active workspace (`workspaces.json`) and the edited parameters (`parameters.json`). Environment variable only. |
 | `PROOFLIX_SOURCE_DATA` | unset | Default source data folder (raw files pipelines read): every workspace's `source/` links there, unless the workspace chose its own (`<workspace>/.prooflix/settings.json`) |
+| `PROOFLIX_EXTERNAL_FOLDERS` | on; off in Kubernetes | Data loaded from a folder stays outside the project tree: the source data folder and the data lake must be outside the workspaces and any git checkout. A folder inside can't be chosen (`400`), and a pipeline with a `source_dir` parameter (Bronze) doesn't start (`422`). A folder in use from before stays linked, so its tables can still be read. Environment variable only |
 | `PROOFLIX_DATABASE_URL` | unset (actions, versions and audit off) | PostgreSQL of InsightIQ's object model, `postgresql://host:5432/db` (no user or password in it) |
 | `PROOFLIX_DATABASE_USER` / `_PASSWORD` | none | Its user; the password is never shown in the System tab |
 | `PROOFLIX_SEARCH_URL` | unset (search reads the lake) | OpenSearch of the object model's fast search, e.g. `http://localhost:9200` |
@@ -650,6 +694,11 @@ default and where it comes from, and edits them:
 | `PROOFLIX_PROMETHEUS_URL` | unset (metrics-server) | Prometheus that Monitoring reads Kubernetes CPU and memory, and their history, from; it needs kube-state-metrics, the kubelet's cAdvisor metrics and node-exporter |
 | `PROOFLIX_PROMETHEUS_USER` / `_PASSWORD` / `_TOKEN` | none | Basic sign-in, or a bearer token; the password and token are never shown |
 | `PROOFLIX_DATA_LAKE` | unset | Default data lake folder (bronze, gold, checkpoints; read by the catalog and SQL): every workspace's `data/` links there, unless the workspace chose its own |
+| `PROOFLIX_COMPUTE` | `local` | Where Python tasks run: `local`, in the server, or `kubernetes`, each run in a worker pod with its own Spark (see [Distributed runs](#distributed-runs)). This and the next three are environment variables only; the chart sets them (`compute.enabled`) |
+| `PROOFLIX_COMPUTE_NAMESPACE` | none | Namespace the workers are created in |
+| `PROOFLIX_COMPUTE_IMAGE` | none | Image of workers and Spark executors (`prooflix-spark`) |
+| `PROOFLIX_COMPUTE_CONFIG` | none | JSON file with the compute profiles and the workers' volumes (`prooflix/compute.py` describes it) |
+| `PROOFLIX_MAX_WORKERS` | `1` | Runs with a worker at the same time; others wait. Raise it only when the shared folder passed `prooflix storage-check` |
 
 ## Security note
 
@@ -671,5 +720,6 @@ output flow, failure propagation, retries, timeouts, cancellation in both
 directions, depth limit, persistence and recovery), cron parsing and the
 scheduler (including second-level schedules and DST), workspaces (creating,
 switching, persistence, the workspaces folder), the SQL and catalog API, task
-code, and the REST API end to end against a copy of the sample workspace in
+code, distributed runs (`test_run_workers.py`: real worker processes, with a stand-in for Kubernetes), the log
+store of shared folders (needs a JDK 17), and the REST API end to end against a copy of the sample workspace in
 `tests/fixtures/sample_workspace/`.

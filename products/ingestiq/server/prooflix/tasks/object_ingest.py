@@ -33,7 +33,7 @@ import tempfile
 from datetime import date, datetime, time, timezone
 from pathlib import Path, PurePosixPath
 
-from . import workspace_runtime
+from . import bronze_catalog, workspace_runtime
 from ..storage import FORMATS, StoredFile, format_of, open_store
 
 SCHEMA = "bronze"
@@ -182,7 +182,7 @@ class FolderReader:
 
 
 def run(connection: str, folders: list[dict], start_date: str | None = None, reload=False, continuous=False,
-        ctx=None) -> dict:
+        tenant_id: str | None = None, ctx=None) -> dict:
     if ctx is None:
         raise RuntimeError("prooflix.tasks.object_ingest runs as a Prooflix task (it needs ctx.connection)")
     conn = ctx.connection(connection)
@@ -190,7 +190,8 @@ def run(connection: str, folders: list[dict], start_date: str | None = None, rel
         raise ValueError(f"{connection} is not a cloud storage connection")
     reload = _truthy(reload)
     ctx.log(f"{connection}: {conn['kind']} {conn['database']}" + (", reading every file again" if reload else ""))
-    return _ingest(open_store(conn), connection, folders, _start(start_date, ctx), reload, _truthy(continuous), ctx)
+    return _ingest(open_store(conn), connection, folders, _start(start_date, ctx), reload, _truthy(continuous), ctx,
+                   tenant_id)
 
 
 def run_uploads(folders: list[dict], reload=False, ctx=None) -> dict:
@@ -210,11 +211,12 @@ def run_uploads(folders: list[dict], reload=False, ctx=None) -> dict:
     return _ingest(LocalStore(root), "upload", folders, None, reload, False, ctx)
 
 
-def _ingest(store, connection: str, folders: list[dict], start, reload: bool, continuous: bool, ctx) -> dict:
+def _ingest(store, connection: str, folders: list[dict], start, reload: bool, continuous: bool, ctx,
+            tenant_id: str | None = None) -> dict:
     stopping = getattr(ctx, "stopping", lambda: False)
     rt = workspace_runtime()
     spark = rt.get_spark(ctx)
-    catalog = rt.tenant_catalog(ctx, schemas=(SCHEMA,))
+    catalog = bronze_catalog(rt, ctx, SCHEMA, tenant_id)
     readers = [FolderReader(rt, spark, store, connection, f.get("source") or "", f["target"], f.get("format") or "",
                             start, reload, catalog, ctx.log) for f in folders]
     if continuous:

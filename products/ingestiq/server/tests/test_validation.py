@@ -70,7 +70,7 @@ def test_unknown_and_invalid_sub_pipelines(ws_factory):
           - {key: a, type: pipeline, pipeline: ghost}
           - {key: b, type: pipeline, pipeline: broken}
     """)
-    ws_factory.add("broken", "tasks: []\n")
+    ws_factory.add("broken", "tasks: nothing\n")
     errs = errors_of(ws_factory)
     assert "Task 'a' calls unknown pipeline 'ghost'" in errs
     assert "Task 'b' calls pipeline 'broken', which is invalid" in errs

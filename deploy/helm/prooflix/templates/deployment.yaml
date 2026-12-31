@@ -17,6 +17,9 @@ spec:
   template:
     metadata:
       annotations:
+        {{- if .Values.compute.enabled }}
+        checksum/compute: {{ include "prooflix.computeConfig" . | sha256sum }}
+        {{- end }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -34,8 +37,9 @@ spec:
       # Services are reached by DNS name.
       enableServiceLinks: false
       # Monitoring reads the cluster with its own read-only service account (monitoring-rbac.yaml);
-      # without it the pod gets no Kubernetes token at all
-      {{- if .Values.monitoring.enabled }}
+      # distributed compute also lets it create worker Jobs in the compute namespace (compute.yaml).
+      # Without either, the pod gets no Kubernetes token at all
+      {{- if or .Values.monitoring.enabled .Values.compute.enabled }}
       serviceAccountName: {{ include "prooflix.fullname" . }}
       automountServiceAccountToken: true
       {{- else }}
@@ -161,6 +165,19 @@ spec:
                   name: {{ include "prooflix.postgresSecretName" . }}
                   key: password
             {{- end }}
+            {{- if .Values.compute.enabled }}
+            # Python tasks run in worker pods (compute in values.yaml)
+            - name: PROOFLIX_COMPUTE
+              value: kubernetes
+            - name: PROOFLIX_COMPUTE_NAMESPACE
+              value: {{ include "prooflix.computeNamespace" . | quote }}
+            - name: PROOFLIX_COMPUTE_IMAGE
+              value: "{{ .Values.compute.image.repository }}:{{ .Values.compute.image.tag | default .Chart.AppVersion }}"
+            - name: PROOFLIX_COMPUTE_CONFIG
+              value: /etc/prooflix/compute/compute.json
+            - name: PROOFLIX_MAX_WORKERS
+              value: {{ .Values.compute.maxWorkers | quote }}
+            {{- end }}
             {{- with .Values.prooflix.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -196,6 +213,11 @@ spec:
             - name: datalake
               mountPath: {{ .Values.dataLake.volume.mountPath }}
             {{- end }}
+            {{- if .Values.compute.enabled }}
+            - name: compute
+              mountPath: /etc/prooflix/compute
+              readOnly: true
+            {{- end }}
       volumes:
         - name: data
           {{- if .Values.persistence.enabled }}
@@ -214,6 +236,11 @@ spec:
         - name: datalake
           persistentVolumeClaim:
             claimName: {{ include "prooflix.dataLakeClaimName" . }}
+        {{- end }}
+        {{- if .Values.compute.enabled }}
+        - name: compute
+          configMap:
+            name: {{ include "prooflix.fullname" . }}-compute
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

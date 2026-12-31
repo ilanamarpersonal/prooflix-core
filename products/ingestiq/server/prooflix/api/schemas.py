@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..pipelines.models import PipelineTask, PythonTask
 from ..pipelines.parameters import ParameterSpec
@@ -44,6 +44,18 @@ class ScheduleInfo(BaseModel):
     last_run_at: datetime | None = None  # the cron time it was due
     last_skipped_at: datetime | None = None  # a due run skipped because the previous one was still going
     last_error: str | None = None  # why the last due run couldn't start
+
+
+class PipelineDetailsIn(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    name: str = Field(min_length=1, max_length=100, pattern=r"^[^\r\n]+$")
+    description: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("description")
+    @classmethod
+    def _none_when_empty(cls, v: str | None) -> str | None:
+        return v.replace("\r\n", "\n") if v else None
 
 
 class ScheduleIn(BaseModel):

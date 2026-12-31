@@ -8,6 +8,7 @@
 !products/ingestiq/client
 !products/ingestiq/server
 !products/ingestiq/licences
+!products/ingestiq/spark
 !products/portal/client
 !products/insightiq/client
 !products/settings/client

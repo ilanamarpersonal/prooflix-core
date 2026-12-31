@@ -114,18 +114,30 @@ class ScheduleSpec(_Model):
         return value
 
 
+class ComputeSpec(_Model):
+    """How much compute the pipeline's runs get, with distributed compute (ignored when tasks run in the server)."""
+
+    profile: str = Field(pattern=r"^[a-z][a-z0-9_\-]{0,31}$", description="A compute profile, e.g. small, medium, large")
+    max_executors: int | None = Field(default=None, ge=1, description="At most this many, up to the profile's maximum")
+
+
 class PipelineSpec(_Model):
     name: str | None = Field(default=None, description="Display name; defaults to the id")
     description: str | None = None
     parameters: dict[str, ParameterSpec] = Field(
         default_factory=dict, description="Declared parameters: a default value, or a typed declaration"
     )
-    tasks: list[Task] = Field(min_length=1)
+    tasks: list[Task] = Field(description="Its steps; none ([]): a pipeline being built, which can't run yet")
     outputs: dict[str, Any] = Field(
         default_factory=dict,
         description="Values returned to a calling pipeline, usually ${tasks.<key>.output...}",
     )
     schedule: ScheduleSpec | None = Field(default=None, description="Run automatically on a cron schedule")
+    compute: ComputeSpec | None = Field(default=None, description="Compute profile of its runs (distributed compute)")
+    connections: list[str] = Field(
+        default_factory=list, max_length=100,
+        description="Connections its code uses that no task parameter names (distributed compute gives a run only those)",
+    )
     continuous: bool = Field(
         default=False,
         description="Runs without end: its tasks loop until stopped. The scheduler starts it again when its run "
@@ -141,6 +153,9 @@ class PipelineSpec(_Model):
 
     @model_validator(mode="after")
     def _schedulable(self) -> "PipelineSpec":
+        if not self.tasks and (self.continuous or (self.schedule is not None and self.schedule.enabled)):
+            raise ValueError("A pipeline without steps can't start by itself: "
+                             + ("it is continuous" if self.continuous else "pause or remove its schedule"))
         if self.continuous and self.schedule is not None and self.schedule.enabled:
             raise ValueError("A continuous pipeline runs all the time: it has no schedule")
         if self.schedule is not None and self.schedule.enabled:

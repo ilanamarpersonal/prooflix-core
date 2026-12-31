@@ -123,6 +123,22 @@ export interface TaskRun {
   child_run_id: string | null
 }
 
+/** Where a distributed run executes (PROOFLIX_COMPUTE=kubernetes): its worker, shared with its sub-pipeline runs. */
+export interface RunCompute {
+  profile: string
+  max_executors: number
+  /** none: no task needed a worker yet */
+  state: "none" | "waiting" | "starting" | "running" | "ended"
+  /** what it waits for */
+  message: string
+  worker: string | null
+  executors: number
+  /** tasks of the Spark stages running now */
+  tasks_running: number
+  tasks_done: number
+  tasks_total: number
+}
+
 export interface Run {
   id: string
   pipeline: string
@@ -147,6 +163,8 @@ export interface Run {
   scheduled_for?: string | null
   /** for resumed runs: the run a server stop ended, which this one started again */
   resumed_from?: string | null
+  /** distributed runs only */
+  compute?: RunCompute | null
 }
 
 export interface RunTree extends Run {
@@ -259,6 +277,10 @@ export interface LinkedFolder {
   linked: boolean
   /** reset to the workspace's own folder, ignoring the server default */
   reset?: boolean
+  /** source data: the system start date in use (ISO time, UTC); a table's first run skips files changed before it */
+  start_date?: string | null
+  /** why loads from a folder can't use it: it is inside the project tree (a local server's rule) */
+  problem?: string | null
 }
 
 // ------------------------------------------------------------ ingestion
@@ -679,6 +701,18 @@ export interface IngestFlowStep extends FlowStepBase {
   tables: JobTable[]
   /** folder: the pipeline that reads the shared folder */
   pipeline?: string | null
+}
+/** A pipeline's steps that are ingestion methods (``after`` is always a list there) */
+export interface PipelineIngestSteps {
+  steps: IngestFlowStep[]
+  /** why they can't be changed here: made by another screen, no Ingestion tab, broken YAML */
+  refused: string | null
+  /** made by another screen: none of its steps can be changed or deleted here */
+  generated: boolean
+  /** its steps that run another pipeline */
+  pipeline_steps: PipelineFlowStep[]
+  /** pipelines that load the shared folder: run by an ingestion step instead */
+  folder_readers: string[]
 }
 export interface CodeFlowStep extends FlowStepBase {
   kind: "code"

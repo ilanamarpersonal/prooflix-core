@@ -68,6 +68,21 @@ class TaskRun(BaseModel):
             del self.logs[: len(self.logs) - MAX_LOG_LINES]
 
 
+class RunCompute(BaseModel):
+    """Where a distributed run executes: its worker, shared with its child runs (``run_workers.py``)."""
+
+    profile: str
+    max_executors: int = 0
+    state: str = "none"  # none (no task needed a worker yet), waiting, starting, running, ended
+    message: str = ""  # what it waits for
+    worker: str | None = None  # the worker's Job in Kubernetes
+    executors: int = 0
+    # tasks of the Spark stages running now
+    tasks_running: int = 0
+    tasks_done: int = 0
+    tasks_total: int = 0
+
+
 class Run(BaseModel):
     id: str = Field(default_factory=new_run_id)
     pipeline: str
@@ -89,6 +104,7 @@ class Run(BaseModel):
     trigger: str = "manual"
     triggered_by: str | None = None  # the user who started it (an api run: the token's user), when known
     scheduled_for: datetime | None = None  # the cron time a scheduled run was due
+    compute: RunCompute | None = None  # distributed compute only
     resumed_from: str | None = None  # a resumed run: the run the server stop ended
 
     @property

@@ -43,7 +43,7 @@ export function RunButton({
   openParameters = false,
   parameters = {},
 }: {
-  pipeline: { id: string; valid: boolean; parameter_specs: Record<string, ParameterSpec> }
+  pipeline: { id: string; valid: boolean; task_count: number; parameter_specs: Record<string, ParameterSpec> }
   size?: "default" | "sm"
   variant?: "default" | "outline"
   /** open the parameters panel at first (a link with ?run=1) */
@@ -69,16 +69,20 @@ export function RunButton({
   }
 
   useEffect(() => {
-    if (openParameters && hasParameters && pipeline.valid) openPanel()
+    if (openParameters && hasParameters && pipeline.valid && pipeline.task_count) openPanel()
     // only when the page opens with ?run=1 (openPanel is the same each time)
-  }, [openParameters, hasParameters, pipeline.valid])
+  }, [openParameters, hasParameters, pipeline.valid, pipeline.task_count])
 
   const run = () => {
     if (needsValues) return openPanel()
     start.mutate({ id: pipeline.id, parameters }, { onSuccess: (r) => navigate(`/runs/${r.id}`) })
   }
 
-  const disabledTitle = !pipeline.valid ? "Fix the pipeline's errors to run it" : undefined
+  const disabledTitle = !pipeline.valid
+    ? "Fix the pipeline's errors to run it"
+    : !pipeline.task_count
+      ? "Add a step to run it"
+      : undefined
   return (
     <>
       <div ref={group} className="inline-flex">
@@ -86,7 +90,7 @@ export function RunButton({
           size={size}
           variant={variant}
           onClick={run}
-          disabled={!pipeline.valid || start.isPending}
+          disabled={!!disabledTitle || start.isPending}
           className="rounded-r-none"
           title={
             disabledTitle ??
@@ -106,7 +110,7 @@ export function RunButton({
         <Button
           size={size}
           variant={variant}
-          disabled={!pipeline.valid}
+          disabled={!!disabledTitle}
           aria-label="More ways to run"
           aria-haspopup="menu"
           aria-expanded={menu}

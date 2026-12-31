@@ -21,8 +21,10 @@ from ..config import (
     load_saved_parameters,
     parse_flag,
     parse_start_date,
+    parse_workers,
     save_parameters,
 )
+from ..linked_folders import outside_error
 from ..runtime import WorkspaceBusy, restart
 
 router = APIRouter(prefix="/api/system", tags=["system"])
@@ -208,6 +210,43 @@ PARAMS: tuple[_Param, ...] = (
         _parse_dir,
     ),
     _Param(
+        "PROOFLIX_COMPUTE",
+        "Where Python tasks run: \"local\", in this server, or \"kubernetes\", each run in a worker pod with its own "
+        "Spark. Set with the environment variable only (Helm: compute.enabled).",
+        "local",
+        lambda s: s.compute,
+        None,
+    ),
+    _Param(
+        "PROOFLIX_COMPUTE_NAMESPACE",
+        "Kubernetes namespace the workers of distributed runs are created in. Environment variable only.",
+        "none",
+        lambda s: s.compute_namespace,
+        None,
+    ),
+    _Param(
+        "PROOFLIX_COMPUTE_IMAGE",
+        "Image of those workers and their Spark executors (prooflix-spark). Environment variable only.",
+        "none",
+        lambda s: s.compute_image,
+        None,
+    ),
+    _Param(
+        "PROOFLIX_COMPUTE_CONFIG",
+        "JSON file with the compute profiles and the workers' volumes, written by the Helm chart. Environment variable only.",
+        "none",
+        lambda s: _path(s.compute_config),
+        None,
+    ),
+    _Param(
+        "PROOFLIX_MAX_WORKERS",
+        "Distributed runs with a worker at the same time; others wait. Raise it only when the shared folder passed "
+        "prooflix storage-check.",
+        "1",
+        lambda s: str(s.max_workers),
+        lambda raw: str(parse_workers(raw)),
+    ),
+    _Param(
         "PROOFLIX_DATA_LAKE",
         "Default data lake folder (what pipelines build) for every workspace.",
         "each workspace's own data/ folder",
@@ -375,6 +414,10 @@ async def set_parameter(name: str, body: ParameterUpdate, request: Request) -> l
             saved[name] = param.parse(raw)
         except ValueError as e:
             raise HTTPException(422, f"{name}: {e}") from None
+        kind = {"PROOFLIX_SOURCE_DATA": "source_data", "PROOFLIX_DATA_LAKE": "data_lake"}.get(name)
+        if kind and settings.external_folders and (
+                error := outside_error(kind, Path(saved[name]), settings.project_folders)):
+            raise HTTPException(422, f"{name}: {error}")
     else:
         saved.pop(name, None)
     save_parameters(settings.home, saved)

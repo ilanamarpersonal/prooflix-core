@@ -1,6 +1,16 @@
 import { useEffect, useRef, useState } from "react"
 import { Link, useNavigate } from "react-router"
-import { AlarmClock, CalendarRange, FileStack, FolderOpen, Loader2, Play, RefreshCw, X } from "lucide-react"
+import {
+  AlarmClock,
+  CalendarClock,
+  CalendarRange,
+  FileStack,
+  FolderOpen,
+  Loader2,
+  Play,
+  RefreshCw,
+  X,
+} from "lucide-react"
 
 import { LinkedFolderSection } from "@/components/linked-folder-section"
 import { RunButton } from "@/components/run-button"
@@ -12,6 +22,7 @@ import { Input } from "@prooflix/ui/components/ui/input"
 import { Skeleton } from "@prooflix/ui/components/ui/skeleton"
 import { Switch } from "@prooflix/ui/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@prooflix/ui/components/ui/table"
+import { productHref } from "@prooflix/ui/lib/products"
 import { useLinkedFolder, usePipelines, useSetSchedule, useStartRun, useWorkspaceTree } from "@/lib/api"
 import { describeCron } from "@/lib/schedule"
 import type { PipelineSummary, WorkspaceNode } from "@/lib/types"
@@ -134,6 +145,7 @@ function Check({
  */
 export function FolderIngestion() {
   const { folder, tree, tables } = useSharedFolderTables()
+  const lake = useLinkedFolder("data-lake")
   const pipelines = usePipelines()
   const readers = (pipelines.data ?? []).filter(readsFolder)
   const chosen = !!folder.data && (folder.data.origin !== "default" || tables.length > 0)
@@ -152,9 +164,13 @@ export function FolderIngestion() {
         n={1}
         title="Choose the shared folder"
         description="The folder where the files arrive: a mounted share, a big disk or a synced bucket. Prooflix only reads it."
-        done={chosen}
+        done={chosen && !folder.data?.problem && !lake.data?.problem}
       >
-        <LinkedFolderSection kind="source-data" />
+        <div className="grid gap-3">
+          <LinkedFolderSection kind="source-data" />
+          {/* where the tables are written, when that stops the load */}
+          {lake.data?.problem && <LinkedFolderSection kind="data-lake" />}
+        </div>
       </Step>
 
       <Step
@@ -279,6 +295,7 @@ export function FolderIngestion() {
           </p>
         ) : (
           <div className="grid gap-2">
+            {folder.data && <StartDateNote start={folder.data.start_date ?? null} />}
             {readers.map((p) => (
               <ReaderRow
                 key={p.id}
@@ -291,6 +308,37 @@ export function FolderIngestion() {
         )}
       </Step>
     </div>
+  )
+}
+
+/** Which files a table's first run reads: those changed since the system start date (PROOFLIX_START_DATE), if set. */
+function StartDateNote({ start }: { start: string | null }) {
+  // an ISO time in UTC; only the day when it is midnight
+  const day = start?.slice(0, 10)
+  const time = start?.slice(11, 16)
+  return (
+    <p className="text-muted-foreground flex items-start gap-2 text-sm">
+      <CalendarClock className="mt-0.5 size-4 shrink-0" />
+      <span>
+        {start ? (
+          <>
+            A table's first run reads the files last changed since{" "}
+            <span className="text-foreground font-medium">{time === "00:00" ? day : `${day} ${time}`} (UTC)</span>,
+            the{" "}
+          </>
+        ) : (
+          "A table's first run reads every file: there is no "
+        )}
+        <a
+          href={productHref("settings", "/system")}
+          className="underline"
+          title="PROOFLIX_START_DATE in Settings & Management → System"
+        >
+          system start date
+        </a>
+        . Later runs read whatever is new.
+      </span>
+    </p>
   )
 }
 

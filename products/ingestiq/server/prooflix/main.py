@@ -19,7 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 
 from . import __version__
-from .api import db_exports as db_exports_api, flows as flows_api, ingestion as ingestion_api, pipelines, runs, schedules, sql, system, workspace as workspace_api
+from .api import db_exports as db_exports_api, flows as flows_api, ingest_steps as ingest_steps_api, ingestion as ingestion_api, pipelines, runs, schedules, sql, system, workspace as workspace_api
 from .alerts import AlertsFileError
 from .api import alerts as alerts_api
 from .api import home as home_api
@@ -31,6 +31,7 @@ from .api import auth as auth_api
 from .api import workspaces as workspaces_api
 from .api import mcp as mcp_api
 from .api import trigger as trigger_api
+from .api import worker as worker_api
 from .api import automations as automations_api, functions as functions_api, lineage as lineage_api
 from .api import monitoring as monitoring_api
 from .monitoring import Monitor, MonitoringFileError, MonitoringStore, alerts_notifier
@@ -138,6 +139,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_headers=["*"],
     )
     app.include_router(pipelines.router)
+    app.include_router(ingest_steps_api.router)  # /api/pipelines/{id}/ingest-steps
     app.include_router(schedules.router)
     app.include_router(runs.router)
     app.include_router(workspace_api.router)
@@ -162,6 +164,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(mcp_api.api_router)
     app.include_router(trigger_api.router)  # /api/v1: start pipelines with a pipelines token
     app.include_router(trigger_api.tokens_router)
+    app.include_router(worker_api.router)  # /api/worker: distributed runs' workers, with their run's token
     app.include_router(auth_api.router)
     app.include_router(auth_api.users_router)
 

@@ -8,7 +8,9 @@ changing one is fine, but on purpose: update this file in the same change and sa
 
 1. **Prooflix orchestrates; Spark executes.** The server decides what runs, when and
    in which order (DAG, retries, cron, runs, logs). Data work happens inside tasks,
-   in Spark. The server never reads or writes lake data in a pipeline's place.
+   in Spark. The server never reads or writes lake data in a pipeline's place. With
+   distributed compute (`PROOFLIX_COMPUTE=kubernetes`) no Python task runs in the server's
+   process, except the one that needs its indexer (`SERVER_TASKS`); shell tasks still do.
 2. **Platform and workspace stay apart.** `prooflix-core` is the platform (server,
    client, Helm, Terraform) and knows nothing about banking tables, schemas or
    business logic. Pipelines, task code, seeds and data generators live in the
@@ -77,7 +79,9 @@ changing one is fine, but on purpose: update this file in the same change and sa
     never the standard library, packages or any other server code. Only admins save
     pipelines with shell tasks. The Workspace tab (it changes code) and the System tab
     (it changes configuration) are as powerful as an admin, and the Users tab says so.
-    An entrypoint is checked against `src/` before anything is imported. Values reach
+    An entrypoint is checked against `src/` before anything is imported, by the server and
+    again by a distributed run's worker. Workers take a token of their run, never a session, and get
+    only the connections their run names. Values reach
     shell commands as environment variables, never as code, and task folder parameters
     stay inside the workspace. File routes (workspace files, imports, linked folders)
     never reach a path inside or above `PROOFLIX_HOME`; a route changes a
@@ -89,6 +93,9 @@ changing one is fine, but on purpose: update this file in the same change and sa
 15. **Ingestion is idempotent.** Re-running a job or a date range never duplicates
     rows: key columns merge (Delta MERGE), ranges replace exactly their range,
     streams use checkpoints, full copies overwrite.
+    A lost worker's task starts again only once its old pod is gone, and every Spark
+    application that writes to a lake in a shared folder uses `CreateOnceFileLogStore`:
+    a commit file is created, never replaced.
 16. **Times are UTC end to end:** the Spark session time zone, the JVM time zone
     (`-Duser.timezone=UTC`), epoch milliseconds in raw files, and ISO 8601 with an
     offset in APIs.
@@ -111,7 +118,8 @@ changing one is fine, but on purpose: update this file in the same change and sa
     pure Python where possible, and pinned. Spark packages are listed in one place
     per layer (`infra/config.py`, the `Dockerfile` `SPARK_PACKAGES`, Helm values) and
     kept in sync.
-22. **Everything installable is in the Helm chart and the image** (Java, Spark
+22. **Everything installable is in the Helm chart and the two images** (the server's, and
+    `prooflix-spark` for workers and executors; one Dockerfile) (Java, Spark
     packages, JDBC drivers, Unity Catalog); a pod starts without
     downloading anything.
 23. **Tests and docs change with the code.** Every API route has tests (sign-in on

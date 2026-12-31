@@ -1,14 +1,18 @@
-{{- if .Values.monitoring.enabled }}
-# The Monitoring product reads CPU and memory usage (metrics.k8s.io, served by metrics-server),
-# node capacity and pod limits, cluster-wide and read-only (principle 9). The server keeps only
-# names, usage, capacity and limits: never pod specs or their environment.
+{{- if or .Values.monitoring.enabled .Values.compute.enabled }}
+# The server's identity: Monitoring reads the cluster with it (below), distributed compute creates its
+# workers with it (compute.yaml).
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: {{ include "prooflix.fullname" . }}
   labels:
     {{- include "prooflix.labels" . | nindent 4 }}
+{{- end }}
+{{- if .Values.monitoring.enabled }}
 ---
+# The Monitoring product reads CPU and memory usage (metrics.k8s.io, served by metrics-server),
+# node capacity and pod limits, cluster-wide and read-only (principle 9). The server keeps only
+# names, usage, capacity and limits: never pod specs or their environment.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

@@ -36,6 +36,8 @@ flowchart LR
   when the image is given to others. The build stops at a package whose licence is unknown or not allowed (a GPL
   library), or that has no text: add the text to `licences/texts/<package>.txt`. To read the file:
   `docker run --rm --entrypoint cat prooflix:dev /app/THIRD-PARTY-LICENSES.txt`.
+* **`--target spark`** builds the second image, `prooflix-spark`, for the workers and Spark executors of distributed runs. It shares
+  the layers with Python, Java and Spark, and adds the log store of shared folders (`products/ingestiq/spark/delta-storage`).
 * Runs as a non-root user (uid 10001) with
   `prooflix serve --host 0.0.0.0 --port 8000`.
 * Data lives under `/data`: `PROOFLIX_WORKSPACES=/data/workspaces`,
@@ -190,6 +192,58 @@ Locally, the `prooflix-opensearch` entry of `.claude/launch.json` runs it in Doc
 `PROOFLIX_SEARCH_URL=http://localhost:9200` in the System tab and restart the server. Indexing runs
 about 40,000 objects a second on a laptop.
 
+## Pipelines on many machines
+
+With `compute.enabled`, every pipeline run gets a worker pod with its own Spark application, whose executors run on other machines. The
+server only orchestrates. It needs Kubernetes 1.30 or later, a second image and a data lake that every machine can mount.
+
+**1. Build both images** and push them to your registry:
+
+```bash
+docker build -t prooflix:0.1.0 -f products/ingestiq/Dockerfile .
+docker build -t prooflix-spark:0.1.0 --target spark -f products/ingestiq/Dockerfile .
+```
+
+**2. Export the data lake and the source data** from an NFS server. The lake belongs to user and group 10001. NFS 4.1 is what we tried.
+
+**3. Set the values:**
+
+```yaml
+dataLake: {volume: {enabled: true, accessModes: [ReadWriteMany], size: 10Ti}}
+sourceData: {volume: {enabled: true, accessModes: [ReadOnlyMany], size: 1Ti}}
+compute:
+  enabled: true
+  volumes:
+    nfs: {server: files.internal, dataLakePath: /export/datalake, sourceDataPath: /export/source}
+  defaultProfile: medium
+```
+
+The chart creates the volumes for the server's namespace and for the workers'. For another kind of share, create a `ReadWriteMany`
+claim in each namespace, and name them in `dataLake.volume.existingClaim` and `compute.volumes.dataLakeClaim`. An NFS volume you make yourself
+needs the mount options `acdirmin=0,acdirmax=0,lookupcache=pos`, which the chart's own volumes have: otherwise a machine may see the others' new files up to a
+minute late. `prooflix storage-check` finds that too.
+
+**4. Check the share before you allow several runs at once.** When two Spark applications commit to one table at the same moment, the share must let exactly one
+of them create the commit file. From two or more machines, with pods that mount the lake:
+
+```bash
+prooflix storage-check /datalake --name first --writer 0 --of 2   # on one machine
+prooflix storage-check /datalake --name first --writer 1 --of 2   # at the same time, on another
+prooflix storage-check /datalake --name first --count 2           # when both are done
+```
+
+Only when it says `OK`, raise `compute.maxWorkers` (1 by default). Everything that writes to the lake must use the same log store,
+tools outside Prooflix included: `spark.delta.logStore.file.impl=io.prooflix.delta.CreateOnceFileLogStore`
+(`products/ingestiq/spark/delta-storage`).
+
+| Choice | Why |
+|---|---|
+| Workers in a namespace of their own (`<release namespace>-compute`) | They run workspace code and may create pods, and a pod can mount any Secret of its namespace. The chart refuses the server's namespace |
+| The server may create, see and delete Jobs there, see pods and read their logs | Nothing else, and nowhere else |
+| Executors have no Kubernetes token | They never call its API |
+| Network policy (`compute.networkPolicy`) | Workers reach the server, Unity Catalog, the Kubernetes API and each other. **A pipeline that reads a database or Kafka needs its address in `extraEgress`.** It works only if the cluster's network enforces policies |
+| `compute.profiles` | What `small`, `medium` and `large` mean. Memory is the whole pod's: 20% of an executor and 30% of a worker, and at least 640 MiB, stays outside Java's heap. The smallest size is 1536Mi |
+
 ## Terraform (`deploy/terraform`)
 
 Installs the chart with the `hashicorp/helm` provider (v3), so the chart stays
@@ -215,9 +269,8 @@ release but keeps the volume.
 
 ## Limits of this setup
 
-* Pipeline tasks run inside the server container, so libraries an imported
-  project needs must be in the image.
-* Spark runs in local mode in the Prooflix pod: it scales with the pod's CPU and
+* Libraries an imported project needs must be in the image: the server's, or `prooflix-spark` with distributed runs.
+* Without `compute.enabled`, Spark runs in local mode in the Prooflix pod: it scales with the pod's CPU and
   memory, not across nodes.
 * Only folders under `/data` survive a pod restart; the folder picker can
   browse the whole container filesystem.

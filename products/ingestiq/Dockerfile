@@ -16,6 +16,15 @@
 # packages pipelines use (Delta Lake, the Unity Catalog connector, Avro, and the
 # JDBC drivers for Oracle, SQL Server, MySQL and PostgreSQL ingestion), fetched
 # at build time so pods start without downloading anything.
+#
+# A second image, prooflix-spark, runs the workers of distributed runs and their Spark executors
+# (Helm: compute.enabled; docs/distributed-compute-design.md). It shares the layers with Python, Java
+# and Spark, and has no web clients:
+#
+#   docker build -t prooflix-spark:dev --target spark -f products/ingestiq/Dockerfile .
+
+# Keep in step with workspaces' infra/config.py (the Spark 4.0 line)
+ARG SPARK_PACKAGES="io.delta:delta-spark_4.0_2.13:4.3.1,io.unitycatalog:unitycatalog-spark_4.0_2.13:0.7.0,org.apache.spark:spark-avro_2.13:4.0.5,com.oracle.database.jdbc:ojdbc11:23.5.0.24.07,com.microsoft.sqlserver:mssql-jdbc:12.8.1.jre11,org.mariadb.jdbc:mariadb-java-client:3.5.11,org.postgresql:postgresql:42.7.4"
 
 # --- Stage 1: build the React client ------------------------------------------
 # The npm workspace (root package.json) holds the client and the shared UI package.
@@ -43,15 +52,13 @@ RUN npm run build --workspace @prooflix/ingestiq-client --workspace @prooflix/po
 COPY products/ingestiq/licences/npm.mjs products/ingestiq/licences/
 RUN node products/ingestiq/licences/npm.mjs > /npm-licences.json
 
-# --- Stage 2: the Python server -----------------------------------------------
-FROM python:3.12-slim
+# --- Stage 2: Python, Java, Spark and the Prooflix package: both images ---------
+FROM python:3.12-slim AS base
+ARG SPARK_PACKAGES
 COPY --from=ghcr.io/astral-sh/uv:0.13.8 /uv /bin/uv
 # Java for Spark (OpenJDK 17, GPLv2 with the Classpath Exception: free to use)
 COPY --from=eclipse-temurin:17-jre /opt/java/openjdk /opt/java/openjdk
 ENV JAVA_HOME=/opt/java/openjdk
-
-# Keep in step with workspaces' infra/config.py (the Spark 4.0 line)
-ARG SPARK_PACKAGES="io.delta:delta-spark_4.0_2.13:4.3.1,io.unitycatalog:unitycatalog-spark_4.0_2.13:0.7.0,org.apache.spark:spark-avro_2.13:4.0.5,com.oracle.database.jdbc:ojdbc11:23.5.0.24.07,com.microsoft.sqlserver:mssql-jdbc:12.8.1.jre11,org.mariadb.jdbc:mariadb-java-client:3.5.11,org.postgresql:postgresql:42.7.4"
 
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
@@ -79,6 +86,40 @@ RUN .venv/bin/python -c "from pyspark.sql import SparkSession; \
 SparkSession.builder.master('local[1]').config('spark.jars.packages', '${SPARK_PACKAGES}') \
 .config('spark.jars.ivy', '/opt/spark-ivy').getOrCreate().stop()"
 
+# --- The log store for lakes in a shared folder (spark/delta-storage), compiled against the image's own jars
+FROM eclipse-temurin:17-jdk AS delta-storage
+COPY --from=base /app/products/ingestiq/server/.venv/lib/python3.12/site-packages/pyspark/jars /spark
+COPY --from=base /opt/spark-ivy/jars /delta
+COPY products/ingestiq/spark/delta-storage /src
+RUN /src/build.sh /spark /delta /prooflix-delta-storage.jar
+
+# --- The image of distributed runs: worker (Spark driver) and executors ---------
+FROM base AS spark
+USER root
+# tini and ps: what Spark's own entrypoint and decommission script use
+RUN apt-get update && apt-get install -y --no-install-recommends tini procps && rm -rf /var/lib/apt/lists/*
+COPY --from=apache/spark:4.0.5 /opt/entrypoint.sh /opt/decom.sh /opt/
+ENV SPARK_HOME=/app/products/ingestiq/server/.venv/lib/python3.12/site-packages/pyspark
+# Every jar is on Spark's own class path: nothing is resolved or sent to executors when a run starts
+COPY --from=delta-storage /prooflix-delta-storage.jar $SPARK_HOME/jars/
+RUN --mount=type=bind,source=products/ingestiq/spark/link_jars.py,target=/link_jars.py \
+    .venv/bin/python /link_jars.py /opt/spark-ivy/jars $SPARK_HOME/jars \
+    && mkdir /work && chown prooflix:prooflix /work && chmod 755 /opt/entrypoint.sh /opt/decom.sh
+RUN --mount=type=bind,source=products/ingestiq/licences,target=/licences \
+    echo '[]' > /tmp/none.json \
+    && PYTHONDONTWRITEBYTECODE=1 .venv/bin/python /licences/collect.py /tmp/none.json /opt/spark-ivy /app/THIRD-PARTY-LICENSES.txt \
+    && rm /tmp/none.json
+ENV PATH="/app/products/ingestiq/server/.venv/bin:$JAVA_HOME/bin:$PATH" \
+    PYSPARK_PYTHON=/app/products/ingestiq/server/.venv/bin/python \
+    PYSPARK_DRIVER_PYTHON=/app/products/ingestiq/server/.venv/bin/python
+USER 10001
+WORKDIR /work
+ENTRYPOINT ["/opt/entrypoint.sh"]
+CMD ["prooflix", "worker"]
+
+# --- The server (the default image) ---------------------------------------------
+FROM base AS server
+ARG SPARK_PACKAGES
 # What the image has from others, with the licence texts. The build stops at a package whose
 # licence is unknown or doesn't fit (GPL libraries): see licences/collect.py
 USER root

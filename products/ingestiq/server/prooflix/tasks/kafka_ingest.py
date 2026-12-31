@@ -26,7 +26,7 @@ import re
 import time
 from datetime import date, datetime, time as dtime, timezone
 
-from . import workspace_runtime
+from . import bronze_catalog, workspace_runtime
 from ..connections import kafka_settings
 
 SCHEMA = "bronze"
@@ -174,7 +174,7 @@ class TopicReader:
 
 
 def run(connection: str, topics: list[dict], start_date: str | None = None, replay=False, continuous=False,
-        ctx=None) -> dict:
+        tenant_id: str | None = None, ctx=None) -> dict:
     if ctx is None:
         raise RuntimeError("prooflix.tasks.kafka_ingest runs as a Prooflix task (it needs ctx.connection)")
     conn = ctx.connection(connection)
@@ -182,7 +182,7 @@ def run(connection: str, topics: list[dict], start_date: str | None = None, repl
         raise ValueError(f"{connection} is not a Kafka connection")
     rt = workspace_runtime()
     spark = rt.get_spark(ctx)
-    catalog = rt.tenant_catalog(ctx, schemas=(SCHEMA,))
+    catalog = bronze_catalog(rt, ctx, SCHEMA, tenant_id)
     replay, continuous = _truthy(replay), _truthy(continuous)
     stopping = getattr(ctx, "stopping", lambda: False)
     start_ms = _start_ms(start_date, ctx)

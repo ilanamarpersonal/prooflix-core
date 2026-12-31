@@ -368,7 +368,7 @@ def test_a_failed_run_gets_proposed_fixes_to_review(client, fake):
 
     # a pipeline change that doesn't validate comes back with its problems
     fake.answer = RunFix(summary="x", changes=[
-        FileChange(path="pipelines/e2e.yaml", reason="broken", content="name: E2E\ntasks: []\n")])
+        FileChange(path="pipelines/e2e.yaml", reason="broken", content="name: E2E\ntasks: nothing\n")])
     assert c.post(url, json={}).json()["changes"][0]["problems"]
 
     # the user applies a change with the Workspace tab's save (its conflict check included)

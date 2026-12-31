@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from ..runtime import WorkspaceBusy, switch_workspace
 from ..linked_folders import inside
 from ..workspaces import WorkspaceRegistry, create_workspace_dirs, git_branch
+from .step_rights import check_file_steps_kept
 from .workspace import MAX_IMPORT_BYTES, ImportFile, _clean_import_path, resolve_inside
 
 router = APIRouter(prefix="/api/workspaces", tags=["workspaces"])
@@ -225,6 +226,9 @@ async def import_workspace(body: ImportWorkspaceIn, request: Request) -> ImportW
     for rel in decoded:
         if any(parent.as_posix() in decoded for parent in Path(rel).parents[:-1]):
             raise HTTPException(status.HTTP_400_BAD_REQUEST, f"'{rel}' is inside a file of the upload")
+
+    for rel, data in decoded.items():  # an update of a workspace that is there
+        check_file_steps_kept(request, target, (target / rel).resolve(), data)
 
     try:
         for rel, data in decoded.items():

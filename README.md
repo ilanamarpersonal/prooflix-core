@@ -121,7 +121,10 @@ while runs are going).
 | `PROOFLIX_START_DATE` | unset (all data) | Where data processing starts when the system is initialized: a pipeline with no checkpoint yet processes data from this date on (`ctx.start_date` in Python, `${system.start_date}` in YAML) |
 | `PROOFLIX_HOME` | `~/.prooflix` | Server-wide state; environment variable only |
 | `PROOFLIX_SOURCE_DATA` | each workspace's `source/` | Default source data folder |
+| `PROOFLIX_EXTERNAL_FOLDERS` | on (off in Kubernetes) | Loads from a folder only read and write folders outside the project tree |
 | `PROOFLIX_DATA_LAKE` | each workspace's `data/` | Default data lake folder |
+| `PROOFLIX_COMPUTE` | `local` | Where Python tasks run: in the server, or `kubernetes`: each run in a worker pod with its own Spark ([docs/deployment.md](docs/deployment.md#pipelines-on-many-machines)). With `PROOFLIX_COMPUTE_NAMESPACE`, `_IMAGE` and `_CONFIG`; environment variables only |
+| `PROOFLIX_MAX_WORKERS` | `1` | Runs with a worker at the same time |
 
 The full reference is in [docs/server.md](docs/server.md#configuration).
 

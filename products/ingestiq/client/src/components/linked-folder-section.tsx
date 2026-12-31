@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { Check, Database, FolderInput, Loader2, Pencil, RotateCcw, X, type LucideIcon } from "lucide-react"
+import { Check, Database, FolderInput, Loader2, Pencil, RotateCcw, TriangleAlert, X, type LucideIcon } from "lucide-react"
 
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { FolderPicker } from "@prooflix/ui/app/folder-picker"
@@ -97,6 +97,12 @@ export function LinkedFolderSection({ kind }: { kind: LinkedFolderKind }) {
       </div>
       <code className="text-foreground block font-mono text-xs break-all">{f.path}</code>
       <p className="text-xs">{f.linked ? spec.linked(f) : spec.unlinked}</p>
+      {f.problem && (
+        <p className="text-status-failed flex items-start gap-1.5 text-xs">
+          <TriangleAlert className="mt-px size-3.5 shrink-0" />
+          <span>{f.problem}. Until then, runs that load from a folder don&apos;t start.</span>
+        </p>
+      )}
 
       {editing && (
         <div className="grid gap-2 border-t pt-3">

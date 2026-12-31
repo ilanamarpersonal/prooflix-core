@@ -172,6 +172,70 @@ dataLake:
       - ReadWriteOnce
     existingClaim: ""  # use a PVC you created yourself (e.g. one bound to existing data)
 
+# Distributed compute: every pipeline run gets a worker pod with its own Spark application, which asks for
+# executors on other machines (docs/deployment.md, "Pipelines on many machines"). Off: tasks run in the server's pod.
+# It needs Kubernetes 1.30, the image prooflix-spark, and the data lake (and source data) on volumes that every
+# machine can mount: dataLake.volume.enabled with accessModes [ReadWriteMany].
+compute:
+  enabled: false
+  image:
+    repository: prooflix-spark
+    tag: ""                 # defaults to the chart's appVersion
+    pullPolicy: IfNotPresent
+  imagePullSecrets: []      # Secrets of the compute namespace
+  # Workers run workspace code and may create pods, so they have a namespace of their own, apart from the
+  # server's Secrets. "" = <release namespace>-compute
+  namespace: ""
+  createNamespace: true
+  # Runs with a worker at the same time; the others wait. Keep 1 until "prooflix storage-check" has passed on the
+  # lake's share: with several, two runs may write one table at the same moment (docs/deployment.md)
+  maxWorkers: 1
+  # A volume claim belongs to one namespace, so the compute namespace needs its own claims to the same shares.
+  volumes:
+    dataLakeClaim: ""       # a claim you created there; "" = made from nfs, below
+    sourceDataClaim: ""
+    # The NFS server of both. The chart then creates the volumes for both namespaces: leave
+    # dataLake.volume.existingClaim (and sourceData's) empty
+    nfs:
+      server: ""            # e.g. files.internal
+      dataLakePath: ""      # the exported folder, e.g. /export/datalake
+      sourceDataPath: ""
+      # The last three: a machine sees the files of the others at once. Without them NFS may hide them for up to a
+      # minute, and a worker that takes over on another machine could miss the last commits.
+      mountOptions: [nfsvers=4.1, hard, acdirmin=0, acdirmax=0, lookupcache=pos]
+  # Names pipelines use (compute: {profile: large}). Without "executor", Spark
+  # runs in the worker itself. Memory is the whole pod's; Prooflix divides it between Spark and Python.
+  defaultProfile: small
+  profiles:
+    small:
+      driver: {cores: 1, memory: 4Gi}
+    medium:
+      driver: {cores: 2, memory: 8Gi}
+      executor: {cores: 4, memory: 16Gi}
+      max_executors: 10
+      shuffle_partitions: 200
+    large:
+      driver: {cores: 4, memory: 16Gi}
+      executor: {cores: 8, memory: 32Gi}
+      max_executors: 50
+      shuffle_partitions: 1000
+  sparkConf: {}             # more Spark settings of the workers
+  env: {}                   # more environment variables for pipeline code (no secrets: workers' pods show them)
+  worker: {nodeSelector: {}, tolerations: [], priorityClassName: ""}
+  executor: {nodeSelector: {}, tolerations: [], priorityClassName: ""}
+  quota:                    # the ResourceQuota of the compute namespace; {} = none
+    pods: "100"
+  # Workers reach the server, Unity Catalog, the Kubernetes API and each other, and nothing else. A pipeline that reads
+  # a database or Kafka needs that address here (NetworkPolicy egress rules).
+  networkPolicy:
+    enabled: true
+    extraEgress: []
+    #  - to: [{ipBlock: {cidr: 10.20.0.15/32}}]
+    #    ports: [{port: 5432}]
+    # the Kubernetes API's addresses; [] = asked from the cluster (set it with helm template or Argo CD)
+    kubernetesApi: []
+    #  - {cidr: 10.96.0.1/32, port: 443}
+
 # Workspace (imported projects, run history) and catalog, mounted at /data.
 persistence:
   enabled: true      # false: an emptyDir, so everything is lost when the pod goes

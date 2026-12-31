@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .compute import check as check_compute
+
 # products/ingestiq/server/prooflix/config.py -> the product root (products/ingestiq,
 # or /app in the image) is two levels above the package.
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -66,6 +68,9 @@ class Settings:
                            which one is active (default ~/.prooflix)
       PROOFLIX_SOURCE_DATA default source data folder (the raw files pipelines read)
                            for every workspace: its source/ links there
+      PROOFLIX_EXTERNAL_FOLDERS  data loaded from a folder must be read from, and written to, folders
+                           outside the project tree (default: on, off in Kubernetes, where the
+                           folders are volumes). Environment variable only
       PROOFLIX_START_DATE  where data processing starts when the system is initialized:
                            a pipeline with no checkpoint yet processes data from this
                            date on (ISO 8601 date or time, UTC; default: all data).
@@ -87,6 +92,14 @@ class Settings:
       PROOFLIX_PROMETHEUS_USER     its user, for basic sign-in
       PROOFLIX_PROMETHEUS_PASSWORD its password
       PROOFLIX_PROMETHEUS_TOKEN    a bearer token instead of a user and password
+      PROOFLIX_COMPUTE           where Python tasks run: "local", in this server (default), or
+                                 "kubernetes", each run in a worker pod with its own Spark
+                                 (compute.py). It and the next three: environment variables only
+      PROOFLIX_COMPUTE_NAMESPACE the namespace workers are created in
+      PROOFLIX_COMPUTE_IMAGE     the image of workers and Spark executors (prooflix-spark)
+      PROOFLIX_COMPUTE_CONFIG    a JSON file with the compute profiles and the workers' volumes
+      PROOFLIX_MAX_WORKERS       runs with a worker at the same time (default 1: raise it once
+                                 the shared folder passed "prooflix storage-check")
       PROOFLIX_DATA_LAKE   default data lake folder (what pipelines build: bronze,
                            gold, checkpoints) for every workspace: its data/ links there
                            (default for both: the workspace's own folder; a workspace
@@ -118,6 +131,7 @@ class Settings:
     home: Path | None = None  # None: the workspace list is kept in memory only
     source_data: Path | None = None  # None: each workspace's own source/ folder
     data_lake: Path | None = None  # None: each workspace's own data/ folder
+    external_folders: bool = False  # loads from a folder stay out of the project tree (on for a local server)
     start_date: str | None = None  # ISO 8601 time (UTC); None: process all data
     database_url: str | None = None  # PostgreSQL of the object model; None: actions and audit are off
     database_user: str = ""
@@ -129,6 +143,11 @@ class Settings:
     prometheus_user: str = ""
     prometheus_password: str = ""
     prometheus_token: str = ""
+    compute: str = "local"  # "kubernetes": python tasks run in worker pods
+    compute_namespace: str | None = None
+    compute_image: str | None = None
+    compute_config: Path | None = None
+    max_workers: int = 1
     # the values from PROOFLIX_HOME/parameters.json this server started with
     saved_parameters: dict[str, str] = field(default_factory=dict, compare=False)
 
@@ -136,6 +155,12 @@ class Settings:
     def folder_defaults(self) -> dict:
         """Server defaults for the linked folders (see linked_folders.py)."""
         return {"source_data": self.source_data, "data_lake": self.data_lake}
+
+    @property
+    def project_folders(self) -> tuple[Path, ...]:
+        """The folders holding workspaces: no data loaded from a folder in them (``external_folders``)."""
+        copies = self.home / "workspaces" if self.home is not None else None
+        return tuple(p for p in (self.workspace, self.workspaces_root, copies) if p is not None)
 
     @property
     def workspaces_file(self) -> Path | None:
@@ -196,6 +221,9 @@ class Settings:
             kwargs["source_data"] = Path(source).expanduser().resolve()
         if lake := env.get("PROOFLIX_DATA_LAKE"):
             kwargs["data_lake"] = Path(lake).expanduser().resolve()
+        # a local server's rule for its own disk; in Kubernetes the folders are volumes
+        kwargs["external_folders"] = parse_flag(
+            os.environ.get("PROOFLIX_EXTERNAL_FOLDERS") or ("0" if os.environ.get("KUBERNETES_SERVICE_HOST") else "1"))
         if db := env.get("PROOFLIX_DATABASE_URL"):
             kwargs["database_url"] = db.strip()
         if db_user := env.get("PROOFLIX_DATABASE_USER"):
@@ -213,6 +241,16 @@ class Settings:
         for key in ("user", "password", "token"):
             if value := env.get(f"PROOFLIX_PROMETHEUS_{key.upper()}"):
                 kwargs[f"prometheus_{key}"] = value
+        # where code runs is the deployment's choice: read from the environment only
+        kwargs["compute"] = (os.environ.get("PROOFLIX_COMPUTE") or "local").strip().lower()
+        kwargs["compute_namespace"] = os.environ.get("PROOFLIX_COMPUTE_NAMESPACE") or None
+        kwargs["compute_image"] = os.environ.get("PROOFLIX_COMPUTE_IMAGE") or None
+        if compute_config := os.environ.get("PROOFLIX_COMPUTE_CONFIG"):
+            kwargs["compute_config"] = Path(compute_config)
+        if workers := env.get("PROOFLIX_MAX_WORKERS"):
+            kwargs["max_workers"] = parse_workers(workers)
+        check_compute(kwargs["compute"], kwargs["compute_namespace"], kwargs["compute_image"],
+                      kwargs.get("compute_config"), kwargs.get("data_lake"))
         if start := env.get("PROOFLIX_START_DATE"):
             kwargs["start_date"] = parse_start_date(start)
         if cors := env.get("PROOFLIX_CORS"):
@@ -229,6 +267,16 @@ def parse_start_date(value: str) -> str:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed.astimezone(timezone.utc).isoformat()
+
+
+def parse_workers(value: str) -> int:
+    try:
+        n = int(value)
+    except ValueError:
+        raise ValueError("must be a whole number") from None
+    if not 1 <= n <= 1000:
+        raise ValueError("must be between 1 and 1000")
+    return n
 
 
 def parse_flag(value: str) -> bool:

@@ -1,8 +1,8 @@
-"""A small read-only client for the Kubernetes API (the Monitoring product).
+"""A small client for the Kubernetes API (the Monitoring product, and the workers of distributed runs).
 
 Prooflix reads node and pod usage from the metrics API (``metrics.k8s.io``, served by
 metrics-server) and node capacity and pod limits from the core API. Only the standard library
-is used (principle 21): plain HTTPS GETs with the credentials found, in this order:
+is used (principle 21): plain HTTPS requests with the credentials found, in this order:
 
 1. **In the cluster**: the pod's service account (``KUBERNETES_SERVICE_HOST`` and the token and
    CA under ``/var/run/secrets/kubernetes.io/serviceaccount``). The token is read on every
@@ -13,7 +13,8 @@ is used (principle 21): plain HTTPS GETs with the credentials found, in this ord
    (EKS, GKE, AKS sign-in helpers) are not run: the server never executes a program named in a
    file, so those contexts report what to do instead.
 
-Nothing is written back to the cluster.
+Monitoring only reads. ``create`` and ``delete`` are for the worker Jobs of ``kube_jobs.py``, in the compute
+namespace, with the rights the Helm chart gives.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -42,7 +44,11 @@ class NotConfigured(RuntimeError):
 
 
 class KubeError(RuntimeError):
-    """The API refused or failed; the message is safe to show (no tokens)."""
+    """The API refused or failed; the message is safe to show (no tokens). ``code``: the HTTP status, if any."""
+
+    def __init__(self, message: str, code: int | None = None):
+        super().__init__(message)
+        self.code = code
 
 
 # ------------------------------------------------------------ quantities
@@ -92,21 +98,46 @@ class KubeClient:
 
     def get(self, path: str) -> dict:
         """GET a JSON document of the API (``path`` starts with ``/``)."""
-        headers = {"Accept": "application/json", "User-Agent": "prooflix-monitoring"}
+        return self._request("GET", path)
+
+    def text(self, path: str) -> str:
+        """GET plain text, such as a pod's log."""
+        return self._request("GET", path, raw=True)
+
+    def create(self, path: str, body: dict) -> dict:
+        return self._request("POST", path, body)
+
+    def delete(self, path: str) -> None:
+        """Delete an object and what belongs to it; nothing happens when it is gone already."""
+        try:
+            self._request("DELETE", path, {"apiVersion": "v1", "kind": "DeleteOptions", "propagationPolicy": "Background"})
+        except KubeError as e:
+            if e.code != 404:
+                raise
+
+    def _request(self, method: str, path: str, body: dict | None = None, raw: bool = False) -> Any:
+        headers = {"Accept": "*/*" if raw else "application/json", "User-Agent": "prooflix"}
         bearer = self._bearer()
         if bearer:
             headers["Authorization"] = f"Bearer {bearer}"
-        req = urllib.request.Request(self.server.rstrip("/") + path, headers=headers)
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(self.server.rstrip("/") + path, headers=headers, method=method,
+                                     data=json.dumps(body).encode() if body is not None else None)
         if self._opener is None:
             # no proxies from the environment: the API server is reached directly
             handlers = [urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=self.ssl_context)]
             self._opener = urllib.request.build_opener(*handlers)
         try:
             with self._opener.open(req, timeout=TIMEOUT) as res:
-                return json.loads(res.read(MAX_BODY))
+                data = res.read(MAX_BODY)
+                return data.decode(errors="replace") if raw else json.loads(data)
         except urllib.error.HTTPError as e:
             if e.code == 404 and "metrics.k8s.io" in path:
                 raise KubeError("The metrics API isn't available: install metrics-server in the cluster") from None
+            if method != "GET":
+                raise KubeError(f"HTTP {e.code} from the Kubernetes API for {method} {path.split('?')[0]}: {_reason(e)}",
+                                e.code) from None
             if e.code in (401, 403):
                 raise KubeError(
                     f"The cluster refused Prooflix (HTTP {e.code}) for {path.split('?')[0]}: "
@@ -114,7 +145,7 @@ class KubeClient:
                 ) from None
             if e.code == 503 and "metrics.k8s.io" in path:
                 raise KubeError("metrics-server isn't ready yet (HTTP 503); it needs a minute after it starts") from None
-            raise KubeError(f"HTTP {e.code} {e.reason} from the Kubernetes API for {path.split('?')[0]}") from None
+            raise KubeError(f"HTTP {e.code} {e.reason} from the Kubernetes API for {path.split('?')[0]}", e.code) from None
         except urllib.error.URLError as e:
             raise KubeError(f"Can't reach the Kubernetes API at {self.server}: {e.reason}") from None
         except (OSError, ValueError) as e:
@@ -122,6 +153,14 @@ class KubeClient:
 
     def describe(self) -> dict:
         return {"source": self.source, "server": self.server, "context": self.context}
+
+
+def _reason(e: urllib.error.HTTPError) -> str:
+    """What the API says about a refused change, e.g. an exceeded quota."""
+    try:
+        return str(json.loads(e.read(65536)).get("message") or e.reason)[:500]
+    except (OSError, ValueError, AttributeError):
+        return str(e.reason)
 
 
 def from_environment(environ: dict | None = None, sa_dir: Path = SA_DIR) -> KubeClient:

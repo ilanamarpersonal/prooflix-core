@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { CheckCircle2, Save, ShieldCheck } from "lucide-react"
 
 import { ErrorAlert, ValidationErrors } from "@prooflix/ui/app/error-alert"
@@ -16,6 +16,8 @@ export function YamlEditor({
   pipelineId,
   savedSource,
   startingSource,
+  source: given,
+  onSourceChange,
   onSaved,
 }: {
   pipelineId: string
@@ -23,12 +25,24 @@ export function YamlEditor({
   savedSource: string | null
   /** Text to start with when it differs from the saved file (e.g. a template). */
   startingSource?: string
+  /** The text, when the page holds it (New pipeline: its Name field is the text's name:) */
+  source?: string
+  onSourceChange?: (source: string) => void
   onSaved?: (detail: PipelineDetail) => void
 }) {
-  const [source, setSource] = useState(startingSource ?? savedSource ?? "")
+  const [own, setOwn] = useState(startingSource ?? savedSource ?? "")
+  const source = given ?? own
+  const setSource = onSourceChange ?? setOwn
   const [errors, setErrors] = useState<string[] | null>(null)
   const [validating, setValidating] = useState(false)
   const save = useSavePipeline()
+
+  // errors are about the id they were sent with
+  const resetSave = save.reset
+  useEffect(() => {
+    setErrors(null)
+    resetSave()
+  }, [pipelineId, resetSave])
 
   const dirty = savedSource === null || source !== savedSource
 
@@ -88,9 +102,7 @@ export function YamlEditor({
         <Button onClick={submit} disabled={save.isPending || !dirty}>
           <Save /> {save.isPending ? "Saving…" : "Save"}
         </Button>
-        {dirty && savedSource !== null && (
-          <span className="text-muted-foreground text-sm">Unsaved changes</span>
-        )}
+        {dirty && savedSource !== null && <span className="text-muted-foreground text-sm">Unsaved changes</span>}
         {errors?.length === 0 && (
           <span className="text-status-succeeded flex items-center gap-1 text-sm">
             <CheckCircle2 className="size-4" /> Valid

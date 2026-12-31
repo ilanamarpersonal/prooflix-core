@@ -282,3 +282,131 @@ def test_each_folder_is_set_on_its_own(tmp_path):
         assert not (ws / "source").exists() and (ws / "data").resolve() == lake.resolve()
         assert c.get("/api/workspace/folders/nope").status_code == 404
 
+
+def test_the_source_folder_tells_the_system_start_date(tmp_path):
+    root = tmp_path / "workspaces"
+    make_ws(root / "main")
+    start = "2026-01-01T00:00:00+00:00"
+    settings = Settings(workspaces_root=root, client_dist=tmp_path / "no-client", home=tmp_path / "home",
+                        scheduler=False, start_date=start)
+    (tmp_path / "files").mkdir()
+    with TestClient(create_app(settings)) as c:
+        assert c.get("/api/workspace/folders/source-data").json()["start_date"] == start
+        body = c.put("/api/workspace/folders/source-data", json={"path": str(tmp_path / "files")}).json()
+        assert body["start_date"] == start
+        assert c.get("/api/workspace/folders/data-lake").json()["start_date"] is None
+
+
+# ------------------------------------------------------------ outside the project tree (a local server)
+LOADER = ("name: Bronze\nparameters:\n  source_dir: source\n  tables: {type: list, default: []}\n"
+          "tasks:\n  - key: read\n    type: shell\n    command: ls source\n")
+OUTER = "name: All\ntasks:\n  - key: run_bronze\n    type: pipeline\n    pipeline: bronze\n"
+
+
+@pytest.fixture
+def project(tmp_path):
+    """A workspace, a git checkout with data in it, and folders elsewhere."""
+    root = tmp_path / "workspaces"
+    ws = make_ws(root / "main")
+    (ws / "pipelines" / "bronze.yaml").write_text(LOADER)
+    (ws / "pipelines" / "all.yaml").write_text(OUTER)
+    for folder in ("repo/.git", "repo/data/source", "repo/data/lake", "disk/source", "disk/lake"):
+        (tmp_path / folder).mkdir(parents=True)
+
+    def start(**settings):
+        return TestClient(create_app(Settings(workspaces_root=root, client_dist=tmp_path / "no-client",
+                                              home=tmp_path / "home", scheduler=False, external_folders=True,
+                                              **settings)))
+    return tmp_path, ws, start
+
+
+def test_a_folder_inside_the_project_is_refused(project):
+    tmp, ws, start = project
+    with start() as c:
+        for name, folder in (("source-data", "repo/data/source"), ("data-lake", "repo/data/lake")):
+            r = c.put(f"/api/workspace/folders/{name}", json={"path": str(tmp / folder)})
+            assert r.status_code == 400 and "inside the project" in r.json()["detail"], r.text
+        # another workspace's folder, or a link that leads into the project
+        (tmp / "workspaces" / "files").mkdir()
+        (tmp / "disk" / "sneaky").symlink_to(tmp / "repo" / "data" / "source")
+        for folder in ("workspaces/files", "disk/sneaky"):
+            assert c.put("/api/workspace/folders/source-data", json={"path": str(tmp / folder)}).status_code == 400
+        assert linked_folders.read_setting(ws, "source_data") is None
+        # the server defaults, in the System tab
+        url = "/api/system/parameters/PROOFLIX_DATA_LAKE"
+        r = c.put(url, json={"value": str(tmp / "repo/data/lake")})
+        assert r.status_code == 422 and "inside the project" in r.text
+        assert c.put(url, json={"value": str(tmp / "disk/lake")}).status_code == 200
+
+
+def _finished(c, run_id):
+    import time
+
+    for _ in range(100):
+        run = c.get(f"/api/runs/{run_id}").json()
+        if run["status"] not in ("PENDING", "RUNNING"):
+            return run
+        time.sleep(0.05)
+    raise AssertionError("the run didn't finish")
+
+
+def test_loads_from_a_folder_need_both_folders_outside(project):
+    tmp, ws, start = project
+    # in use from before the rule: still linked, so its tables can be read, but nothing is loaded
+    with start(source_data=tmp / "disk/source", data_lake=make_lake(tmp / "repo/data/lake")) as c:
+        assert (ws / "data").resolve() == (tmp / "repo/data/lake").resolve()
+        assert "customers" in {t["name"] for t in c.get("/api/sql/tables").json()}
+        assert "inside the project" in c.get("/api/workspace/folders/data-lake").json()["problem"]
+        assert c.get("/api/workspace/folders/source-data").json()["problem"] is None
+        r = c.post("/api/pipelines/bronze/runs", json={})
+        assert r.status_code == 422 and "data lake folder" in r.text and "outside the project tree" in r.text
+        # through another pipeline too
+        run = _finished(c, c.post("/api/pipelines/all/runs", json={}).json()["id"])
+        assert run["status"] == "FAILED" and "outside the project tree" in run["error"]
+        # both outside: it loads
+        assert c.put("/api/workspace/folders/data-lake", json={"path": str(tmp / "disk/lake")}).status_code == 200
+        run = _finished(c, c.post("/api/pipelines/bronze/runs", json={}).json()["id"])
+        assert run["status"] == "SUCCEEDED", run
+        # the workspace's own source/ is inside
+        c.put("/api/workspace/folders/source-data", json={"path": None, "reset": True})
+        r = c.post("/api/pipelines/bronze/runs", json={})
+        assert r.status_code == 422 and "source data folder" in r.text
+
+
+def test_the_rule_is_on_for_a_local_server_only(monkeypatch, tmp_path):
+    monkeypatch.setenv("PROOFLIX_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("PROOFLIX_EXTERNAL_FOLDERS", raising=False)
+    assert Settings.from_env().external_folders is True
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+    assert Settings.from_env().external_folders is False  # volumes
+    monkeypatch.setenv("PROOFLIX_EXTERNAL_FOLDERS", "1")
+    assert Settings.from_env().external_folders is True
+
+
+def test_a_home_folder_kept_in_git_is_not_a_project(monkeypatch, tmp_path):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "files").mkdir()
+    assert linked_folders.project_tree(tmp_path / "files") == tmp_path.resolve()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    assert linked_folders.project_tree(tmp_path / "files") is None
+
+
+def test_the_tree_is_listed_when_a_linked_folder_is_gone(project):
+    tmp, ws, start = project
+    with start(source_data=tmp / "disk/source") as c:
+        (tmp / "disk/source").rmdir()
+        r = c.get("/api/workspace/tree")
+        assert r.status_code == 200, r.text
+        assert next(n for n in r.json()["children"] if n["name"] == "source")["size"] is None
+
+
+def test_the_command_line_follows_the_rule(project, monkeypatch, capsys):
+    from prooflix.cli import main
+
+    tmp, ws, _ = project
+    monkeypatch.setenv("PROOFLIX_HOME", str(tmp / "home"))
+    monkeypatch.setenv("PROOFLIX_WORKSPACES", str(tmp / "workspaces"))
+    monkeypatch.setenv("PROOFLIX_EXTERNAL_FOLDERS", "1")
+    monkeypatch.setenv("PROOFLIX_WORKSPACE", str(ws))  # restored after the test: main() sets it
+    assert main(["--workspace", str(ws), "run", "bronze"]) == 2
+    assert "outside the project tree" in capsys.readouterr().err

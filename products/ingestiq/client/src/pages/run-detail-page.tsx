@@ -9,6 +9,7 @@ import { KeyValues } from "@/components/key-values"
 import { PageHeader } from "@prooflix/ui/app/page-header"
 import { PipelineGraph } from "@/components/pipeline-graph"
 import { ResizeDivider } from "@prooflix/ui/components/resize-divider"
+import { RunComputeCard } from "@/components/run-compute-card"
 import { RunOutput } from "@/components/run-output"
 import { RunTreeView } from "@/components/run-tree-view"
 import { StatusBadge } from "@/components/status-badge"
@@ -283,6 +284,7 @@ export function RunDetailPage() {
                 <RunTreeView tree={run} currentRunId={run.id} />
               </CardContent>
             </Card>
+            <RunComputeCard run={run} active={active} />
             {Object.keys(run.parameters).length > 0 && (
               <Card className="gap-3">
                 <CardHeader>

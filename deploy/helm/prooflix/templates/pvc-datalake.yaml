@@ -1,4 +1,4 @@
-{{- if and .Values.dataLake.volume.enabled (not .Values.dataLake.volume.existingClaim) }}
+{{- if and .Values.dataLake.volume.enabled (not .Values.dataLake.volume.existingClaim) (not (and .Values.compute.enabled .Values.compute.volumes.nfs.server)) }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

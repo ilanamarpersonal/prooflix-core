@@ -10,6 +10,8 @@ Execution model
 * A ``pipeline`` task creates a child run, executes it in its own asyncio task
   and uses the child's ``outputs`` as its own output.
 * Cancelling a run cancels its running tasks and, through them, all child runs.
+* A ``python`` task runs in a thread of this process, or, with distributed compute
+  (``PROOFLIX_COMPUTE=kubernetes``), in the root run's worker (``run_workers.py``).
 """
 
 from __future__ import annotations
@@ -26,11 +28,12 @@ from ..pipelines.errors import PipelineNotFound, PipelineValidationError
 from ..pipelines.parameters import bind
 from ..pipelines.models import PipelineSpec, PipelineTask, PythonTask, ShellTask
 from ..pipelines.templating import resolve, resolve_shell
-from ..pipelines.workspace import Workspace
+from ..pipelines.workspace import PipelineDefinition, Workspace
 from ..runs.models import Run, RunStatus, TaskRun, utcnow
 from ..runs.store import RunStore
 from .context import TaskContext
-from ..tasks import LEGACY_ENTRYPOINTS, is_platform
+from ..compute import ComputeError
+from ..tasks import LEGACY_ENTRYPOINTS, SERVER_TASKS, is_platform
 from .runners import install_print_capture, load_callable, load_platform, note_workspace_modules, run_python, run_shell
 
 log = logging.getLogger(__name__)
@@ -68,6 +71,8 @@ class PipelineExecutor:
         start_date: str | None = None,
         connections: Callable[[str], dict | None] | None = None,
         on_log: Callable[[Run, str, str], None] | None = None,
+        compute: Any = None,
+        refuse: Callable[[PipelineDefinition, dict[str, Any]], str | None] | None = None,
     ):
         self.workspace = workspace
         self.store = store
@@ -76,6 +81,8 @@ class PipelineExecutor:
         self.start_date = start_date  # PROOFLIX_START_DATE, ISO 8601 (UTC); None: all data
         self.connections = connections  # name -> connection details, for ctx.connection()
         self.on_log = on_log  # (run, task key, line) for each task log line: alerts
+        self.compute = compute  # RunWorkers: python tasks run in the run's worker; None: in this process
+        self.refuse = refuse  # (pipeline, parameter values) -> why this server doesn't run it, or None
         self.services: dict[str, Any] = {}  # name -> server service, for ctx.service() (platform tasks)
         self._active: dict[str, asyncio.Task[Run]] = {}
         install_print_capture()  # print() inside python tasks goes to the task log
@@ -101,11 +108,15 @@ class PipelineExecutor:
             raise PipelineValidationError(pipeline_id, definition.errors)
         spec = definition.spec
         assert spec is not None
+        if not spec.tasks:
+            raise PipelineValidationError(pipeline_id, [f"Pipeline '{pipeline_id}' has no steps yet: add one to run it"])
 
         # every way of starting a run comes through here, so values are always checked
         values, errors = bind(spec.parameters, dict(parameters or {}))
         if errors:
             raise PipelineValidationError(pipeline_id, errors)
+        if self.refuse is not None and (reason := self.refuse(definition, values)):
+            raise PipelineValidationError(pipeline_id, [reason])
 
         run = Run(
             pipeline=pipeline_id,
@@ -174,10 +185,14 @@ class PipelineExecutor:
 
     async def shutdown(self) -> None:
         self._shutting_down = True  # runs cancelled now say so: a continuous pipeline is started again
+        if self.compute is not None:
+            self.compute.close()
         handles = [h for h in self._active.values() if not h.done()]
         for h in handles:
             h.cancel()
         await asyncio.gather(*handles, return_exceptions=True)
+        if self.compute is not None:
+            await self.compute.shutdown()
 
     # -------------------------------------------------------------- internals
     def _launch(self, run: Run, spec: PipelineSpec) -> asyncio.Task[Run]:
@@ -202,6 +217,8 @@ class PipelineExecutor:
         running: dict[asyncio.Task[None], str] = {}
 
         try:
+            if self.compute is not None and run.is_root:
+                self.compute.open(run, spec)
             while pending or running:
                 self._skip_blocked(run, pending)
                 ready = [
@@ -245,12 +262,19 @@ class PipelineExecutor:
             run.status = RunStatus.CANCELLED
             run.error = run.error or (SHUTDOWN_ERROR if self._shutting_down else "Cancelled")
             raise
+        except ComputeError as exc:  # e.g. a compute profile that doesn't exist
+            for key in pending:
+                run.tasks[key].status = RunStatus.SKIPPED
+            run.status = RunStatus.FAILED
+            run.error = str(exc)
         except Exception as exc:  # engine bug: never leave a run stuck in RUNNING
             log.exception("Run %s crashed", run.id)
             run.status = RunStatus.FAILED
             run.error = f"Internal error: {exc}"
         finally:
             run.ended_at = utcnow()
+            if self.compute is not None and run.is_root:
+                self.compute.finish(run.id)
             self.store.save(run)
         return run
 
@@ -285,6 +309,8 @@ class PipelineExecutor:
                 tr.log(f"Retry attempt {attempt} of {tr.max_attempts}")
             self.store.save(run)
             try:
+                if self._remote(run, task):  # waiting for a machine isn't the task's time
+                    await self.compute.prepare(run, _threadsafe_logger(tr))
                 coro = self._dispatch(run, task, tr, scope, attempt)
                 if task.timeout_seconds:
                     output = await asyncio.wait_for(coro, task.timeout_seconds)
@@ -300,7 +326,8 @@ class PipelineExecutor:
                 if isinstance(exc, TimeoutError):
                     message = f"Timed out after {task.timeout_seconds:g}s"
                 else:
-                    message = f"{type(exc).__name__}: {exc}"
+                    # a worker's error names its exception already
+                    message = str(exc) if type(exc).__name__ == "RemoteTaskError" else f"{type(exc).__name__}: {exc}"
                 tr.error = message
                 tr.log(f"ERROR {message}")
                 if attempt <= task.retries:
@@ -316,6 +343,19 @@ class PipelineExecutor:
             self.store.save(run)
             return
 
+    def _entrypoint(self, run: Run, task: PythonTask) -> str:
+        if task.entrypoint in LEGACY_ENTRYPOINTS:  # written before the task moved into Prooflix
+            module = task.entrypoint.split(":", 1)[0].replace(".", "/")
+            project = self.workspace.project_dir_for(run.pipeline)
+            if not (project / "src" / f"{module}.py").is_file():  # a workspace may keep its own copy
+                return LEGACY_ENTRYPOINTS[task.entrypoint]
+        return task.entrypoint
+
+    def _remote(self, run: Run, task: AnyTask) -> bool:
+        """The task runs in the run's worker."""
+        return self.compute is not None and isinstance(task, PythonTask) and \
+            self._entrypoint(run, task) not in SERVER_TASKS
+
     async def _dispatch(
         self, run: Run, task: AnyTask, tr: TaskRun, scope: dict[str, Any], attempt: int
     ) -> Any:
@@ -323,11 +363,14 @@ class PipelineExecutor:
         if isinstance(task, PythonTask):
             params = resolve(task.parameters, scope)
             project = self.workspace.project_dir_for(run.pipeline)
-            entrypoint = task.entrypoint
-            if entrypoint in LEGACY_ENTRYPOINTS:  # written before the task moved into Prooflix
-                module = entrypoint.split(":", 1)[0].replace(".", "/")
-                if not (project / "src" / f"{module}.py").is_file():  # a workspace may keep its own copy
-                    entrypoint = LEGACY_ENTRYPOINTS[entrypoint]
+            entrypoint = self._entrypoint(run, task)
+            if self._remote(run, task):
+                tr.log(f"Calling {entrypoint} in the run's worker")
+                definition = self.workspace.load_all().get(run.pipeline)
+                if definition is None or definition.spec is None:
+                    raise PipelineNotFound(run.pipeline)
+                return await self.compute.run_task(run, definition.spec, task.key, attempt, project, entrypoint, params,
+                                                   logger)
             if is_platform(entrypoint):
                 func = load_platform(project / "src", entrypoint)
             else:

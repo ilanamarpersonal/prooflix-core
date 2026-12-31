@@ -1,0 +1,55 @@
+{{- /* The shares of distributed compute, from one NFS server: a volume and a claim for each of the two namespaces */}}
+{{- $nfs := .Values.compute.volumes.nfs }}
+{{- if and .Values.compute.enabled $nfs.server }}
+{{- $ns := include "prooflix.computeNamespace" . }}
+{{- $full := include "prooflix.fullname" . }}
+{{- $shares := list }}
+{{- if not $nfs.dataLakePath }}{{- fail "compute.volumes.nfs.dataLakePath: name the exported folder of the data lake" }}{{- end }}
+{{- $lake := .Values.dataLake.volume }}
+{{- $shares = append $shares (dict "id" "datalake" "path" $nfs.dataLakePath "size" $lake.size "mode" "ReadWriteMany" "ns" $ns "claim" (include "prooflix.computeDataLakeClaim" .)) }}
+{{- if not $lake.existingClaim }}
+{{- $shares = append $shares (dict "id" "datalake-server" "path" $nfs.dataLakePath "size" $lake.size "mode" "ReadWriteMany" "ns" .Release.Namespace "claim" (include "prooflix.dataLakeClaimName" .)) }}
+{{- end }}
+{{- $source := .Values.sourceData.volume }}
+{{- if $source.enabled }}
+{{- if not $nfs.sourceDataPath }}{{- fail "compute.volumes.nfs.sourceDataPath: name the exported folder of the source data" }}{{- end }}
+{{- $shares = append $shares (dict "id" "source-data" "path" $nfs.sourceDataPath "size" $source.size "mode" "ReadOnlyMany" "ns" $ns "claim" (include "prooflix.computeSourceDataClaim" .)) }}
+{{- if not $source.existingClaim }}
+{{- $shares = append $shares (dict "id" "source-data-server" "path" $nfs.sourceDataPath "size" $source.size "mode" "ReadOnlyMany" "ns" .Release.Namespace "claim" (include "prooflix.sourceDataClaimName" .)) }}
+{{- end }}
+{{- end }}
+{{- range $shares }}
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: {{ $.Release.Namespace }}-{{ $full }}-{{ .id }}
+  labels:
+    {{- include "prooflix.labels" $ | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  capacity: {storage: {{ .size }}}
+  accessModes: [{{ .mode }}]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  mountOptions: {{ toJson $nfs.mountOptions }}
+  claimRef: {namespace: {{ .ns }}, name: {{ .claim }}}
+  nfs: {server: {{ $nfs.server | quote }}, path: {{ .path | quote }}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .claim }}
+  namespace: {{ .ns }}
+  labels:
+    {{- include "prooflix.labels" $ | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [{{ .mode }}]
+  storageClassName: ""
+  volumeName: {{ $.Release.Namespace }}-{{ $full }}-{{ .id }}
+  resources: {requests: {storage: {{ .size }}}}
+{{- end }}
+{{- end }}

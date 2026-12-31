@@ -67,6 +67,11 @@ export function RunsTable({
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <StatusBadge status={run.status} />
                     {run.status === "FAILED" && <ErrorLink run={run} />}
+                    {run.status === "RUNNING" && run.compute?.state === "waiting" && (
+                      <span className="text-muted-foreground text-xs" title={run.compute.message}>
+                        Waiting for compute
+                      </span>
+                    )}
                   </div>
                 </TableCell>
                 <TableCell className="text-muted-foreground text-xs">

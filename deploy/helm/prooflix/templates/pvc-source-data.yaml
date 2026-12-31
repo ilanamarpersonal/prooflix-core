@@ -1,4 +1,4 @@
-{{- if and .Values.sourceData.volume.enabled (not .Values.sourceData.volume.existingClaim) }}
+{{- if and .Values.sourceData.volume.enabled (not .Values.sourceData.volume.existingClaim) (not (and .Values.compute.enabled .Values.compute.volumes.nfs.server)) }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

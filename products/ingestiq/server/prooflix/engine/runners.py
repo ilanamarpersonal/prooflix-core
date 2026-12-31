@@ -54,6 +54,17 @@ def _forget(module_name: str) -> None:
         _loaded_mtimes.pop(name, None)
 
 
+def check_entrypoint(src_dir: Path, entrypoint: str) -> None:
+    """The entrypoint's module is in the project's ``src/``, found without importing anything."""
+    module_name = entrypoint.split(":", 1)[0]
+    spec = importlib.machinery.PathFinder.find_spec(module_name.split(".", 1)[0], [str(src_dir)])
+    origin = (spec.origin if spec and spec.origin and spec.origin != "namespace" else None) or (
+        next(iter(spec.submodule_search_locations), None) if spec and spec.submodule_search_locations else None
+    )
+    if origin is None or not Path(origin).resolve().is_relative_to(Path(src_dir).resolve()):
+        raise AttributeError(f"'{entrypoint}' is not in the workspace src directory; tasks only call workspace code")
+
+
 def load_callable(src_dir: Path, entrypoint: str) -> Callable[..., Any]:
     """Import ``module:function`` from a project's ``src`` directory.
 
@@ -66,12 +77,7 @@ def load_callable(src_dir: Path, entrypoint: str) -> Callable[..., Any]:
     module_name, func_name = entrypoint.split(":", 1)
     # before importing or forgetting anything: the module must be found in this project's
     # src/, so "json:x" or "prooflix.auth:x" never evicts or reloads a module of the server
-    spec = importlib.machinery.PathFinder.find_spec(module_name.split(".", 1)[0], [str(src_dir)])
-    origin = (spec.origin if spec and spec.origin and spec.origin != "namespace" else None) or (
-        next(iter(spec.submodule_search_locations), None) if spec and spec.submodule_search_locations else None
-    )
-    if origin is None or not Path(origin).resolve().is_relative_to(Path(src_dir).resolve()):
-        raise AttributeError(f"'{entrypoint}' is not in the workspace src directory; tasks only call workspace code")
+    check_entrypoint(src_dir, entrypoint)
     with _import_lock:
         src = str(src_dir)
         if src in sys.path:

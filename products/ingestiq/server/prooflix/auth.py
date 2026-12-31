@@ -90,7 +90,8 @@ TAB_PATHS: dict[str, tuple[str, ...]] = {
     "/api/ai-assist/runs": ("pipelines", "ingestion"),  # ask AI Assist about a failed run
 }
 PUBLIC_PATHS = ("/api/health", "/api/auth/")
-TOKEN_PATHS = ("/api/v1/",)  # the trigger API: its router signs calls in with a bearer token, not the session
+# signed in by their router with a bearer token, not the session: the trigger API, and the workers of distributed runs
+TOKEN_PATHS = ("/api/v1/", "/api/worker/")
 ADMIN_PATHS = ("/api/users", "/api/ai-assist/settings")  # AI Assist's Claude account: admins only
 
 MAX_FAILURES = 5

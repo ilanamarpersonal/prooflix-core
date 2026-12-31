@@ -32,6 +32,7 @@ Current capabilities:
 | [client.md](client.md) | React + shadcn/ui client structure, sections and screens, data flow, components |
 | [deployment.md](deployment.md) | Docker image, Helm chart, Terraform and the local kind workflow |
 | [ingestion-flows-design.md](ingestion-flows-design.md) | Design of ingestion flows (phase 1, the server, built): an Ingestion job of ordered steps that ingest tables, run workspace code or run a pipeline with parameters, and its GUI |
+| [distributed-compute-design.md](distributed-compute-design.md) | Design for growing past 100 TB; phase 1 (distributed pipelines on a shared folder) is built, with its trial results: the data lake in a shared folder or a storage account (S3, Azure, Google Cloud), pipelines and large queries on Spark across a Kubernetes cluster, with hardware sizing |
 | [insightiq-ontology-design.md](insightiq-ontology-design.md) | Product design of InsightIQ's Object Model, an ontology (phase A built): objects from bronze, silver or gold tables, the guided wizard, Explore and AI Assist, with mockups |
 | [insightiq-vs-palantir-ontology.md](insightiq-vs-palantir-ontology.md) | InsightIQ's Object Model compared with Palantir Foundry's Ontology: what's the same, where they differ, the gaps ([Hebrew](insightiq-vs-palantir-ontology.he.md)) |
 
@@ -46,7 +47,8 @@ steps:
 - File-arrival and event triggers (schedules are done)
 - Notebook and SQL task types
 - Clusters / compute pools and remote task execution (tasks run in the server
-  process today, so the server runs as a single replica)
+  process today, so the server runs as a single replica; see
+  [distributed-compute-design.md](distributed-compute-design.md))
 - Authentication, users and permissions
 - A persistent database for runs (currently JSON files per workspace)
 - Lineage and governance on the catalog (schemas and tables are done)

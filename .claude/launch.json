@@ -3,8 +3,10 @@
   "configurations": [
     {
       "name": "prooflix-server",
-      "runtimeExecutable": "/Users/ilan.amar/.local/bin/uv",
+      "runtimeExecutable": "/usr/bin/env",
       "runtimeArgs": [
+        "KUBECONFIG=/Users/ilan.amar/.prooflix/kubeconfig",
+        "/Users/ilan.amar/.local/bin/uv",
         "run",
         "--directory",
         "products/ingestiq/server",
@@ -122,6 +124,8 @@
         "prooflix-uc-db:/home/unitycatalog/etc/db",
         "-v",
         "/Users/ilan.amar/github/prooflix-assets-bundle/data:/Users/ilan.amar/github/prooflix-assets-bundle/data",
+        "-v",
+        "/Users/ilan.amar/prooflix-data:/Users/ilan.amar/prooflix-data",
         "unitycatalog/unitycatalog:v0.7.0"
       ],
       "port": 8080

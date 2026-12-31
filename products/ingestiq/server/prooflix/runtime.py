@@ -17,10 +17,13 @@ from fastapi import FastAPI
 
 from . import linked_folders
 from .alerts import AlertEngine, AlertStore
+from .compute import load_config
 from .config import Settings
 from .connections import ConnectionStore
 from .engine import PipelineExecutor, Scheduler
 from .pipelines import Workspace
+from .run_workers import RunWorkers
+from .kube_jobs import KubeLauncher
 from .runs import RunStore
 
 log = logging.getLogger(__name__)
@@ -65,9 +68,32 @@ def build_services(settings: Settings) -> Services:
         start_date=settings.start_date,
         connections=connection,
         on_log=alerts.handle,
+        compute=_run_workers(settings, workspace, connection),
+        refuse=folder_rule(settings, workspace),
     )
     scheduler = Scheduler(workspace, executor, store)
     return Services(settings, workspace, store, executor, scheduler, connections, alert_store, alerts)
+
+
+def folder_rule(settings: Settings, workspace: Workspace):
+    """The executor's check of a run before it starts: why a pipeline that loads from a folder can't start
+    (linked_folders.py), or None."""
+    def refuse(definition, values: dict) -> str | None:
+        if not settings.external_folders or "source_dir" not in values:
+            return None
+        return linked_folders.load_error(workspace.root, workspace.project_dir_for(definition.id), values["source_dir"],
+                                         settings.project_folders)
+    return refuse
+
+
+def _run_workers(settings: Settings, workspace: Workspace, connection) -> RunWorkers | None:
+    """The workers of distributed runs; None when tasks run in this process."""
+    if settings.compute != "kubernetes":
+        return None
+    config = load_config(settings.compute_config)
+    launcher = KubeLauncher(config, settings.compute_namespace, settings.compute_image)
+    return RunWorkers(launcher, config, workspace, namespace=settings.compute_namespace, image=settings.compute_image,
+                      max_workers=settings.max_workers, start_date=settings.start_date, connections=connection)
 
 
 def install(app: FastAPI, services: Services) -> None:
