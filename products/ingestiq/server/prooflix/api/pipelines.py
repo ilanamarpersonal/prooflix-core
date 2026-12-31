@@ -15,6 +15,7 @@ from pydantic import BaseModel
 
 from ..engine import PipelineExecutor, Scheduler
 from ..ingest_steps import generated_by
+from ..ingestion import without_flow_header
 from ..pipelines import PipelineNotFound, PipelineValidationError, Workspace
 from ..pipelines.workspace import parse_pipeline
 from ..pipelines.models import PIPELINE_ID_PATTERN, PipelineTask, ShellTask
@@ -127,7 +128,7 @@ async def set_pipeline_details(
         raise HTTPException(status.HTTP_409_CONFLICT,
                             detail={"errors": [f"This pipeline is made by {owner}: change it there"]})
     try:
-        ws.save(pipeline_id, set_details(source, body.name, body.description))
+        ws.save(pipeline_id, set_details(without_flow_header(source), body.name, body.description))
     except TaskEditError as exc:
         raise _invalid([str(exc)]) from exc
     except PipelineValidationError as exc:
@@ -139,7 +140,7 @@ def _write_schedule(pipeline_id: str, schedule: tuple[str, str, bool] | None, ws
     if not ws.exists(pipeline_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Pipeline '{pipeline_id}' not found")
     try:
-        ws.save(pipeline_id, set_schedule(ws.read_source(pipeline_id), schedule))
+        ws.save(pipeline_id, set_schedule(without_flow_header(ws.read_source(pipeline_id)), schedule))
     except PipelineValidationError as exc:
         raise _invalid(exc.errors) from exc
 

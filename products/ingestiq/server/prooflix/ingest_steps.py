@@ -1,8 +1,8 @@
 """Ingestion steps of ordinary pipelines: a step of a hand-written pipeline that is one of the ingestion methods.
 
 The Pipelines tab adds, changes and removes them from a pipeline's graph. They are the same tasks a flow's
-Ingest tables step makes (``flows.py``), written into the pipeline's YAML with only that task's lines changed
-(``pipelines/task_yaml.py``). Files another screen generates (jobs, flows, exports, computed links) are
+Ingest tables step makes (``steps.py``), written into the pipeline's YAML with only that task's lines changed
+(``pipelines/task_yaml.py``). Files another screen generates (jobs, exports, computed links) are
 changed there: saving them there rewrites the file.
 
 **Tenant.** In a pipeline with a ``tenant_id`` parameter, the step writes that tenant's catalog
@@ -16,11 +16,14 @@ from typing import Any
 
 import yaml
 
-from .flows import IngestStep, PipelineStep, _task
-from .ingestion import ITEMS, METHOD_OF
+from .ingestion import FLOW_MARK, ITEMS, METHOD_OF
 from .pipelines.models import PipelineSpec
 from .pipelines.task_yaml import insert_task, remove_task, replace_task, set_depends_on
 from .pipelines.workspace import PipelineDefinition
+from .steps import SEARCH_ENTRYPOINT, CodeStep, IngestStep, PipelineStep, SearchStep, task_of
+from .tasks import LEGACY_ENTRYPOINTS, is_platform
+
+OtherStep = CodeStep | PipelineStep | SearchStep
 
 GENERATED = "# Managed by "
 TENANT = "tenant_id"
@@ -30,6 +33,8 @@ TENANT_METHODS = ("query", "stream", "files")
 def generated_by(definition: PipelineDefinition) -> str | None:
     """The screen that generates the file ("the Ingestion tab"), or None for a pipeline written by hand."""
     first = definition.source.split("\n", 1)[0]
+    if first.startswith(FLOW_MARK):  # flows had a screen of their own once
+        return None
     return first[len(GENERATED):].split(":", 1)[0].strip() if first.startswith(GENERATED) else None
 
 
@@ -65,19 +70,33 @@ def step_of(task: dict[str, Any], readers: set[str]) -> dict[str, Any] | None:
                    "start_date": str(start) if start else None, "pipeline": None, "tables": tables}
 
 
-def pipeline_step_of(task: dict[str, Any], readers: set[str]) -> dict[str, Any] | None:
-    """The step that runs another pipeline a task is, or None (a Shared folder step is an ingestion step)."""
-    if task.get("type") != "pipeline" or step_of(task, readers) is not None:
+def other_step_of(task: dict[str, Any], readers: set[str]) -> dict[str, Any] | None:
+    """The step a task is when it isn't an ingestion step, as a flow's: Run pipeline, Run workspace code or Rebuild
+    fast search. None: a shell command, or another of Prooflix's own tasks, which have no form."""
+    if step_of(task, readers) is not None:
         return None
-    return {"kind": "pipeline", "key": task.get("key"), "description": task.get("description"),
+    params = task.get("parameters") or {}
+    step = {"key": task.get("key"), "description": task.get("description"),
             "after": list(task.get("depends_on") or []), "retries": task.get("retries", 0),
-            "timeout_seconds": task.get("timeout_seconds"), "pipeline": task.get("pipeline"),
-            "parameters": task.get("parameters") or {}}
+            "timeout_seconds": task.get("timeout_seconds")}
+    if task.get("type") == "pipeline":
+        return step | {"kind": "pipeline", "pipeline": task.get("pipeline"), "parameters": params}
+    entrypoint = task.get("entrypoint") or ""
+    if task.get("type") != "python":
+        return None
+    if entrypoint == SEARCH_ENTRYPOINT:
+        types = params.get("types") or []
+        if not isinstance(types, list) or "${" in str(params):
+            return None
+        return step | {"kind": "search", "types": types, "full": bool(params.get("full"))}
+    if entrypoint in METHOD_OF or entrypoint in LEGACY_ENTRYPOINTS or is_platform(entrypoint):
+        return None
+    return step | {"kind": "code", "entrypoint": entrypoint, "arguments": params}
 
 
-def pipeline_task_for(step: PipelineStep, old: dict[str, Any] | None) -> dict[str, Any]:
-    """The task a Run pipeline step is written as. ``old``: the task it replaces."""
-    task = _task(step.model_copy(update={"after": step.after or []}), None)
+def other_task_for(step: OtherStep, old: dict[str, Any] | None) -> dict[str, Any]:
+    """The task such a step is written as. ``old``: the task it replaces."""
+    task = task_of(step)
     if old is not None:
         task |= {k: v for k, v in old.items() if k in ("reads", "writes")}
     if not task["parameters"]:
@@ -95,7 +114,7 @@ def _own_parameters(task: dict[str, Any]) -> set[str]:
 def task_for(step: IngestStep, spec: PipelineSpec, reader: PipelineSpec | None, old: dict[str, Any] | None) -> dict:
     """The task a step is written as. ``old``: the task it replaces, whose other settings stay when it still
     calls the same thing."""
-    task = _task(step.model_copy(update={"after": step.after or []}), None)
+    task = task_of(step)
     params = task["parameters"]
     called = ("type", "entrypoint", "pipeline")
     if old is not None and all(old.get(k) == task.get(k) for k in called):

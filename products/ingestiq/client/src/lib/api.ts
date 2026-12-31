@@ -18,12 +18,9 @@ import {
   type DbConnectionIn,
   type DbKind,
   type IngestionJob,
-  type Flow,
   type IngestFlowStep,
-  type PipelineFlowStep,
+  type OtherFlowStep,
   type PipelineIngestSteps,
-  type FlowIn,
-  type FlowPreview,
   type StepCatalog,
   type IngestionJobIn,
   type IngestionJobs,
@@ -90,10 +87,13 @@ export const api = {
       `/pipelines/${encodeURIComponent(id)}/ingest-steps${key === null ? "" : `/${encodeURIComponent(key)}`}`,
       { method: key === null ? "POST" : "PUT", body: JSON.stringify({ step, before }) },
     ),
-  /** add a step that runs another pipeline (key null) or change the step key */
-  savePipelineStep: (id: string, key: string | null, step: PipelineFlowStep, before: string[]) =>
+  /** what a pipeline's steps can call; null: one that isn't there yet */
+  pipelineStepCatalog: (id: string | null) =>
+    request<StepCatalog>(`/pipelines/${encodeURIComponent(id ?? "-")}/step-catalog`),
+  /** add a step that isn't an ingestion method (key null) or change the step key */
+  saveStep: (id: string, key: string | null, step: OtherFlowStep, before: string[]) =>
     request<PipelineDetail>(
-      `/pipelines/${encodeURIComponent(id)}/pipeline-steps${key === null ? "" : `/${encodeURIComponent(key)}`}`,
+      `/pipelines/${encodeURIComponent(id)}/steps${key === null ? "" : `/${encodeURIComponent(key)}`}`,
       { method: key === null ? "POST" : "PUT", body: JSON.stringify({ step, before }) },
     ),
   /** any step, an ingestion step or not; what waited for it waits for what it waited for */
@@ -235,27 +235,6 @@ export const api = {
   resetIngestionJob: (id: string) =>
     request<Run>(`/ingestion/jobs/${encodeURIComponent(id)}/reset`, { method: "POST" }),
   deleteIngestionJob: (id: string) => request<void>(`/ingestion/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  flows: () => request<Flow[]>("/ingestion/flows"),
-  flow: (id: string) => request<Flow>(`/ingestion/flows/${encodeURIComponent(id)}`),
-  saveFlow: (id: string, body: FlowIn, createOnly: boolean) =>
-    request<Flow>(`/ingestion/flows/${encodeURIComponent(id)}${createOnly ? "?create_only=true" : ""}`, {
-      method: "PUT",
-      body: JSON.stringify(body),
-    }),
-  /** the file saving would write and every problem it would refuse, without saving */
-  previewFlow: (id: string, body: FlowIn) =>
-    request<FlowPreview>(`/ingestion/flows/${encodeURIComponent(id)}/preview`, {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
-  runFlow: (id: string, parameters: Record<string, unknown>) =>
-    request<Run>(`/ingestion/flows/${encodeURIComponent(id)}/runs`, {
-      method: "POST",
-      body: JSON.stringify({ parameters }),
-    }),
-  deleteFlow: (id: string) => request<void>(`/ingestion/flows/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  stepCatalog: (flow?: string) =>
-    request<StepCatalog>(`/ingestion/step-catalog${flow ? `?flow=${encodeURIComponent(flow)}` : ""}`),
   uploads: () => request<UploadedTable[]>("/ingestion/uploads"),
   /** one file as the request body; ``overwrite`` replaces a file of the same name */
   uploadFile: (table: string, file: File, overwrite: boolean) =>
@@ -382,7 +361,7 @@ export function useSavePipeline() {
 export const useIngestSteps = (id: string, enabled: boolean) =>
   useQuery({ queryKey: ["pipelines", id, "ingest-steps"], queryFn: () => api.ingestSteps(id), enabled })
 
-/** Add (key null) or change a step of a pipeline (one that ingests or runs a pipeline); step null: remove a step. */
+/** Add (key null) or change a step of a pipeline; step null: remove a step. */
 export function usePipelineStep(id: string) {
   const qc = useQueryClient()
   return useMutation({
@@ -392,14 +371,14 @@ export function usePipelineStep(id: string) {
       before,
     }: {
       key: string | null
-      step: IngestFlowStep | PipelineFlowStep | null
+      step: IngestFlowStep | OtherFlowStep | null
       before: string[]
     }) =>
       !step
         ? api.removeStep(id, key!)
         : step.kind === "ingest"
           ? api.saveIngestStep(id, key, step, before)
-          : api.savePipelineStep(id, key, step, before),
+          : api.saveStep(id, key, step, before),
     onSuccess: (data) => {
       qc.setQueryData(["pipelines", id], data)
       qc.invalidateQueries({ queryKey: ["pipelines"] })
@@ -576,52 +555,9 @@ export const useIngestionMethods = () =>
 export const useIngestionJobs = () =>
   useQuery({ queryKey: ["ingestion", "jobs"], queryFn: api.ingestionJobs, refetchInterval: 10_000 })
 
-export const useFlows = () =>
-  useQuery({ queryKey: ["ingestion", "flows"], queryFn: api.flows, refetchInterval: 10_000 })
-
-export const useFlow = (id: string | null) =>
-  useQuery({ queryKey: ["ingestion", "flows", id], queryFn: () => api.flow(id!), enabled: !!id })
-
-/** What a flow's steps can call: the project's functions (read, never imported) and the pipelines. */
-export const useStepCatalog = (flow?: string) =>
-  useQuery({ queryKey: ["ingestion", "step-catalog", flow ?? null], queryFn: () => api.stepCatalog(flow) })
-
-export function useSaveFlow() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: ({ id, body, createOnly }: { id: string; body: FlowIn; createOnly: boolean }) =>
-      api.saveFlow(id, body, createOnly),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["ingestion", "flows"] })
-      qc.invalidateQueries({ queryKey: ["ingestion", "methods"] })
-      qc.invalidateQueries({ queryKey: ["pipelines"] })
-    },
-  })
-}
-
-export function useRunFlow() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: ({ id, parameters }: { id: string; parameters: Record<string, unknown> }) =>
-      api.runFlow(id, parameters),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["runs"] })
-      qc.invalidateQueries({ queryKey: ["ingestion", "methods"] })
-    },
-  })
-}
-
-export function useDeleteFlow() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (id: string) => api.deleteFlow(id),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["ingestion", "flows"] })
-      qc.invalidateQueries({ queryKey: ["ingestion", "methods"] })
-      qc.invalidateQueries({ queryKey: ["pipelines"] })
-    },
-  })
-}
+/** What a pipeline's steps can call (null: a new pipeline). */
+export const usePipelineStepCatalog = (id: string | null) =>
+  useQuery({ queryKey: ["pipelines", id ?? "-", "step-catalog"], queryFn: () => api.pipelineStepCatalog(id) })
 
 export function useSaveDbConnection() {
   const qc = useQueryClient()

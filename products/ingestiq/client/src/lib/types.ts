@@ -681,7 +681,7 @@ export interface MethodStats {
   hours: MethodHour[]
 }
 
-// ------------------------------------------------------------ ingestion flows (/api/ingestion/flows)
+// ------------------------------------------------------------ a pipeline's steps (/api/pipelines/{id}/steps, /ingest-steps)
 /** Values may hold ${params.<name>} and ${tasks.<step>.output.<key>}. */
 interface FlowStepBase {
   key: string
@@ -709,11 +709,13 @@ export interface PipelineIngestSteps {
   refused: string | null
   /** made by another screen: none of its steps can be changed or deleted here */
   generated: boolean
-  /** its steps that run another pipeline */
-  pipeline_steps: PipelineFlowStep[]
+  /** its other steps that have a form: another pipeline, workspace code, fast search */
+  other_steps: OtherFlowStep[]
   /** pipelines that load the shared folder: run by an ingestion step instead */
   folder_readers: string[]
 }
+/** a step that isn't an ingestion method */
+export type OtherFlowStep = CodeFlowStep | PipelineFlowStep | SearchFlowStep
 export interface CodeFlowStep extends FlowStepBase {
   kind: "code"
   /** module:function in the project's src/ */
@@ -735,29 +737,6 @@ export interface SearchFlowStep extends FlowStepBase {
 }
 export type FlowStep = IngestFlowStep | CodeFlowStep | PipelineFlowStep | SearchFlowStep
 export type FlowStepKind = FlowStep["kind"]
-
-export interface FlowIn {
-  name: string | null
-  description: string | null
-  /** declared like a pipeline's parameters */
-  parameters: Record<string, Partial<ParameterSpec>>
-  schedule: { cron: string; timezone: string; enabled: boolean } | null
-  steps: FlowStep[]
-}
-
-export interface Flow extends Omit<FlowIn, "schedule"> {
-  id: string
-  name: string
-  schedule: { cron: string; timezone: string; enabled: boolean; next_run: string | null } | null
-  /** "" for the workspace root: code steps call functions in its src/ */
-  project: string
-  errors: string[]
-}
-
-export interface FlowPreview {
-  yaml: string
-  errors: string[]
-}
 
 export interface CatalogArgument {
   name: string
@@ -786,7 +765,6 @@ export interface CatalogPipeline {
   id: string
   name: string
   description: string | null
-  is_flow: boolean
   parameters: Record<string, Partial<ParameterSpec>>
 }
 
@@ -796,8 +774,6 @@ export interface StepCatalog {
   pipelines: CatalogPipeline[]
   problems: string[]
   ingest_ready: boolean
-  /** Run workspace code and Run pipeline steps: they need the Pipelines tab too */
-  can_code: boolean
   /** Rebuild fast search steps: they need the Object Model tab */
   can_search: boolean
   /** published object types with Fast search on */

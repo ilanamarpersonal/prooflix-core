@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import { Braces, Code2, Database, Plus, Trash2, Workflow, X, Zap } from "lucide-react"
+import { Braces, Code2, Database, Workflow, X, Zap } from "lucide-react"
 
 import { Button } from "@prooflix/ui/components/ui/button"
 import { Input } from "@prooflix/ui/components/ui/input"
@@ -78,7 +78,7 @@ export function referenceLabel(value: unknown): string | null {
   return m[1]
 }
 
-/** A value a field can insert: a flow parameter, an earlier step's output, the run or the system. */
+/** A value a field can insert: a pipeline parameter, an earlier step's output, the run or the system. */
 export interface RefGroup {
   title: string
   /** the step's key, for a free output key */
@@ -318,124 +318,6 @@ export function ValueField({
   )
 }
 
-// ------------------------------------------------------------ the flow's parameters
-export interface ParamRow {
-  name: string
-  type: FieldType
-  required: boolean
-  default: string
-  description: string
-}
-
-const TYPES: FieldType[] = ["string", "date", "integer", "number", "boolean", "identifier", "list", "object", "any"]
-
-/** The flow's own parameters, set when it runs (or by its schedule's defaults). */
-export function ParametersEditor({ rows, onChange }: { rows: ParamRow[]; onChange: (rows: ParamRow[]) => void }) {
-  const set = (i: number, change: Partial<ParamRow>) =>
-    onChange(rows.map((r, j) => (j === i ? { ...r, ...change } : r)))
-  return (
-    <div className="grid gap-2">
-      {rows.map((r, i) => (
-        <div key={i} className="grid gap-2 rounded-md border p-2 sm:grid-cols-[10rem_8rem_auto_minmax(0,1fr)_auto]">
-          <Input
-            aria-label="Parameter name"
-            suggestion={rows.some((o) => o.name === "run_date") ? undefined : "run_date"}
-            className="font-mono"
-            value={r.name}
-            aria-invalid={!!r.name && !IDENTIFIER.test(r.name)}
-            onChange={(e) => set(i, { name: e.target.value })}
-          />
-          <select
-            aria-label="Type"
-            className={selectClass}
-            value={r.type}
-            onChange={(e) => set(i, { type: e.target.value as FieldType })}
-          >
-            {TYPES.map((t) => (
-              <option key={t}>{t}</option>
-            ))}
-          </select>
-          <label className="flex h-9 items-center gap-1.5 text-sm whitespace-nowrap">
-            <input
-              type="checkbox"
-              className="accent-primary size-4"
-              checked={r.required}
-              onChange={(e) => set(i, { required: e.target.checked })}
-            />
-            required
-          </label>
-          <Input
-            aria-label="Default"
-            placeholder={r.type === "date" ? "default, YYYY-MM-DD" : "default"}
-            className="font-mono"
-            value={r.default}
-            onChange={(e) => set(i, { default: e.target.value })}
-          />
-          <Button
-            type="button"
-            size="icon"
-            variant="ghost"
-            aria-label={`Remove ${r.name || "parameter"}`}
-            onClick={() => onChange(rows.filter((_, j) => j !== i))}
-          >
-            <Trash2 />
-          </Button>
-          <Input
-            aria-label="Description"
-            placeholder="description, shown in the run form"
-            className="sm:col-span-5"
-            value={r.description}
-            onChange={(e) => set(i, { description: e.target.value })}
-          />
-        </div>
-      ))}
-      <div>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          onClick={() =>
-            onChange([...rows, { name: "", type: "string", required: false, default: "", description: "" }])
-          }
-        >
-          <Plus /> Add parameter
-        </Button>
-      </div>
-    </div>
-  )
-}
-
-/** Rows from a flow's saved parameters (long form, or a short form's bare default). */
-export function paramRows(params: Record<string, unknown>): ParamRow[] {
-  return Object.entries(params).map(([name, p]) => {
-    const d = (p && typeof p === "object" && !Array.isArray(p) ? p : { default: p }) as Partial<ParameterSpec>
-    return {
-      name,
-      type: (d.type as FieldType) ?? "any",
-      required: !!d.required,
-      default: toText(d.default),
-      description: d.description ?? "",
-    }
-  })
-}
-
-/** The parameters to save: the long form, empty fields left out. */
-export function paramsOf(rows: ParamRow[]): Record<string, Partial<ParameterSpec>> {
-  const out: Record<string, Partial<ParameterSpec>> = {}
-  for (const r of rows) {
-    if (!r.name.trim()) continue
-    const spec: Partial<ParameterSpec> = { type: r.type }
-    if (r.required) spec.required = true
-    if (r.default.trim() !== "")
-      spec.default = ["list", "object", "any", "integer", "number", "boolean"].includes(r.type)
-        ? parseJson(r.default.trim())
-        : r.default.trim()
-    if (r.description.trim()) spec.description = r.description.trim()
-    out[r.name.trim()] = spec
-  }
-  return out
-}
-
 /** A full declaration (the run form wants every field). */
 export function fullSpec(p: unknown): ParameterSpec {
   const d = (p && typeof p === "object" && !Array.isArray(p) ? p : { default: p }) as Partial<ParameterSpec>
@@ -447,23 +329,6 @@ export function fullSpec(p: unknown): ParameterSpec {
     choices: d.choices ?? null,
     pattern: d.pattern ?? null,
   }
-}
-
-/** One line about a step, for its card. */
-export function stepDetail(step: FlowStep): string {
-  if (step.kind === "ingest" && step.method === "folder") {
-    const n = step.tables.length
-    return `${step.pipeline || "no pipeline"} · ${n ? `${n} table${n === 1 ? "" : "s"}` : "every table"}`
-  }
-  if (step.kind === "ingest") {
-    const n = step.tables.length
-    const what = step.method === "stream" ? "topic" : step.method === "files" ? "folder" : "table"
-    return `${step.connection || "no connection"} · ${n} ${what}${n === 1 ? "" : "s"}`
-  }
-  if (step.kind === "code") return step.entrypoint || "choose a function"
-  if (step.kind === "search")
-    return `${step.types.length ? step.types.join(", ") : "every type with Fast search on"} · ${step.full ? "from scratch" : "new changes only"}`
-  return step.pipeline || "choose a pipeline"
 }
 
 /** A Rebuild fast search step: which object types, and whether to follow the table's changes or start over. */

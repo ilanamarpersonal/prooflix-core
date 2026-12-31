@@ -3,39 +3,43 @@
 Under ``/api/pipelines``, so they need the Pipelines tab (``TAB_PATHS``); adding, changing or removing a step
 sets what Ingestion ingests, so it needs the Ingestion tab too.
 
-``/api/pipelines/{id}/pipeline-steps`` adds and changes steps that run another pipeline.
+``/api/pipelines/{id}/steps`` adds and changes the other steps with a form: another pipeline, workspace code,
+fast search (what they can call: ``step_catalog.py``).
 ``DELETE /api/pipelines/{id}/tasks/{key}`` removes any step, an ingestion step or not; admins only.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
 from ..connections import ConnectionStore
 from ..engine import Scheduler
-from ..flows import IngestStep, PipelineStep, folder_readers
 from ..ingest_steps import (
+    OtherStep,
     add,
     change,
     generated_by,
-    pipeline_step_of,
-    pipeline_task_for,
+    other_step_of,
+    other_task_for,
     remove,
     step_of,
     task_for,
     tasks_of,
     written_tables,
 )
+from ..ingestion import without_flow_header
 from ..pipelines import PipelineValidationError, Workspace
 from ..pipelines.task_yaml import TaskEditError
 from ..pipelines.workspace import PipelineDefinition
+from ..steps import IngestStep, folder_readers
 from ..tasks import RUNTIME_MODULE
 from .deps import get_scheduler, get_workspace
 from .ingestion import check_connection, get_connections, refuse_shared_targets
 from .schemas import PipelineDetail, detail_of
+from .step_catalog import SEARCH_REFUSED, check_step, may_rebuild_search
 from .step_rights import is_admin
 
 router = APIRouter(prefix="/api/pipelines", tags=["pipelines"])
@@ -48,16 +52,16 @@ class IngestStepIn(BaseModel):
     before: list[str] = Field(default_factory=list, max_length=200, description="the steps that wait for it")
 
 
-class PipelineStepIn(BaseModel):
-    step: PipelineStep
+class StepIn(BaseModel):
+    step: Annotated[OtherStep, Field(discriminator="kind")]
     before: list[str] = Field(default_factory=list, max_length=200, description="the steps that wait for it")
 
 
 class IngestSteps(BaseModel):
-    steps: list[dict[str, Any]]  # the steps the form can show, as a flow's Ingest steps
+    steps: list[dict[str, Any]]  # the steps the form can show, as the Ingest tables form's steps
     refused: str | None = None  # why this pipeline's steps can't be changed here
     generated: bool = False  # made by another screen: none of its steps can be changed here
-    pipeline_steps: list[dict[str, Any]] = Field(default_factory=list)  # the steps that run another pipeline
+    other_steps: list[dict[str, Any]] = Field(default_factory=list)  # its other steps that have a form
     folder_readers: list[str] = Field(default_factory=list)  # pipelines that are run by an ingestion step instead
 
 
@@ -91,7 +95,7 @@ def _editable(request: Request, ws: Workspace, pipeline_id: str, ingestion: bool
     return d, definitions
 
 
-def _check_place(tasks: dict[str, dict], key: str | None, body: IngestStepIn | PipelineStepIn) -> None:
+def _check_place(tasks: dict[str, dict], key: str | None, body: IngestStepIn | StepIn) -> None:
     """The step's name is free, and the steps around it are there."""
     if body.step.key in tasks and body.step.key != key:
         raise _errors(status.HTTP_409_CONFLICT, f"The pipeline already has a step called {body.step.key}")
@@ -109,7 +113,7 @@ def _edited(source: str, key: str | None, task: dict[str, Any], before: list[str
 
 def _saved(ws: Workspace, scheduler: Scheduler, pipeline_id: str, source: str) -> PipelineDetail:
     try:
-        ws.save(pipeline_id, source)
+        ws.save(pipeline_id, without_flow_header(source))
     except PipelineValidationError as e:
         raise _errors(status.HTTP_422_UNPROCESSABLE_CONTENT, *e.errors) from None
     d, definitions = _load(ws, pipeline_id)
@@ -197,7 +201,7 @@ def list_ingest_steps(pipeline_id: str, request: Request, ws: Workspace = Depend
     return IngestSteps(
         steps=[] if refused else [s for t in tasks if (s := step_of(t, readers)) is not None],
         refused=refused[1] if refused else None,
-        pipeline_steps=[s for t in tasks if (s := pipeline_step_of(t, readers)) is not None],
+        other_steps=[s for t in tasks if (s := other_step_of(t, readers)) is not None],
         folder_readers=sorted(readers))
 
 
@@ -216,37 +220,42 @@ def change_ingest_step(pipeline_id: str, key: str, body: IngestStepIn, request: 
     return _write(request, ws, scheduler, store, pipeline_id, key, body)
 
 
-def _write_pipeline_step(request: Request, ws: Workspace, scheduler: Scheduler, pipeline_id: str, key: str | None,
-                         body: PipelineStepIn) -> PipelineDetail:
+def _write_step(request: Request, ws: Workspace, scheduler: Scheduler, pipeline_id: str, key: str | None,
+                body: StepIn) -> PipelineDetail:
     d, definitions = _editable(request, ws, pipeline_id, ingestion=False)
     readers = folder_readers(definitions)
     tasks = {t["key"]: t for t in tasks_of(d.source)}
+    kinds = {body.step.kind}
     if key is not None:
         if key not in tasks:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"No step '{key}'")
-        if pipeline_step_of(tasks[key], readers) is None:
-            raise _errors(status.HTTP_409_CONFLICT, f"{key} isn't a step that runs another pipeline")
+        if (old := other_step_of(tasks[key], readers)) is None:
+            raise _errors(status.HTTP_409_CONFLICT, f"{key} can't be changed here: edit it in the YAML tab")
+        kinds.add(old["kind"])
+    if "search" in kinds and not may_rebuild_search(request):
+        raise _errors(status.HTTP_403_FORBIDDEN, SEARCH_REFUSED)
     _check_place(tasks, key, body)
-    task = pipeline_task_for(body.step, tasks[key] if key is not None else None)
+    if key is None or body.step.kind != "code" or tasks[key].get("entrypoint") != body.step.entrypoint:
+        check_step(ws, pipeline_id, body.step)
+    task = other_task_for(body.step, tasks[key] if key is not None else None)
     if step_of(task, readers) is not None:  # it would skip the Ingestion tab's checks
         raise _errors(status.HTTP_409_CONFLICT, f"Pipeline {body.step.pipeline} loads the shared folder: "
-                                                "add it as an ingestion step (Shared folder)")
+                                                "add it with Ingest tables (Shared folder)")
     return _saved(ws, scheduler, pipeline_id, _edited(d.source, key, task, body.before))
 
 
-@router.post("/{pipeline_id}/pipeline-steps", response_model=PipelineDetail, status_code=status.HTTP_201_CREATED)
-def add_pipeline_step(pipeline_id: str, body: PipelineStepIn, request: Request, ws: Workspace = Depends(get_workspace),
-                      scheduler: Scheduler = Depends(get_scheduler)) -> PipelineDetail:
-    """Add a step that runs another pipeline. The workspace's checks (it exists, its parameters, no pipeline
-    that runs itself) are those of saving the YAML."""
-    return _write_pipeline_step(request, ws, scheduler, pipeline_id, None, body)
+@router.post("/{pipeline_id}/steps", response_model=PipelineDetail, status_code=status.HTTP_201_CREATED)
+def add_step(pipeline_id: str, body: StepIn, request: Request, ws: Workspace = Depends(get_workspace),
+             scheduler: Scheduler = Depends(get_scheduler)) -> PipelineDetail:
+    """Add a step that runs another pipeline or workspace code, or rebuilds the fast search. The workspace's checks
+    (the pipeline exists, its parameters, no pipeline that runs itself) are those of saving the YAML."""
+    return _write_step(request, ws, scheduler, pipeline_id, None, body)
 
 
-@router.put("/{pipeline_id}/pipeline-steps/{key}", response_model=PipelineDetail)
-def change_pipeline_step(pipeline_id: str, key: str, body: PipelineStepIn, request: Request,
-                         ws: Workspace = Depends(get_workspace),
-                         scheduler: Scheduler = Depends(get_scheduler)) -> PipelineDetail:
-    return _write_pipeline_step(request, ws, scheduler, pipeline_id, key, body)
+@router.put("/{pipeline_id}/steps/{key}", response_model=PipelineDetail)
+def change_step(pipeline_id: str, key: str, body: StepIn, request: Request, ws: Workspace = Depends(get_workspace),
+                scheduler: Scheduler = Depends(get_scheduler)) -> PipelineDetail:
+    return _write_step(request, ws, scheduler, pipeline_id, key, body)
 
 
 @router.delete("/{pipeline_id}/tasks/{key}", response_model=PipelineDetail)

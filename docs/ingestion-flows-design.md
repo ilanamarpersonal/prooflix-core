@@ -1,6 +1,11 @@
 # Ingestion flows: design
 
-Status: **phases 1 and 2 built** (the server: flows, their YAML, the step catalog, their routes and a preview; the GUI: the Flows tab of the Ingestion page, beside Sources, with its list and the flow editor). Code and pipeline steps need the Pipelines tab as well as Ingestion. A fourth kind, **Rebuild fast search** (`search`), brings the Object Model's fast-search indexes up to date (`prooflix.tasks.fast_search:rebuild` through the server's indexer: new Delta versions only by default, or from scratch); it needs the Object Model tab. This document describes **flows** in IngestIQ's
+Status: **removed**. Flows were built (the Flows tab of the Ingestion page and its editor), then taken out once a
+pipeline's own page could add the same steps: see "Ingestion steps in a pipeline" in [pipelines.md](pipelines.md).
+The step forms and the step catalog live on there (`steps.py`, `api/step_catalog.py`). Files flows left are ordinary
+pipelines. The rest of this document is kept as the record of the design.
+
+This document describes **flows** in IngestIQ's
 Ingestion tab: an ingestion job made of several ordered **steps**, where a step can ingest
 tables, run the workspace's own Python code, or run another pipeline with parameters.
 
@@ -96,7 +101,7 @@ Arguments arrive as keyword arguments; `ctx` is optional (`log`, `connection`, `
 
 ### The flow spec
 
-A flow has its own spec, `FlowSpec` in [`flows.py`](../products/ingestiq/server/prooflix/flows.py). An Ingest tables step is checked by the job form's own rules (`JobSpec`), so a step and a job accept the same tables.
+A flow has its own spec, `FlowSpec` in `flows.py`. An Ingest tables step is checked by the job form's own rules (`JobSpec`), so a step and a job accept the same tables.
 
 **Built differently from the first proposal:** flows have their own routes (`/api/ingestion/flows`), not `method: "flow"` on `/api/ingestion/jobs`. The job routes assume one task per job (its date ranges, Reset, connection and bronze tables), so a flow there would have needed a special case in each of them. A flow's file starts with its own first line (`FLOW_MARK`), so even a one-step flow is never read as a job.
 

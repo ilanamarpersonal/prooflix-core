@@ -1,10 +1,10 @@
 import { useState } from "react"
 
 import { ErrorAlert } from "@prooflix/ui/app/error-alert"
-import { IngestFields } from "@/components/flow-editor"
-import { stepLook } from "@/components/flow-fields"
+import { IngestFields } from "@/components/step-forms"
+import { stepLook } from "@/components/step-fields"
 import { otherSteps, StepPanel } from "@/components/step-panel"
-import { useDbConnections, useDbKinds, useStepCatalog } from "@/lib/api"
+import { useDbConnections, useDbKinds, usePipelineStepCatalog } from "@/lib/api"
 import type { IngestFlowStep, PipelineDetail } from "@/lib/types"
 
 const TARGET = /^[a-z_][a-z0-9_]*$/
@@ -50,7 +50,7 @@ export function IngestStepPanel({
     const first = otherSteps(pipeline).filter((k) => !edges.some((e) => e.target === k))
     return [...new Set(ingestKeys.length ? next : first)].filter((k) => !ingestKeys.includes(k))
   }
-  const catalog = useStepCatalog()
+  const catalog = usePipelineStepCatalog(pipeline.id)
   const connections = useDbConnections()
   const kinds = useDbKinds()
   const loadError = catalog.error ?? connections.error ?? kinds.error
@@ -73,7 +73,7 @@ export function IngestStepPanel({
       step={step}
       onChange={setStep}
       startBefore={startBefore}
-      title="Add ingestion step"
+      title="Add step: Ingest tables"
       description={`${stepLook(step).label}, into bronze${where}`}
       summary={summary}
       problem={missing(step)}

@@ -230,16 +230,18 @@ def test_cdc_steps(client, monkeypatch):
     assert c.delete(f"{TASKS}/follow").status_code == 200 and dropped == ["e2e"]
 
 
-def test_jobs_and_flows_see_a_pipelines_tables(client):
+def test_jobs_see_a_pipelines_tables(client):
     c, ws = client
     assert c.post(URL, json={"step": DB}).status_code == 201
-    r = c.put("/api/ingestion/flows/mine", json={"steps": [{**DB, "after": None}]})
+    job = {"connection": "bankdb", "tables": [{"source": "core.loans", "target": "loans"}]}
+    r = c.put("/api/ingestion/jobs/mine", json=job)
     assert r.status_code == 409 and "The pipeline e2e already writes bronze.loans" in r.text
 
 
 def test_generated_pipelines_are_changed_on_their_screen(client):
     c, ws = client
-    assert c.put("/api/ingestion/flows/mine", json={"steps": [{**DB, "after": None}]}).status_code == 201
+    job = {"connection": "bankdb", "tables": [{"source": "core.loans", "target": "loans"}]}
+    assert c.put("/api/ingestion/jobs/mine", json=job).status_code == 201
     url = "/api/pipelines/mine/ingest-steps"
     assert "the Ingestion tab" in c.get(url).json()["refused"]
     assert c.post(url, json={"step": {**DB, "key": "b"}}).status_code == 409
@@ -346,7 +348,7 @@ CLEAN = ("name: Clean\nparameters:\n  tenant_id: {type: identifier, default: ten
 def test_steps_that_run_another_pipeline(client):
     c, ws = client
     (ws / "pipelines" / "clean.yaml").write_text(CLEAN)
-    url = "/api/pipelines/e2e/pipeline-steps"
+    url = "/api/pipelines/e2e/steps"
     r = c.post(url, json={"step": SILVER})
     assert r.status_code == 201, r.text
     text = (ws / "pipelines" / "e2e.yaml").read_text()
@@ -355,7 +357,7 @@ def test_steps_that_run_another_pipeline(client):
                     "parameters": {"tenant_id": "${params.tenant_id}"}}
     assert "# Then silver:" in text  # the rest stays
     got = c.get(URL).json()
-    assert [s["key"] for s in got["pipeline_steps"]] == ["run_clean"] and got["folder_readers"] == ["bronze"]
+    assert [s["key"] for s in got["other_steps"]] == ["run_clean"] and got["folder_readers"] == ["bronze"]
     assert [s["key"] for s in got["steps"]] == ["run_bronze"]
     # changed: its name, its place, its parameters
     change = {**SILVER, "key": "tidy", "after": ["run_silver"], "parameters": {}}
@@ -368,9 +370,9 @@ def test_steps_that_run_another_pipeline(client):
 def test_what_a_pipeline_step_cant_be(client):
     c, ws = client
     (ws / "pipelines" / "clean.yaml").write_text(CLEAN)
-    url, before = "/api/pipelines/e2e/pipeline-steps", (ws / "pipelines" / "e2e.yaml").read_text()
+    url, before = "/api/pipelines/e2e/steps", (ws / "pipelines" / "e2e.yaml").read_text()
     for step, status, words in (
-        ({**SILVER, "pipeline": "bronze", "parameters": {}}, 409, "ingestion step"),
+        ({**SILVER, "pipeline": "bronze", "parameters": {}}, 409, "Ingest tables"),
         ({**SILVER, "pipeline": "nothing"}, 422, "nothing"),
         ({**SILVER, "pipeline": "e2e", "parameters": {}}, 422, "e2e"),  # itself
         ({**SILVER, "key": "run_gold", "after": []}, 409, "already has a step"),
@@ -390,6 +392,32 @@ def test_a_step_added_to_tasks_on_one_line(client):
     (ws / "pipelines" / "mine.yaml").write_text(
         "name: My pipeline\nparameters:\n  who: world\n\ntasks:\n  - {key: ingest_folder, type: pipeline, pipeline: bronze}\n")
     step = {**SILVER, "parameters": {}, "after": ["ingest_folder"]}
-    assert c.post("/api/pipelines/mine/pipeline-steps", json={"step": step}).status_code == 201
+    assert c.post("/api/pipelines/mine/steps", json={"step": step}).status_code == 201
     tasks = yaml.safe_load((ws / "pipelines" / "mine.yaml").read_text())["tasks"]
     assert [t["key"] for t in tasks] == ["ingest_folder", "run_clean"] and tasks[1]["depends_on"] == ["ingest_folder"]
+
+
+def test_steps_that_run_workspace_code_or_rebuild_the_search(client):
+    c, ws = client
+    (ws / "src" / "checks.py").write_text("def rows(table: str, least: int = 1):\n    \"\"\"Count.\"\"\"\n")
+    catalog = c.get("/api/pipelines/e2e/step-catalog").json()
+    assert "checks:rows" in [f["entrypoint"] for f in catalog["functions"]]
+    assert "e2e" not in [p["id"] for p in catalog["pipelines"]]
+    assert "e2e" in [p["id"] for p in c.get("/api/pipelines/-/step-catalog").json()["pipelines"]]
+
+    url = "/api/pipelines/e2e/steps"
+    code = {"kind": "code", "key": "count", "entrypoint": "checks:rows", "arguments": {"table": "a"}, "after": ["run_gold"]}
+    assert c.post(url, json={"step": code}).status_code == 201
+    search = {"kind": "search", "key": "find", "types": [], "full": True, "after": ["count"]}
+    r = c.post(url, json={"step": search})
+    assert r.status_code == 201, r.text
+    _, tasks = _file(ws)
+    assert tasks["count"] == {"key": "count", "type": "python", "entrypoint": "checks:rows",
+                              "parameters": {"table": "a"}, "depends_on": ["run_gold"]}
+    assert tasks["find"]["entrypoint"] == "prooflix.tasks.fast_search:rebuild"
+    assert [(s["key"], s["kind"]) for s in c.get(URL).json()["other_steps"]] == [("count", "code"), ("find", "search")]
+    changed = {**code, "arguments": {"table": "b", "least": 2}}
+    assert c.put(f"{url}/count", json={"step": changed, "before": ["find"]}).status_code == 200
+    assert _file(ws)[1]["count"]["parameters"] == {"table": "b", "least": 2}
+    for bad in ({**code, "key": "x", "entrypoint": "prooflix.tasks.jdbc_ingest:run"}, {**code, "key": "x", "kind": "shell"}):
+        assert c.post(url, json={"step": bad}).status_code == 422

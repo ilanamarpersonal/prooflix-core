@@ -5,10 +5,10 @@ import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { Button } from "@prooflix/ui/components/ui/button"
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@prooflix/ui/components/ui/card"
 import { Input } from "@prooflix/ui/components/ui/input"
-import { suggestedKey } from "@/components/flow-editor"
-import { IDENTIFIER, KindIcon } from "@/components/flow-fields"
+import { suggestedKey } from "@/components/step-forms"
+import { IDENTIFIER, KindIcon } from "@/components/step-fields"
 import { usePipelineStep } from "@/lib/api"
-import type { IngestFlowStep, PipelineDetail, PipelineFlowStep } from "@/lib/types"
+import type { FlowStep, PipelineDetail } from "@/lib/types"
 
 const toggle = (list: string[], k: string) => (list.includes(k) ? list.filter((x) => x !== k) : [...list, k])
 
@@ -20,7 +20,7 @@ export const otherSteps = (pipeline: PipelineDetail, key?: string) =>
  * A step of a pipeline, edited on its page: what the step does (``children``), its name and its place among the
  * others. ``saved`` null: a new one. Saving changes only that step's lines in the pipeline's YAML.
  */
-export function StepPanel<S extends IngestFlowStep | PipelineFlowStep>({
+export function StepPanel<S extends FlowStep>({
   pipeline,
   saved,
   step,

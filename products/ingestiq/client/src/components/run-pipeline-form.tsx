@@ -6,10 +6,9 @@ import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { Button } from "@prooflix/ui/components/ui/button"
 import { Input } from "@prooflix/ui/components/ui/input"
 import { Label } from "@prooflix/ui/components/ui/label"
-import { useMutation } from "@tanstack/react-query"
 
 import { useStartRun } from "@/lib/api"
-import type { ParameterSpec, Run } from "@/lib/types"
+import type { ParameterSpec } from "@/lib/types"
 
 const selectClass =
   "border-input bg-background h-9 w-full rounded-md border px-2 text-sm shadow-xs outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
@@ -68,25 +67,15 @@ export function RunPipelineForm({
   parameters,
   initial = {},
   onDone,
-  startWith,
-  openRun = true,
 }: {
   pipelineId: string
   parameters: Record<string, ParameterSpec>
   /** values to start the form with, over the defaults */
   initial?: Record<string, unknown>
   onDone?: () => void
-  /** starts the run another way than /api/pipelines (an Ingestion flow: /api/ingestion/flows/{id}/runs) */
-  startWith?: (parameters: Record<string, unknown>) => Promise<Run>
-  /** open the run once started (users without the Pipelines tab can't) */
-  openRun?: boolean
 }) {
   const navigate = useNavigate()
-  const startRun = useStartRun()
-  const custom = useMutation({
-    mutationFn: ({ parameters }: { id: string; parameters: Record<string, unknown> }) => startWith!(parameters),
-  })
-  const start = startWith ? custom : startRun
+  const start = useStartRun()
   const [values, setValues] = useState<Record<string, string>>(() =>
     Object.fromEntries(Object.entries(parameters).map(([k, p]) => [k, toText(k in initial ? initial[k] : p.default)])),
   )
@@ -108,7 +97,7 @@ export function RunPipelineForm({
       {
         onSuccess: (run) => {
           onDone?.()
-          if (openRun) navigate(`/runs/${run.id}`)
+          navigate(`/runs/${run.id}`)
         },
       },
     )

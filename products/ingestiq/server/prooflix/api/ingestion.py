@@ -20,9 +20,8 @@ from ..clickhouse import ClickHouse, ClickHouseError
 from ..db_exports import export_of
 from ..storage import folders as storage_folders
 from ..engine import PipelineExecutor, Scheduler
-from ..flows import flow_of, folder_readers
 from ..ingest_steps import database_targets
-from ..ingestion import (ENTRYPOINT, FAMILY, TARGET_PATTERN, JobTable, RESET_PARAMETER, TASK_MODULE, JobSpec, Method, is_flow, job_of, render, spec_of,
+from ..ingestion import (ENTRYPOINT, FAMILY, TARGET_PATTERN, JobTable, RESET_PARAMETER, TASK_MODULE, JobSpec, Method, job_of, render, spec_of,
                          takes_dates, task_project, valid_id)
 from ..runs.models import Run
 from ..pipelines import Workspace
@@ -276,7 +275,7 @@ def _job_out(d, scheduler: Scheduler) -> JobOut | None:
 # ------------------------------------------------------------ method stats
 # the Ingestion tab's method cards, by the job method (or the shared folder's pipelines)
 CARD_OF_JOB = {"query": "database", "cdc": "cdc", "stream": "kafka", "files": "cloud", "upload": "upload"}
-CARDS = ("database", "folder", "cloud", "cdc", "kafka", "upload")  # sources; flows have their own tab
+CARDS = ("database", "folder", "cloud", "cdc", "kafka", "upload")
 HOURS = 24
 
 
@@ -319,8 +318,6 @@ def run_rows(run: Run) -> int:
 def card_of(definition) -> str | None:
     if job := job_of(definition):
         return CARD_OF_JOB.get(job["method"])
-    if is_flow(definition):
-        return None  # the Flows tab, not a source card (even with a source_dir parameter)
     spec = definition.spec
     return "folder" if spec is not None and "source_dir" in spec.parameters else None
 
@@ -439,18 +436,13 @@ def check_connection(store: ConnectionStore, method: str, name: str, what: str =
 
 
 def bronze_writers(ws: Workspace, skip: str) -> dict[str, tuple[str, set[str]]]:
-    """Every job, flow and pipeline with ingestion steps but ``skip``: its kind and the bronze tables it writes."""
+    """Every job and pipeline with ingestion steps but ``skip``: its kind and the bronze tables it writes."""
     out: dict[str, tuple[str, set[str]]] = {}
-    definitions = ws.load_all()
-    readers = folder_readers(definitions)
-    for other in definitions.values():
+    for other in ws.load_all().values():
         if other.id == skip:
             continue
         if (j := job_of(other)) is not None:
             out[other.id] = ("job", {t.get("target") for t in j["tables"] if isinstance(t, dict)})
-        elif (f := flow_of(other, readers)) is not None:
-            out[other.id] = ("flow", {t.get("target") for s in f["steps"] if s.get("kind") == "ingest"
-                                      for t in s.get("tables") or [] if isinstance(t, dict)})
         elif theirs := database_targets(other):
             out[other.id] = ("pipeline", theirs)
     return out

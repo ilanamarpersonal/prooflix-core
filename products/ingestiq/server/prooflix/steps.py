@@ -1,20 +1,17 @@
-"""Ingestion flows: an ingestion job made of ordered steps (see ``docs/ingestion-flows-design.md``).
-
-A flow is built in the Ingestion tab and stored as an ordinary pipeline, ``pipelines/<flow id>.yaml``, whose
-first line marks it as a flow (``FLOW_MARK``). Each step becomes a task the engine already runs:
+"""A pipeline's steps that have a form (the Add step menu of the pipeline's page), each written as a task:
 
     ingest    a python task calling a method's platform task (``prooflix.tasks.jdbc_ingest:run``, ...); the
               ``folder`` method (Shared folder) is a pipeline task instead: the pipeline that reads the shared folder
               (Bronze, see ``folder_readers``) with the sub-folders chosen as its ``tables`` parameter
-    code      a python task calling a function in the flow's project ``src/`` (workspace code only, principle 14)
+    code      a python task calling a function in the project's ``src/`` (workspace code only, principle 14)
     pipeline  a pipeline task: another pipeline as a child run, with parameters
     search    a python task calling ``prooflix.tasks.fast_search:rebuild``: rebuilds the Object Model's fast-search
               indexes of the types it names (all the types with Fast search on when it names none)
 
-A step runs after the step before it unless ``after`` names the steps it waits for (``[]``: none, so it starts
-with the first). Values pass between steps with ``${params.<name>}`` and ``${tasks.<step>.output.<key>}``.
+Values pass between steps with ``${params.<name>}`` and ``${tasks.<step>.output.<key>}``. ``ingest_steps.py`` puts
+the tasks into the pipeline's YAML.
 
-The **step catalog** tells the editor what a step can call: the functions in the project's ``src/``, read with
+The **step catalog** tells the forms what a step can call: the functions in the project's ``src/``, read with
 ``ast`` and never imported, and every pipeline with its declared parameters.
 """
 
@@ -23,31 +20,24 @@ from __future__ import annotations
 import ast
 import re
 from pathlib import Path
-from typing import Annotated, Any, Literal, Union
+from typing import Annotated, Any, Literal
 
-import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from .ingestion import (ENTRYPOINTS, FLOW_MARK, ITEMS, METHOD_OF, TARGET_PATTERN, JobSchedule, JobSpec, JobTable,
-                        is_flow)
+from .ingestion import ENTRYPOINTS, ITEMS, TARGET_PATTERN, JobSpec, JobTable
 from .pipelines.models import ENTRYPOINT_PATTERN, PIPELINE_ID_PATTERN, TASK_KEY_PATTERN
-from .pipelines.schedule_yaml import set_schedule
 from .pipelines.workspace import PipelineDefinition
 from .runs import RunStatus
 
-HEADER = (
-    f"{FLOW_MARK}: ingest tables, run workspace code, run pipelines.\n"
-    "# Configure it there: saving the flow rewrites this file.\n"
-)
 # continuous jobs never end, uploads have their own screen; folder: the shared folder, read by its reader pipeline
 FlowMethod = Literal["query", "cdc", "stream", "files", "folder"]
 MAX_SOURCE_BYTES = 1_000_000  # larger source files are skipped by the catalog
 
 
 class _Step(BaseModel):
-    key: str = Field(pattern=TASK_KEY_PATTERN, max_length=64, description="unique in the flow; ${tasks.<key>...}")
+    key: str = Field(pattern=TASK_KEY_PATTERN, max_length=64, description="unique in the pipeline; ${tasks.<key>...}")
     description: str | None = Field(default=None, max_length=500)
-    after: list[str] | None = Field(default=None, description="steps it waits for; None: the step before it")
+    after: list[str] | None = Field(default=None, description="steps it waits for; none: it starts with the run")
     retries: int = Field(default=0, ge=0, le=10)
     timeout_seconds: float | None = Field(default=None, gt=0)
 
@@ -134,49 +124,14 @@ class SearchStep(_Step):
         return v
 
 
-Step = Annotated[Union[IngestStep, CodeStep, PipelineStep, SearchStep], Field(discriminator="kind")]
-
-
-class FlowSpec(BaseModel):
-    name: str | None = Field(default=None, max_length=200)
-    description: str | None = Field(default=None, max_length=1000)
-    parameters: dict[str, Any] = Field(default_factory=dict, description="declared like a pipeline's parameters")
-    schedule: JobSchedule | None = None  # None: runs only when started
-    steps: list[Step] = Field(min_length=1, max_length=50)
-
-    @model_validator(mode="after")
-    def _order(self) -> "FlowSpec":
-        seen: list[str] = []
-        targets: set[str] = set()
-        sources: dict[tuple[str, str], str] = {}  # (connection, source) -> the step that ingests it
-        for step in self.steps:
-            if step.key in seen:
-                raise ValueError(f"Two steps are called {step.key}")
-            for name in step.after or []:
-                if name not in seen:
-                    raise ValueError(f"{step.key} runs after {name}, which isn't a step before it")
-            if isinstance(step, IngestStep):
-                shared = targets & {t.target for t in step.tables}
-                if shared:
-                    raise ValueError(f"Two steps write bronze.{', bronze.'.join(sorted(shared))}")
-                targets |= {t.target for t in step.tables}
-                for t in step.tables:
-                    other = sources.setdefault((step.connection, t.source.lower()), step.key)
-                    if other != step.key:
-                        raise ValueError(f"{t.source} from {step.connection} is ingested twice ({other} and {step.key})")
-            seen.append(step.key)
-        return self
+Step = IngestStep | CodeStep | PipelineStep | SearchStep
 
 
 def folder_readers(definitions: dict[str, PipelineDefinition]) -> set[str]:
-    """The pipelines a Shared folder step can run: valid ones (not flows) that read the shared folder (a
+    """The pipelines a Shared folder step can run: valid ones that read the shared folder (a
     ``source_dir`` parameter) and can read only some of its sub-folders (a ``tables`` parameter), like Bronze."""
     return {d.id for d in definitions.values()
-            if d.valid and not is_flow(d) and {"source_dir", "tables"} <= set(d.spec.parameters)}
-
-
-def bronze_targets(flow: FlowSpec) -> set[str]:
-    return {t.target for s in flow.steps if isinstance(s, IngestStep) for t in s.tables}
+            if d.valid and {"source_dir", "tables"} <= set(d.spec.parameters)}
 
 
 # ------------------------------------------------------------------ YAML
@@ -192,7 +147,8 @@ def _ingest_parameters(step: IngestStep) -> dict:
             ITEMS[step.method]: [{"source": t.source, "target": t.target, "format": t.format} for t in step.tables]}
 
 
-def _task(step: Step, previous: str | None) -> dict:
+def task_of(step: Step) -> dict:
+    """The task a step is written as."""
     task: dict[str, Any] = {"key": step.key}
     if step.description:
         task["description"] = step.description
@@ -207,90 +163,13 @@ def _task(step: Step, previous: str | None) -> dict:
         task |= {"type": "python", "entrypoint": SEARCH_ENTRYPOINT, "parameters": {"types": step.types, "full": step.full}}
     else:
         task |= {"type": "pipeline", "pipeline": step.pipeline, "parameters": step.parameters}
-    after = step.after if step.after is not None else ([previous] if previous else [])
-    if after:
-        task["depends_on"] = after
+    if step.after:
+        task["depends_on"] = step.after
     if step.retries:
         task["retries"] = step.retries
     if step.timeout_seconds:
         task["timeout_seconds"] = step.timeout_seconds
     return task
-
-
-def render(flow_id: str, flow: FlowSpec) -> str:
-    n = len(flow.steps)
-    body: dict[str, Any] = {
-        "name": flow.name or flow_id,
-        "description": flow.description or f"A flow of {n} step{'s' if n != 1 else ''} (Ingestion tab).",
-    }
-    if flow.parameters:
-        body["parameters"] = flow.parameters
-    body["tasks"] = [_task(s, flow.steps[i - 1].key if i else None) for i, s in enumerate(flow.steps)]
-    text = HEADER + yaml.safe_dump(body, sort_keys=False, default_flow_style=None, width=120)
-    s = flow.schedule
-    return set_schedule(text, (s.cron.strip(), s.timezone.strip() or "UTC", s.enabled)) if s else text
-
-
-def _folder_tables(params: dict) -> list[str] | None:
-    """The sub-folders of a run of a folder reader that only chooses them, or None when it sets anything else."""
-    tables = params.get("tables", [])
-    if set(params) - {"tables"} or not isinstance(tables, list) or not all(isinstance(t, str) for t in tables):
-        return None
-    return tables
-
-
-def flow_of(definition: PipelineDefinition, readers: set[str] | frozenset[str] = frozenset()) -> dict | None:
-    """The flow a pipeline holds, read back from its file, or None when it isn't a flow. ``readers``: the
-    pipelines that read the shared folder (``folder_readers``): a run of one that only chooses sub-folders reads
-    back as a Shared folder step; without them it is a Run pipeline step."""
-    if not is_flow(definition):
-        return None
-    try:
-        data = yaml.safe_load(definition.source)
-    except yaml.YAMLError:
-        data = None
-    if not isinstance(data, dict):
-        return {"id": definition.id, "name": definition.id, "description": None, "parameters": {},
-                "schedule": None, "steps": []}
-    steps, previous = [], None
-    for task in data.get("tasks") or []:
-        if not isinstance(task, dict):
-            continue
-        params = task.get("parameters") or {}
-        depends = list(task.get("depends_on") or [])
-        step: dict[str, Any] = {
-            "key": task.get("key"), "description": task.get("description"),
-            "after": None if depends == ([previous] if previous else []) else depends,
-            "retries": task.get("retries", 0), "timeout_seconds": task.get("timeout_seconds"),
-        }
-        entrypoint = task.get("entrypoint")
-        if task.get("type") == "pipeline" and task.get("pipeline") in readers \
-                and (folders := _folder_tables(params)) is not None:
-            step |= {"kind": "ingest", "method": "folder", "connection": "", "start_date": None,
-                     "pipeline": task.get("pipeline"),
-                     "tables": [{"source": t, "target": t, "columns": [], "watermark": None} for t in folders]}
-        elif task.get("type") == "pipeline":
-            step |= {"kind": "pipeline", "pipeline": task.get("pipeline"), "parameters": params}
-        elif entrypoint == SEARCH_ENTRYPOINT:
-            step |= {"kind": "search", "types": list(params.get("types") or []), "full": bool(params.get("full"))}
-        elif entrypoint in METHOD_OF:
-            method = METHOD_OF[entrypoint]
-            step |= {"kind": "ingest", "method": method, "connection": params.get("connection") or "",
-                     "start_date": params.get("start_date"),
-                     "tables": params.get(ITEMS.get(method, "tables")) or []}
-        else:
-            step |= {"kind": "code", "entrypoint": entrypoint, "arguments": params}
-        steps.append(step)
-        previous = task.get("key")
-    spec = definition.spec
-    return {
-        "id": definition.id,
-        "name": data.get("name") or definition.id,
-        "description": data.get("description"),
-        "parameters": data.get("parameters") or {},
-        "schedule": spec.schedule.model_dump() if spec and spec.schedule else data.get("schedule"),
-        "steps": steps,
-    }
 
 
 # ------------------------------------------------------------------ step catalog: workspace functions

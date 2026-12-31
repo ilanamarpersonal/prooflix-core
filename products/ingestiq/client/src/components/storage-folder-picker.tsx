@@ -37,7 +37,7 @@ const targetOf = (folder: string) =>
 
 /**
  * The folders of a storage connection's bucket, each with a checkbox: a ticked folder is a table, with its bronze
- * table and its files' format. Used by the Cloud storage screen's job editor and by a flow's Ingest step.
+ * table and its files' format. Used by the Cloud storage screen's job editor and by a pipeline's Ingest tables step.
  */
 export function StorageFolderPicker({
   connection,

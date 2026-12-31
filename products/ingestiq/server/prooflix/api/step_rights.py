@@ -1,7 +1,7 @@
 """Deleting a pipeline or one of its steps is for admins (when users are on), whatever the way: the Delete
 buttons, the pipeline's YAML, or its file in the Workspace tab.
 
-Ingestion's jobs and flows, and exports, are deleted on their own screens, under those tabs' rules.
+Ingestion's jobs, and exports, are deleted on their own screens, under those tabs' rules.
 """
 
 from __future__ import annotations

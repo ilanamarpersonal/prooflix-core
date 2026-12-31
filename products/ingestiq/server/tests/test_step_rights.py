@@ -101,3 +101,11 @@ def test_updating_a_whole_workspace_keeps_its_steps(signed_in, tmp_path):
     assert r.status_code == 403 and "Only an admin" in r.text
     assert upload(login("ann"), TWO).status_code == 201
     assert upload(login("boss"), ONE).status_code == 201
+
+
+def test_a_fast_search_step_needs_the_object_model_tab(signed_in):
+    login, _ = signed_in
+    step = {"step": {"kind": "search", "key": "find", "types": [], "full": False}}
+    r = login("ann").post("/api/pipelines/two/steps", json=step)
+    assert r.status_code == 403 and "Object Model tab" in r.text
+    assert login("boss").post("/api/pipelines/two/steps", json=step).status_code == 201

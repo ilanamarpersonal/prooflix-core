@@ -21,7 +21,7 @@ import { cn } from "@/lib/utils"
 export type IngestionMethod = "database" | "folder" | "cloud" | "cdc" | "kafka" | "upload"
 export const INGESTION_METHODS: IngestionMethod[] = ["database", "folder", "cloud", "cdc", "kafka", "upload"]
 
-/** Each method's colour: its icon tile, its chart (light and dark) and a flow step's rail. */
+/** Each method's colour: its icon tile, its chart (light and dark) and a pipeline step's rail. */
 type Tone = { tile: string; line: string; edge: string }
 const TONES: Record<IngestionMethod, Tone> = {
   database: {
@@ -261,14 +261,11 @@ export function MethodPicker({
   running,
   stats,
   action,
-  usedBy,
 }: {
   onChange: (method: IngestionMethod) => void
   running?: Partial<Record<IngestionMethod, number>>
   stats?: MethodStats[]
   action?: (method: IngestionMethod, labelled: boolean) => React.ReactNode
-  /** flows with an ingest step of the method */
-  usedBy?: Partial<Record<IngestionMethod, number>>
 }) {
   const byMethod = new Map(stats?.map((s) => [s.method, s]))
   return (
@@ -285,7 +282,6 @@ export function MethodPicker({
             going={going}
             onChange={onChange}
             action={action}
-            flows={usedBy?.[m.id] ?? 0}
           />
         )
       })}
@@ -304,7 +300,7 @@ export function MethodTitle({ method, going = 0 }: { method: IngestionMethod; go
   )
 }
 
-/** The method's name, icon and colour, for something that ingests with it (a flow's Ingest step). */
+/** The method's name, icon and colour, for something that ingests with it (a pipeline's Ingest tables step). */
 export function methodLook(method: IngestionMethod): { title: string; icon: LucideIcon } & Tone {
   const m = METHODS.find((x) => x.id === method)!
   return { title: m.title, icon: m.icon, ...TONES[method] }
@@ -325,8 +321,6 @@ type CardProps = {
   going: number
   onChange: (method: IngestionMethod) => void
   action?: (method: IngestionMethod, labelled: boolean) => React.ReactNode
-  /** flows that ingest with it (the Flows tab) */
-  flows: number
 }
 
 /** The method's icon in its colour; a turning ring while its ingestions run. */
@@ -354,7 +348,7 @@ function MethodIcon({ m, going, size }: { m: CardProps["m"]; going: number; size
 }
 
 /** A large card (nothing chosen yet): state, figures, the last 24 hours and the next step. */
-function MethodCard({ m, s, state, going, onChange, action, flows }: CardProps) {
+function MethodCard({ m, s, state, going, onChange, action }: CardProps) {
   const tone = TONES[m.id]
   const unused = state.tone === "none"
   const schedule = s && !unused ? scheduleOf(s, m.noun) : null
@@ -440,7 +434,6 @@ function MethodCard({ m, s, state, going, onChange, action, flows }: CardProps) 
           <>
             <span className="flex-1">
               {s?.connections ? plural(s.connections, ["connection", "connections"]) + " ready" : state.detail}
-              {flows > 0 && <> · used by {plural(flows, ["flow", "flows"])}</>}
             </span>
             <button
               type="button"
@@ -456,7 +449,6 @@ function MethodCard({ m, s, state, going, onChange, action, flows }: CardProps) 
             <span className="flex-1 truncate">
               {schedule?.text}
               {s?.failed_24h ? <span className="text-status-failed"> · {s.failed_24h} failed in 24 h</span> : null}
-              {flows > 0 && <> · used by {plural(flows, ["flow", "flows"])}</>}
             </span>
             {action?.(m.id, true)}
             <button

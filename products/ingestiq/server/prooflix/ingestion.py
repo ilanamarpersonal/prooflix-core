@@ -74,12 +74,16 @@ HEADER = (
     "# Managed by the Ingestion tab: copies tables of a relational database into bronze.\n"
     "# Configure it there: saving the job rewrites this file.\n"
 )
-# the first line of a flow's file (flows.py): a flow is never read as a one-table job, even with one step
+# files the Ingestion tab's flows made, before pipelines had an Add step menu: ordinary pipelines now
 FLOW_MARK = "# Managed by the Ingestion tab: a flow of steps"
 
 
-def is_flow(definition: PipelineDefinition) -> bool:
-    return definition.source.startswith(FLOW_MARK)
+def without_flow_header(source: str) -> str:
+    """The YAML without the comment that said a flow's screen rewrites it."""
+    if not source.startswith(FLOW_MARK):
+        return source
+    lines = source.split("\n")
+    return "\n".join(lines[2 if len(lines) > 1 and lines[1].startswith("# Configure it there") else 1:])
 
 
 HEADERS = {
@@ -180,7 +184,7 @@ class JobSpec(BaseModel):
 def job_of(definition: PipelineDefinition) -> dict | None:
     """The job a pipeline holds, or None when it isn't an ingestion job."""
     spec = definition.spec
-    if spec is None or len(spec.tasks) != 1 or is_flow(definition):
+    if spec is None or len(spec.tasks) != 1 or definition.source.startswith(FLOW_MARK):
         return None
     task = spec.tasks[0]
     if not isinstance(task, PythonTask) or task.entrypoint not in METHOD_OF:

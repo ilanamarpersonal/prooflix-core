@@ -1,10 +1,14 @@
 import { useState } from "react"
 import { Link, useNavigate } from "react-router"
 
+import { ErrorAlert } from "@prooflix/ui/app/error-alert"
 import { PageHeader } from "@prooflix/ui/app/page-header"
+import { AddStepMenu } from "@/components/step-forms"
 import { YamlEditor } from "@/components/yaml-editor"
 import { Input } from "@prooflix/ui/components/ui/input"
 import { Label } from "@prooflix/ui/components/ui/label"
+import { useAuthStatus, usePipelineStepCatalog, useSavePipeline } from "@/lib/api"
+import type { FlowStepKind } from "@/lib/types"
 
 // Needs nothing from the workspace: it saves and runs as it is, and touches no data.
 const TEMPLATE = `name: My pipeline
@@ -23,6 +27,9 @@ tasks:
     depends_on: [hello]
     command: echo "finished"
 `
+
+// one made with Add step starts empty
+const EMPTY = "name: My pipeline\ntasks: []\n"
 
 const ID_RE = /^[a-z0-9][a-z0-9_-]*$/
 const NAME_LINE = /^name:.*$/m
@@ -63,6 +70,19 @@ export function NewPipelinePage() {
   const [typedId, setTypedId] = useState<string | null>(null)
   const id = typedId ?? idFrom(name)
   const idValid = ID_RE.test(id)
+  const [adding, setAdding] = useState(false)
+  const auth = useAuthStatus().data
+  const catalog = usePipelineStepCatalog(null)
+  const create = useSavePipeline()
+  // the YAML below as it was written, else an empty pipeline; then its page, with the form of its first step
+  const addStep = (kind: FlowStepKind) => {
+    setAdding(false)
+    const written = withName(source, "x") !== withName(TEMPLATE, "x")
+    create.mutate(
+      { id, source: written ? source : withName(EMPTY, name || id), createOnly: true },
+      { onSuccess: (d) => navigate(`/pipelines/${d.id}?add=${kind}`) },
+    )
+  }
 
   return (
     <>
@@ -120,6 +140,25 @@ export function NewPipelinePage() {
           </p>
         )}
       </div>
+      <div className="mb-6 grid max-w-sm gap-1.5">
+        <span className="text-sm font-medium">Steps</span>
+        <fieldset disabled={!idValid || create.isPending}>
+          <AddStepMenu
+            open={adding}
+            onToggle={setAdding}
+            onAdd={addStep}
+            catalog={catalog.data}
+            locked={
+              auth?.enabled && !auth.user?.visible_tabs.includes("ingestion")
+                ? { ingest: "needs the Ingestion tab: ask an admin" }
+                : undefined
+            }
+          />
+        </fieldset>
+        <p className="text-muted-foreground text-xs">Creates the pipeline and opens the form of its first step.</p>
+        {create.error && <ErrorAlert title="Could not create the pipeline" error={create.error} />}
+      </div>
+      <h2 className="mb-1.5 text-sm font-medium">Or write its YAML</h2>
       {/* An invalid id is sent as-is so the server reports it as a validation error. */}
       <YamlEditor
         pipelineId={id || "_"}

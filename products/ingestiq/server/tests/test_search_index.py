@@ -318,23 +318,26 @@ def test_leftover_indexes_are_removed_once(setup):
 
 
 
-def test_a_flow_step_rebuilds_fast_search(setup):
+def test_a_step_rebuilds_fast_search(setup):
     c, app, fake, _ = setup
     assert c.post("/api/ontology/publish", json={"type": CUSTOMER}).status_code == 200
     _wait(app)
-    catalog = c.get("/api/ingestion/step-catalog").json()
+    catalog = c.get("/api/pipelines/-/step-catalog").json()
     assert catalog["can_search"] is True
     assert catalog["search_types"] == [{"api_name": "Customer", "table": "tenant1.silver.customers"}]
 
     step = {"kind": "search", "key": "rebuild_search", "types": ["Customer"], "full": True}
-    bad = c.put("/api/ingestion/flows/nightly", json={"steps": [{**step, "types": ["Nope"]}]})
+    source = "name: Nightly\ntasks:\n  - key: hello\n    type: shell\n    command: echo hi\n"
+    assert c.put("/api/pipelines/nightly", json={"source": source}).status_code == 201
+    bad = c.post("/api/pipelines/nightly/steps", json={"step": {**step, "types": ["Nope"]}})
     assert bad.status_code == 422 and "no published type with Fast search on: Nope" in bad.text
-    r = c.put("/api/ingestion/flows/nightly", json={"steps": [step]})
+    r = c.post("/api/pipelines/nightly/steps", json={"step": step})
     assert r.status_code == 201, r.text
-    assert r.json()["steps"][0]["kind"] == "search" and r.json()["steps"][0]["types"] == ["Customer"]
+    saved = c.get("/api/pipelines/nightly/ingest-steps").json()["other_steps"]
+    assert [(s["kind"], s["types"]) for s in saved] == [("search", ["Customer"])]
     assert "prooflix.tasks.fast_search:rebuild" in c.get("/api/pipelines/nightly").json()["source"]
 
-    run = c.post("/api/ingestion/flows/nightly/runs", json={}).json()
+    run = c.post("/api/pipelines/nightly/runs", json={}).json()
     for _ in range(300):
         got = c.get(f"/api/runs/{run['id']}").json()
         if got["status"] not in ("QUEUED", "RUNNING", "PENDING"):
@@ -346,10 +349,10 @@ def test_a_flow_step_rebuilds_fast_search(setup):
     assert c.get("/api/ontology/index").json()["types"]["Customer"]["job"]["kind"] == "full"
 
     # all the types with Fast search on when the step names none
-    r = c.put("/api/ingestion/flows/nightly", json={"steps": [{"kind": "search", "key": "all_search"}]})
+    r = c.put("/api/pipelines/nightly/steps/rebuild_search", json={"step": {"kind": "search", "key": "all_search"}})
     assert r.status_code == 200, r.text
     # by default the step only applies new table changes: nothing changed, so nothing is rebuilt
-    run = c.post("/api/ingestion/flows/nightly/runs", json={}).json()
+    run = c.post("/api/pipelines/nightly/runs", json={}).json()
     for _ in range(300):
         got = c.get(f"/api/runs/{run['id']}").json()
         if got["status"] not in ("QUEUED", "RUNNING", "PENDING"):
