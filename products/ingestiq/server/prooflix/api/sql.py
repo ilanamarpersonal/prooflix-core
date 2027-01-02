@@ -178,6 +178,7 @@ class _Table:
     catalog: str = ""
     path: Path | None = None  # the table's folder, or its file when it sits directly in the schema's folder
     columns: list[tuple[str, str]] = field(default_factory=list)  # (name, DuckDB type), filled by describe
+    snapshot: delta_log.Snapshot | None = None  # a Delta table's
 
     @property
     def qualified(self) -> str:
@@ -399,7 +400,8 @@ def _delta_schema_tables(paths: CatalogPaths, sch: _Schema) -> list[_Table]:
         if folder.name.startswith((".", "_")) or not delta_log.is_delta_table(folder):
             continue
         try:
-            files = delta_log.current_files(folder)
+            snapshot = delta_log.snapshot(folder)
+            files = snapshot.files
         except (delta_log.UnsupportedDeltaTable, OSError, ValueError, KeyError, pa.ArrowException):
             continue  # unreadable here: left out, like unreadable Parquet files
         if not files:
@@ -415,6 +417,7 @@ def _delta_schema_tables(paths: CatalogPaths, sch: _Schema) -> list[_Table]:
                 row_count=sum(rows),
                 in_workspace=True,
                 catalog=sch.catalog,
+                snapshot=snapshot,
             )
         )
     return out
@@ -425,6 +428,15 @@ def open_database(paths: CatalogPaths, tables: list[_Table] | None = None) -> tu
     """A fresh in-memory DuckDB with one view per table, locked down so it can only
     read the data folders. Tables whose files can't be read together are left out."""
     tables = find_tables(paths) if tables is None else tables
+    conn = _sandbox(paths)
+    made: set[tuple[str, str]] = set()
+    usable = [t for t in tables if _make_view(conn, t, made)]
+    conn.execute("SET lock_configuration = true")  # queries can't loosen any of the above
+    return conn, usable
+
+
+def _sandbox(paths: CatalogPaths) -> duckdb.DuckDBPyConnection:
+    """An empty in-memory DuckDB that can only read the data folders (its configuration isn't locked yet)."""
     conn = duckdb.connect(":memory:")
     # only the folders the tables' files are in
     allowed = sorted({str(sch.data_dir.resolve()) + "/" for sch in schemas(paths) if sch.data_dir.is_dir()})
@@ -432,29 +444,83 @@ def open_database(paths: CatalogPaths, tables: list[_Table] | None = None) -> tu
     conn.execute("SET enable_external_access = false")  # no other files, network, extensions or writes
     conn.execute("SET autoinstall_known_extensions = false")
     conn.execute("SET TimeZone = 'UTC'")
+    return conn
 
-    created_schemas: set[tuple[str, str]] = set()
-    usable: list[_Table] = []
-    for t in tables:
-        db = t.catalog or "memory"
-        schema = t.schema[len(t.catalog) + 1 :] if t.catalog else t.schema
-        if t.catalog and (db, "") not in created_schemas:
-            conn.execute(f"ATTACH ':memory:' AS {_quote(db)}")
-            created_schemas.add((db, ""))
-        if schema != MAIN and (db, schema) not in created_schemas:
-            conn.execute(f"CREATE SCHEMA IF NOT EXISTS {_quote(db)}.{_quote(schema)}")
-            created_schemas.add((db, schema))
-        files = "[" + ", ".join(_sql_string(str(p.resolve())) for p in t.files) + "]"
-        try:
-            conn.execute(
-                f"CREATE VIEW {t.sql_ref} AS SELECT * FROM read_parquet({files}, union_by_name = true)"
-            )
+
+def _read_files(files: list[Path]) -> str:
+    return f"read_parquet([{', '.join(_sql_string(str(p.resolve())) for p in files)}], union_by_name = true)"
+
+
+def _make_view(conn: duckdb.DuckDBPyConnection, t: _Table, made: set[tuple[str, str]]) -> bool:
+    """The table's view, and its columns when they aren't known. False: its files can't be combined.
+    ``made``: the catalogs and schemas this connection has."""
+    db = t.catalog or "memory"
+    schema = t.schema[len(t.catalog) + 1 :] if t.catalog else t.schema
+    if t.catalog and (db, "") not in made:
+        conn.execute(f"ATTACH ':memory:' AS {_quote(db)}")
+        made.add((db, ""))
+    if schema != MAIN and (db, schema) not in made:
+        conn.execute(f"CREATE SCHEMA IF NOT EXISTS {_quote(db)}.{_quote(schema)}")
+        made.add((db, schema))
+    try:
+        conn.execute(f"CREATE VIEW {t.sql_ref} AS SELECT * FROM {_read_files(t.files)}")
+        if not t.columns:
             t.columns = [(row[0], row[1]) for row in conn.execute(f"DESCRIBE {t.sql_ref}").fetchall()]
+    except duckdb.Error:
+        return False
+    return True
+
+
+class LazyDatabase:
+    """``open_database`` for short requests: a table's view is made when a query names the table (making one reads
+    the footer of each of its files), and a Delta table's columns are kept until it changes."""
+
+    def __init__(self, paths: CatalogPaths):
+        self.conn = _sandbox(paths)
+        self._made: set[tuple[str, str]] = set()
+        self._waiting: dict[str, _Table] = {}  # tables without a view yet, by name
+        self._parts = 0
+        self.tables: dict[str, _Table] = {}
+        for t in find_tables(paths):
+            if t.snapshot is not None and t.snapshot.columns:
+                t.columns = t.snapshot.columns
+                self._waiting[t.qualified] = t
+            elif not _make_view(self.conn, t, self._made):
+                continue
+            elif t.snapshot is not None:
+                t.snapshot.columns = t.columns
+            self.tables[t.qualified] = t
+        self.conn.execute("SET lock_configuration = true")
+
+    def need(self, sql: str | None) -> bool:
+        """Make the views of the tables ``sql`` names, quoted as ``_Table.sql_ref`` (None: of every table).
+        Was there any to make?"""
+        found = [t for t in self._waiting.values() if sql is None or t.sql_ref in sql]
+        for t in found:
+            del self._waiting[t.qualified]
+            _make_view(self.conn, t, self._made)
+        return bool(found)
+
+    def part(self, t: _Table, column: str, values: list[str]) -> str | None:
+        """A view of only the files that can hold a row whose ``column`` is one of ``values`` (written as text), with
+        all the table's columns. None: no file can be left out."""
+        kind = dict(t.columns).get(column)
+        files = t.snapshot.may_hold(column, kind, values) if t.snapshot is not None and kind else None
+        if files is None or len(files) >= len(t.files):
+            return None
+        reads = _read_files(files or t.files[:1])  # none: any file, for an empty answer with the right columns
+        try:
+            have = {r[0]: r[1] for r in self.conn.execute(f"DESCRIBE SELECT * FROM {reads}").fetchall()}
+            # a column added later isn't in older files
+            cols = ", ".join(
+                _quote(n) if have.get(n) == k else f"CAST({_quote(n) if n in have else 'NULL'} AS {k}) AS {_quote(n)}"
+                for n, k in t.columns)
+            name = f"prooflix_part_{self._parts}"
+            self.conn.execute(f"CREATE TEMP VIEW {_quote(name)} AS SELECT {cols} FROM {reads}")
         except duckdb.Error:
-            continue  # files with columns that can't be combined
-        usable.append(t)
-    conn.execute("SET lock_configuration = true")  # queries can't loosen any of the above
-    return conn, usable
+            return None
+        self._parts += 1
+        return _quote(name)
 
 
 def _cell(value: Any) -> Any:

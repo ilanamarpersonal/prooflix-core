@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from urllib.parse import unquote, urlparse
 
 SCHEMA_VERSION = 1
+EDIT_LOCK = 7_066_301  # the advisory locks (PostgreSQL) held while edits are saved, one per workspace
 
 
 class StoreError(Exception):
@@ -250,11 +251,18 @@ class OntologyStore:
     def apply_edit(self, workspace: str, object_type: str, pk: str, action: str, values: dict,
                    reason: str, user: str | None) -> str:
         """One row per property the action sets, sharing one run id and time. Returns the time. A created, deleted
-        or restored object and a linked pair are rows too, under names no property has (``object_changes.py``)."""
+        or restored object and a linked pair are rows too, under names no property has (``object_changes.py``).
+
+        One save at a time per workspace, until it is committed: PostgreSQL hands out ids before the commit, so a
+        slower save could otherwise appear below a newest id someone read already (``edit_versions``), and never be
+        seen. With SQLite only one connection writes at a time anyway."""
         self._ensure()
         at = _now()
         run = uuid.uuid4().hex
         with self._cursor() as cur:
+            if self.kind == "postgresql":
+                cur.execute(self._sql("SELECT pg_advisory_xact_lock(?, hashtext(CAST(? AS TEXT)))"),
+                            (EDIT_LOCK, workspace))
             for prop, value in values.items():
                 cur.execute(
                     self._sql("INSERT INTO prooflix_edit (workspace, object_type, pk, property, value, action, "
@@ -285,7 +293,8 @@ class OntologyStore:
         return out
 
     def edit_versions(self, workspace: str) -> dict[str, int]:
-        """Each type's newest edit: its objects changed since when this number grew."""
+        """Each type's newest edit: its objects changed since when this number grew. Every edit up to it is there
+        (see ``apply_edit``)."""
         self._ensure()
         with self._cursor() as cur:
             cur.execute(self._sql("SELECT object_type, MAX(id) FROM prooflix_edit WHERE workspace = ? "

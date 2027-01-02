@@ -37,7 +37,9 @@ from __future__ import annotations
 
 import os
 import re
+from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable, Literal
 
@@ -491,16 +493,50 @@ def prop_sql(p: Property) -> str:
     return q(p.column) if p.type == "auto" else f"TRY_CAST({q(p.column)} AS {TYPES[p.type]})"
 
 
-def filtered_rows(t: ObjectType) -> str:
-    """The table's rows after the filter (before latest per key)."""
+def kind_of(p: Property, types: dict[str, str]) -> str | None:
+    """The DuckDB type of a property's values; ``types``: its table's columns'."""
+    if p.type != "auto":
+        return TYPES[p.type]
+    return types.get(p.column) or next((k for n, k in types.items() if n.lower() == p.column.lower()), None)
+
+
+@dataclass(frozen=True)
+class Lookup:
+    """How to find rows by one property without reading the whole table (``_Engine.lookup`` makes it)."""
+
+    kind: str | None = None  # the property's DuckDB type
+    source: str | None = None  # read instead of the table: a view of the files that can hold the value
+
+
+# types whose values, written as text and read back, are the same value
+_EXACT = re.compile(r"^((TINY|SMALL|BIG|HUGE)?INT|INTEGER|DECIMAL\(.*\)|DOUBLE|FLOAT|BOOLEAN|DATE|TIMESTAMP|UUID|VARCHAR)$")
+
+
+def is_text(column: str, values: list[str], kind: str | None) -> str:
+    """The condition that ``column``, written as text, is one of ``values``. With its type it is compared as that type
+    too: the same rows, but files and row groups that can't hold the value are skipped, which a cast prevents."""
+    def among(col: str, items: list[str]) -> str:
+        return f"{col} = {items[0]}" if len(items) == 1 else f"{col} IN ({', '.join(items)})"
+
+    texts = [lit(v) for v in values]
+    if kind == "VARCHAR":
+        return among(column, texts)
+    cond = among(f"CAST({column} AS VARCHAR)", texts)
+    if kind is None or not _EXACT.match(kind):
+        return cond
+    return f"({among(column, [f'TRY_CAST({x} AS {kind})' for x in texts])} AND {cond})"
+
+
+def filtered_rows(t: ObjectType, source: str | None = None) -> str:
+    """The table's rows after the filter (before latest per key). ``source``: read this instead of the table."""
     where = f" WHERE ({t.source.rows.filter})" if t.source.rows.filter else ""
-    return f"SELECT * FROM {table_sql(t.source.table)}{where}"
+    return f"SELECT * FROM {source or table_sql(t.source.table)}{where}"
 
 
-def rule_rows(t: ObjectType) -> str:
+def rule_rows(t: ObjectType, source: str | None = None) -> str:
     """The table's rows after every row rule: the filter, then the newest row per key."""
     rows = t.source.rows
-    inner = filtered_rows(t)
+    inner = filtered_rows(t, source)
     if rows.latest_by:
         order = "DESC" if rows.latest_desc else "ASC"
         key = q(t.prop(t.primary_key).column)
@@ -508,11 +544,11 @@ def rule_rows(t: ObjectType) -> str:
     return inner
 
 
-def object_view(t: ObjectType, plain: bool = False) -> str:
+def object_view(t: ObjectType, plain: bool = False, source: str | None = None) -> str:
     """One object per key: the row rules, then the properties (with casts), then what actions changed, created
-    and deleted (``object_changes.py``). ``plain``: the table's rows only."""
+    and deleted (``object_changes.py``). ``plain``: the table's rows only. ``source``: see ``Lookup``."""
     cols = ", ".join(f"{prop_sql(p)} AS {q(p.api_name)}" for p in t.properties)
-    base = f"SELECT {cols} FROM ({rule_rows(t)}) AS src"
+    base = f"SELECT {cols} FROM ({rule_rows(t, source)}) AS src"
     return base if plain or t._changes is None else t._changes.view(base)
 
 
@@ -818,7 +854,8 @@ def links_of(api_name: str, types: dict[str, ObjectType]) -> list[dict]:
     return out
 
 
-def linked_sql(target: ObjectType, link: dict, value: str, limit: int | None = None, count: bool = False) -> str:
+def linked_sql(target: ObjectType, link: dict, value: str, limit: int | None = None, count: bool = False,
+               at: Lookup = Lookup()) -> str:
     """The target objects a link leads to from one object's value (through its link table if it has one)."""
     there = f"CAST(v.{q(link['there'])} AS VARCHAR)"
     if link.get("via"):
@@ -826,10 +863,11 @@ def linked_sql(target: ObjectType, link: dict, value: str, limit: int | None = N
         cond = (f"{there} IN (SELECT CAST({q(via['there'])} AS VARCHAR) FROM {via_sql(via)} "
                 f"WHERE CAST({q(via['here'])} AS VARCHAR) = {lit(value)})")
     else:
-        cond = f"{there} = {lit(value)}"
+        cond = is_text(f"v.{q(link['there'])}", [value], at.kind)
+    view = object_view(target, source=at.source)
     if count:
-        return f"SELECT count(*) FROM ({object_view(target)}) AS v WHERE {cond}"
-    return (f"SELECT * FROM ({object_view(target)}) AS v WHERE {cond} "
+        return f"SELECT count(*) FROM ({view}) AS v WHERE {cond}"
+    return (f"SELECT * FROM ({view}) AS v WHERE {cond} "
             f"ORDER BY {q(target.title)} NULLS LAST LIMIT {int(limit or 50)}")
 
 
@@ -905,8 +943,8 @@ def search_count_sql(t: ObjectType, text: str) -> str:
     return f"SELECT count(*) FROM ({object_view(t)}) AS v{_search_where(t, text)}"
 
 
-def by_value_sql(t: ObjectType, prop: str, value: str, limit: int) -> str:
-    return (f"SELECT * FROM ({object_view(t)}) AS v WHERE CAST({q(prop)} AS VARCHAR) = {lit(value)} "
+def by_value_sql(t: ObjectType, prop: str, value: str, limit: int, at: Lookup = Lookup()) -> str:
+    return (f"SELECT * FROM ({object_view(t, source=at.source)}) AS v WHERE {is_text(f'v.{q(prop)}', [value], at.kind)} "
             f"ORDER BY {q(t.title)} NULLS LAST LIMIT {int(limit)}")
 
 
@@ -971,6 +1009,21 @@ def _same(seen, edit) -> bool:
     try:
         return isinstance(seen, (int, float)) and not isinstance(seen, bool) and float(edit) == float(seen)
     except (TypeError, ValueError):
+        return False
+
+
+def unchanged(seen, value) -> bool:
+    """Is a value given to an action the one the object shows already (read through the view: a number may be given as
+    text, and yes/no is read as 1 or 0)?"""
+    if seen is None or value is None:
+        return seen is None and value is None
+    if str(seen) == str(value):
+        return True
+    if not isinstance(seen, (int, float)):
+        return False
+    try:
+        return Decimal(str(seen)) == Decimal(int(value) if isinstance(value, bool) else str(value))
+    except ArithmeticError:
         return False
 
 

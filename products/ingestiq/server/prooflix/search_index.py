@@ -39,7 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import delta_log
-from .ontology import ObjectType, object_view, q
+from .ontology import ObjectType, is_text, kind_of, object_view, q
 
 log = logging.getLogger(__name__)
 
@@ -390,14 +390,13 @@ def update(backend: OpenSearch, paths, root: Path, t: ObjectType, state: dict, j
             raise _Rebuild()
         job.total = len(keys)
         alias = state["alias"]
-        pk = q(t.primary_key)
+        pk, kind = q(t.primary_key), kind_of(t.prop(t.primary_key), dict(table.columns))
         for i in range(0, len(keys), BATCH):
             if job.cancel:
                 raise Cancelled()
             chunk = keys[i : i + BATCH]
-            listed = ", ".join("'" + k.replace("'", "''") + "'" for k in chunk)
             found = {}
-            for rows in _stream(conn, f"SELECT * FROM ({object_view(t)}) AS v WHERE CAST({pk} AS VARCHAR) IN ({listed})",
+            for rows in _stream(conn, f"SELECT * FROM ({object_view(t)}) AS v WHERE {is_text(f'v.{pk}', chunk, kind)}",
                                 job):
                 for r in rows:
                     d = document(t, r)

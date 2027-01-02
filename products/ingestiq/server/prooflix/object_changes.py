@@ -146,9 +146,10 @@ class Attached:
                 f"{self.name}_u{n} AS u WHERE u.{a} = {h} AND u.{b} = {r}) "
                 f"UNION SELECT {a}, {b} FROM {self.name}_l{n})")
 
-    def provide(self, conn) -> None:
-        """Register its tables in a connection, each value as its column's type (nothing when it doesn't fit)."""
-        from .ontology import object_view, q
+    def provide(self, conn, types: dict[str, str]) -> None:
+        """Register its tables in a connection, each value as its column's type (nothing when it doesn't fit).
+        ``types``: the DuckDB types of the table's columns."""
+        from .ontology import kind_of, q
 
         c = self.changes
         if c.deleted:
@@ -158,8 +159,7 @@ class Attached:
             conn.register(f"{self.name}_u{n}", c.table("u", link=link))
         if not self.props and not c.created:
             return
-        base = object_view(self.type, plain=True)
-        kinds = {r[0]: r[1] for r in conn.execute(f"DESCRIBE SELECT * FROM ({base}) AS v").fetchall()}
+        kinds = {p.api_name: kind_of(p, types) or "VARCHAR" for p in self.type.properties}
         if self.props:
             conn.register(f"{self.name}_et", c.table("e", self.props))
             cols = ", ".join(f"TRY_CAST(v{j} AS {kinds[p]}) AS v{j}, s{j}" for j, p in enumerate(self.props))
@@ -201,12 +201,13 @@ def attach(types, store, workspace: str) -> str | None:
     return None
 
 
-def provide(conn, sql: str, given: set[str]) -> None:
-    """Register what ``sql`` names of the attached changes, once per connection (``given``)."""
+def provide(conn, sql: str, given: set[str], types) -> None:
+    """Register what ``sql`` names of the attached changes, once per connection (``given``). ``types(table)``: the
+    DuckDB types of a table's columns."""
     for name in set(NAME.findall(sql)) - given:
         a = _live.get(name)
         if a is not None:
-            a.provide(conn)
+            a.provide(conn, types(a.type.source.table))
             given.add(name)
 
 

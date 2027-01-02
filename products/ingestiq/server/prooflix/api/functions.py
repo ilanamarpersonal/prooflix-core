@@ -26,7 +26,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
 from .. import function_schedule, object_functions as fx, ontology
-from ..ontology import CheckFailed, ObjectType, lit, object_view, q
+from ..ontology import CheckFailed, ObjectType, object_view, q
 from ..ontology_store import StoreError
 from . import ontology as objects_api
 
@@ -59,8 +59,11 @@ class _Reader:
         return t
 
     def query(self, sql: str) -> tuple[list[str], list[list]]:
+        return self.ask(self.engine.query, sql)
+
+    def ask(self, query: Callable, *args) -> tuple[list[str], list[list]]:
         try:
-            return self.engine.query(sql)
+            return query(*args)
         except CheckFailed as e:
             raise LookupError(str(e)) from None
 
@@ -75,7 +78,7 @@ class _Reader:
 
     def get(self, type: str, key: str) -> dict | None:
         t = self.type(type)
-        cols, rows = self.query(ontology.by_value_sql(t, t.primary_key, str(key), 1))
+        cols, rows = self.ask(self.engine.by_value, t, t.primary_key, str(key), 1)
         return self.objects(t, cols, rows)[0] if rows else None
 
     def links(self, type: str, key: str, link: str, limit: int) -> list[dict]:
@@ -85,25 +88,27 @@ class _Reader:
             raise LookupError(f"{t.api_name} has no link {link}")
         if k["via"] and k["via"]["table"] not in self.engine.tables:
             raise LookupError(f"the link {link} isn't built yet")
-        cols, rows = self.query(ontology.by_value_sql(t, t.primary_key, str(key), 1))
+        cols, rows = self.ask(self.engine.by_value, t, t.primary_key, str(key), 1)
         value = dict(zip(cols, rows[0])).get(k["here"]) if rows else None
         if value is None:
             return []
         target = self.types[k["target"]]
-        tcols, trows = self.query(ontology.linked_sql(target, k, str(value), max(1, min(int(limit), MAX_ROWS))))
+        tcols, trows = self.ask(self.engine.linked, target, k, str(value), max(1, min(int(limit), MAX_ROWS)))
         return self.objects(target, tcols, trows)
 
     def find(self, type: str, equals: dict, limit: int) -> list[dict]:
         t = self.type(type)
-        where = []
+        where, source = [], None
         for name, value in equals.items():
             p = next((x for x in t.properties if x.api_name == name), None)
             if p is None:
                 raise LookupError(f"{t.api_name} has no property {name}")
             if p.sensitive and not self.sensitive(t):
                 raise LookupError(f"{t.api_name}.{name} is sensitive: it can't be searched on")
-            where.append(f"CAST({q(name)} AS VARCHAR) = {lit(str(value))}")
-        sql = (f"SELECT * FROM ({object_view(t)}) AS v" + (f" WHERE {' AND '.join(where)}" if where else "")
+            at = self.engine.lookup(t, name, [str(value)])
+            source = source or at.source
+            where.append(ontology.is_text(f"v.{q(name)}", [str(value)], at.kind))
+        sql = (f"SELECT * FROM ({object_view(t, source=source)}) AS v" + (f" WHERE {' AND '.join(where)}" if where else "")
                + f" ORDER BY {q(t.title)} NULLS LAST LIMIT {max(1, min(int(limit), MAX_ROWS))}")
         cols, rows = self.query(sql)
         return self.objects(t, cols, rows)
@@ -176,7 +181,8 @@ def read_values(request: Request, engine, obj: dict, defs: list[tuple[fx.Functio
 
 def _edits_checked(r: _Reader, edits: list[dict]) -> list[dict]:
     """An action function's edits, checked: types the user sees, real properties (not the key, not sensitive
-    ones they can't see), values of the property's type, objects that exist. FunctionError otherwise."""
+    ones they can't see), values of the property's type, objects that exist. FunctionError otherwise. Edits that
+    leave a property as it is are left out."""
     out, keys = [], defaultdict(set)
     for e in edits:
         t = r.types.get(e.get("type"))
@@ -193,17 +199,24 @@ def _edits_checked(r: _Reader, edits: list[dict]) -> list[dict]:
             raise fx.FunctionError(f"{t.api_name} {e.get('key')}.{p.api_name}: {err}") from None
         out.append({"type": t.api_name, "key": str(e.get("key")), "property": p.api_name, "value": value})
         keys[t.api_name].add(str(e.get("key")))
+    last = {(e["type"], e["key"], e["property"]): e["value"] for e in out}  # what each property ends as
     for name, wanted in keys.items():
         t = r.types[name]
-        sql = (f"SELECT CAST({q(t.primary_key)} AS VARCHAR) FROM ({object_view(t)}) AS v WHERE CAST({q(t.primary_key)} "
-               f"AS VARCHAR) IN ({', '.join(lit(k) for k in sorted(wanted))})")
+        at = r.engine.lookup(t, t.primary_key, sorted(wanted))
+        pk = f"v.{q(t.primary_key)}"
+        sql = (f"SELECT CAST({pk} AS VARCHAR) AS __key, v.* FROM ({object_view(t, source=at.source)}) AS v "
+               f"WHERE {ontology.is_text(pk, sorted(wanted), at.kind)}")
         try:
-            found = {row[0] for row in r.query(sql)[1]}
+            cols, rows = r.query(sql)
+            found = {row[0]: dict(zip(cols, row)) for row in rows}
         except LookupError as err:
             raise fx.FunctionError(str(err)) from None
-        if missing := sorted(wanted - found):
+        if missing := sorted(wanted - set(found)):
             raise fx.FunctionError(f"no {name} {', '.join(missing[:5])}")
-    return out
+        for (of, key, prop), value in list(last.items()):
+            if of == name and ontology.unchanged(found[key][prop], value):
+                del last[of, key, prop]
+    return [e for e in out if (e["type"], e["key"], e["property"]) in last]
 
 
 def _run_action(request: Request, engine, f: fx.FunctionDef, code: str, obj: dict, params: dict) -> tuple[list, str]:
@@ -566,10 +579,10 @@ def column_values(request: Request, engine, body: ColumnValuesIn) -> dict:
             values[k][name] = None if v is None else json.loads(v)
     if live and keys:
         r = reader(request, engine)
-        where = ", ".join(lit(k) for k in keys)
+        at = engine.lookup(t, t.primary_key, keys)
         try:
-            cols, rows = r.query(f"SELECT * FROM ({object_view(t)}) AS v WHERE CAST({q(t.primary_key)} AS VARCHAR) "
-                                 f"IN ({where})")
+            cols, rows = r.query(f"SELECT * FROM ({object_view(t, source=at.source)}) AS v WHERE "
+                                 f"{ontology.is_text(f'v.{q(t.primary_key)}', keys, at.kind)}")
         except LookupError as e:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, f"The objects can't be read: {e}") from None
         objs = r.objects(t, cols, rows)

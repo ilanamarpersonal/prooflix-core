@@ -35,7 +35,7 @@ from ..ontology import CheckFailed, ObjectType
 from ..ontology_store import OntologyStore, StoreError, store_for
 from ..search_index import SearchError, alias_name, backend_for, search_fields
 from .deps import CatalogPaths, get_catalog_paths
-from .sql import QUERY_TIMEOUT_S, _cell, _only_select, hidden_schemas, open_database
+from .sql import QUERY_TIMEOUT_S, _cell, LazyDatabase, _only_select, hidden_schemas
 
 router = APIRouter(prefix="/api/ontology", tags=["ontology"])
 log = logging.getLogger(__name__)
@@ -47,7 +47,8 @@ class _Engine:
     """One locked-down DuckDB for a request (the SQL editor's), with a time limit per query."""
 
     def __init__(self, paths: CatalogPaths):
-        self.conn, tables = open_database(paths)
+        self._db = LazyDatabase(paths)
+        self.conn = self._db.conn
         self._changes: set[str] = set()  # what actions did, registered as queries name it (object_changes.py)
         self.tables = {
             t.qualified: {
@@ -57,8 +58,39 @@ class _Engine:
                 "rows": t.row_count,
                 "schema": t.schema,
             }
-            for t in tables
+            for t in self._db.tables.values()
         }
+
+    def prepare(self, sql: str) -> None:
+        """Make what ``sql`` names in the connection: its tables' views and what actions changed."""
+        self._db.need(sql)
+        object_changes.provide(self.conn, sql, self._changes, lambda table: self.tables.get(table, {}).get("types", {}))
+
+    def lookup(self, t: ObjectType, prop: str, values: list[str]) -> ontology.Lookup:
+        """How to find the objects whose property, written as text, is one of ``values``: the property's type, and a
+        view of only the files that can hold them where those give the same objects as the whole table."""
+        table, p = self._db.tables.get(t.source.table), t.prop(prop)
+        if table is None:
+            return ontology.Lookup()
+        types = dict(table.columns)
+        kind, stored = ontology.kind_of(p, types), types.get(p.column)
+        # a property read as another type may write a value differently than its column ("007" and 7)
+        same = kind == stored or (stored in delta_log.INTEGERS and kind in {"BIGINT", "VARCHAR"})
+        if prop != t.primary_key:
+            # the newest row of a key, a value an action set or an object it made may be in the files left out
+            made = object_changes.of(t)
+            same = same and not (t.source.rows.latest_by or made.created or made.edited([prop]))
+        return ontology.Lookup(kind, self._db.part(table, p.column, values) if same else None)
+
+    def by_value(self, t: ObjectType, prop: str, value: str, limit: int) -> tuple[list[str], list[list]]:
+        """The objects whose property has this value."""
+        return self.query(ontology.by_value_sql(t, prop, value, limit, self.lookup(t, prop, [value])))
+
+    def linked(self, target: ObjectType, link: dict, value: str, limit: int | None = None,
+               count: bool = False) -> tuple[list[str], list[list]]:
+        """The objects a link leads to (``ontology.linked_sql``)."""
+        at = ontology.Lookup() if link.get("via") else self.lookup(target, link["there"], [value])
+        return self.query(ontology.linked_sql(target, link, value, limit, count, at))
 
     def query(self, sql: str) -> tuple[list[str], list[list]]:
         try:
@@ -68,8 +100,13 @@ class _Engine:
         timer = threading.Timer(QUERY_TIMEOUT_S, self.conn.interrupt)
         timer.start()
         try:
-            object_changes.provide(self.conn, sql, self._changes)
-            result = self.conn.sql(sql).to_arrow_table()
+            self.prepare(sql)
+            try:
+                result = self.conn.sql(sql).to_arrow_table()
+            except duckdb.CatalogException:
+                if not self._db.need(None):  # a table named another way than table_sql() writes it
+                    raise
+                result = self.conn.sql(sql).to_arrow_table()
         except duckdb.InterruptException:
             raise CheckFailed(f"took longer than {QUERY_TIMEOUT_S:g} seconds and was stopped") from None
         except duckdb.Error as e:
@@ -724,7 +761,7 @@ def get_object(type: str, pk: str, request: Request, engine: _Engine = Depends(_
     visible = _visible(request)
     t = _visible_type(request, type)
     try:
-        cols, rows = engine.query(ontology.by_value_sql(t, t.primary_key, pk, 2))
+        cols, rows = engine.by_value(t, t.primary_key, pk, 2)
     except CheckFailed as e:
         raise _fail(e, "The object can't be read") from None
     if not rows and (gone := object_changes.of(t).deleted.get(pk)):
@@ -748,7 +785,7 @@ def get_object(type: str, pk: str, request: Request, engine: _Engine = Depends(_
                 error = f"{k['via']['table']} isn't built yet"
             else:
                 try:
-                    count = engine.run(ontology.linked_sql(target, k, str(value), count=True))[0][0]
+                    count = engine.linked(target, k, str(value), count=True)[1][0][0]
                 except CheckFailed as e:
                     error = str(e)
         links.append({**k, "count": count, "error": error})
@@ -773,7 +810,7 @@ def linked(
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"{type} has no link {link}")
     target = visible[k["target"]]
     try:
-        cols, rows = engine.query(ontology.by_value_sql(t, t.primary_key, pk, 2))
+        cols, rows = engine.by_value(t, t.primary_key, pk, 2)
         if not rows:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"No {type} {pk}")
         value = dict(zip(cols, rows[0])).get(k["here"])
@@ -782,7 +819,7 @@ def linked(
         if value is not None:
             if k["via"] and k["via"]["table"] not in engine.tables:
                 raise HTTPException(status.HTTP_409_CONFLICT, f"{k['via']['table']} isn't built yet: run its pipeline")
-            tcols, trows = engine.query(ontology.linked_sql(target, k, str(value), limit + 1))
+            tcols, trows = engine.linked(target, k, str(value), limit + 1)
             objects, _ = _objects(request, target, tcols, trows[:limit])
             more = len(trows) > limit
             if _shows_sensitive(request, target, objects):
@@ -846,7 +883,7 @@ def _new_key(t: ObjectType, values: dict, engine: _Engine) -> str:
     given = values.get(t.primary_key)
     if given is not None and len(str(given)) > 200:
         raise _ActionRefused("A key is limited to 200 characters", status.HTTP_422_UNPROCESSABLE_CONTENT)
-    kind = ontology.key_type(t, engine.run)
+    kind = engine.lookup(t, t.primary_key, []).kind or "VARCHAR"
     if given is None and kind != "VARCHAR":
         raise _ActionRefused(f"{t.primary_key} is required: only a text key can be generated",
                              status.HTTP_422_UNPROCESSABLE_CONTENT)
@@ -859,7 +896,7 @@ def _new_key(t: ObjectType, values: dict, engine: _Engine) -> str:
     if key in made.deleted:
         raise _ActionRefused(f"{t.api_name} {key} was deleted: restore it, or use another key",
                              status.HTTP_409_CONFLICT)
-    if key in made.created or engine.run(ontology.by_value_sql(t, t.primary_key, key, 1)):
+    if key in made.created or engine.by_value(t, t.primary_key, key, 1)[1]:
         raise _ActionRefused(f"There is already a {t.api_name} {key}", status.HTTP_409_CONFLICT)
     if len(made.created) >= object_changes.MAX_CREATED:
         raise _ActionRefused(f"Actions made {object_changes.MAX_CREATED:,} {t.plural or t.api_name} already: load "
@@ -871,9 +908,11 @@ def _apply_action(request, engine: _Engine, store: OntologyStore, t: ObjectType,
                   reason: str, extra: dict | None = None) -> str:
     """Record a checked action (``_checked_action``) on an object, or of a new one (``pk`` None), and audit it.
     Returns the object's key. _ActionRefused when the object (or the one to link) isn't there."""
-    def there(x: ObjectType, key: str) -> None:
-        if not engine.run(ontology.by_value_sql(x, x.primary_key, key, 1)):
+    def there(x: ObjectType, key: str) -> dict:
+        cols, found = engine.by_value(x, x.primary_key, key, 1)
+        if not found:
             raise _ActionRefused(f"No {x.api_name} {key}", status.HTTP_404_NOT_FOUND)
+        return dict(zip(cols, found[0]))
 
     detail: dict = {"action": a.api_name}
     if a.kind != "edit":
@@ -883,15 +922,19 @@ def _apply_action(request, engine: _Engine, store: OntologyStore, t: ObjectType,
         values = {**values, t.primary_key: pk}
         rows = {object_changes.MARKER: "created", **values}
     else:
-        there(t, pk)
-        rows = values
+        now = there(t, pk)
+        # a form sends every value it shows: one that isn't changed stays the table's, and follows its updates
+        rows = {k: v for k, v in values.items() if k not in now or not ontology.unchanged(now[k], v)}
+        if same := sorted(set(values) - set(rows) - {"to"}):
+            detail["unchanged"] = same
         if a.kind == "delete":
             rows = {object_changes.MARKER: "deleted"}
         elif a.kind in ("link", "unlink"):
             there(_visible_type(request, t.link(a.link).target), values["to"])
             rows = {object_changes.LINK + a.link: {"to": values["to"], "linked": a.kind == "link"}}
     shown = {k: (ontology.MASK if k != "to" and t.prop(k).sensitive else v) for k, v in values.items()}
-    store.apply_edit(_workspace(request), t.api_name, pk, a.api_name, rows, reason, _username(request))
+    if rows:
+        store.apply_edit(_workspace(request), t.api_name, pk, a.api_name, rows, reason, _username(request))
     store.audit(_workspace(request), _username(request), "action", t.api_name, pk,
                 {**detail, "values": shown, "reason": reason, **(extra or {})})
     return pk
@@ -910,7 +953,7 @@ def _run_action(type: str, pk: str | None, action: str, body: ActionIn, request:
         if a.kind == "delete":
             return {"object": None}
         t = _visible_type(request, type)  # with what it just did
-        cols, rows = engine.query(ontology.by_value_sql(t, t.primary_key, pk, 1))
+        cols, rows = engine.by_value(t, t.primary_key, pk, 1)
     except _ActionRefused as e:
         raise HTTPException(e.status, str(e)) from None
     except CheckFailed as e:
@@ -1410,6 +1453,7 @@ def start_export(body: ExportIn, request: Request, paths: CatalogPaths = Depends
         engine = _Engine(paths)
         try:
             export.total = int(engine.run(object_sets.count_sql(last))[0][0])
+            engine.prepare(last["sql"])
             reader = engine.conn.sql(last["sql"]).to_arrow_reader(20_000)
             for batch in reader:
                 table = pa.Table.from_batches([batch])
@@ -1509,8 +1553,11 @@ def object_tools(request: Request, engine: _Engine) -> tuple[dict[str, ObjectTyp
         return out
 
     def query(sql: str) -> tuple[list[str], list[list]]:
+        return asked(engine.query, sql)
+
+    def asked(ask, *args, **kwargs) -> tuple[list[str], list[list]]:
         try:
-            return engine.query(sql)
+            return ask(*args, **kwargs)
         except CheckFailed as e:
             raise ToolError(str(e)) from None
 
@@ -1565,7 +1612,7 @@ def object_tools(request: Request, engine: _Engine) -> tuple[dict[str, ObjectTyp
         return {"objects": rows_to_objects(t, cols, rows)}
 
     def find(t: ObjectType, key: str) -> tuple[list[str], list]:
-        cols, rows = query(ontology.by_value_sql(t, t.primary_key, str(key), 2))
+        cols, rows = asked(engine.by_value, t, t.primary_key, str(key), 2)
         if not rows:
             raise ToolError(f"no {t.api_name} {key}")
         return cols, rows[0]
@@ -1579,7 +1626,7 @@ def object_tools(request: Request, engine: _Engine) -> tuple[dict[str, ObjectTyp
             target, value = types.get(k["target"]), raw.get(k["here"])
             if target is None or value is None or (k["via"] and k["via"]["table"] not in engine.tables):
                 continue
-            count = query(ontology.linked_sql(target, k, str(value), count=True))[1][0][0]
+            count = asked(engine.linked, target, k, str(value), count=True)[1][0][0]
             links.append({"name": k["name"], "to": k["target"], "count": count})
         return {"object": rows_to_objects(t, cols, [row])[0], "links": links}
 
@@ -1595,7 +1642,7 @@ def object_tools(request: Request, engine: _Engine) -> tuple[dict[str, ObjectTyp
         if value is None:
             return {"objects": []}
         target = types[k["target"]]
-        tcols, trows = query(ontology.linked_sql(target, k, str(value), limit(i.get("limit"))))
+        tcols, trows = asked(engine.linked, target, k, str(value), limit(i.get("limit")))
         return {"objects": rows_to_objects(target, tcols, trows)}
 
     def run_object_set(i: dict) -> dict:

@@ -413,7 +413,7 @@ total (20), and rows returned to the browser. Bigger results are written to stor
 
 - **Object lists and lookups** stay on DuckDB for types within the size limit. Larger types need Fast search (OpenSearch) or a
   prepared gold table, and publishing one without either gives a warning.
-- **Index builds** read through DuckDB today. A type above the limit needs a Spark-built index: a separate design.
+- **Index builds** read through DuckDB today. A type above the limit needs a Spark-built index: see [object-model-scale-design.md](object-model-scale-design.md).
 - **Catalog export** refuses a table above the limit and points to Exports, which run on Spark.
 - **Drop schema** deletes by storage prefix, after the same confirmation.
 

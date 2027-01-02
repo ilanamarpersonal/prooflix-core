@@ -33,6 +33,7 @@ Current capabilities:
 | [deployment.md](deployment.md) | Docker image, Helm chart, Terraform and the local kind workflow |
 | [ingestion-flows-design.md](ingestion-flows-design.md) | Design of ingestion flows (**removed**: a pipeline's Add step menu does the same), kept as a record |
 | [distributed-compute-design.md](distributed-compute-design.md) | Design for growing past 100 TB; phase 1 (distributed pipelines on a shared folder) is built, with its trial results: the data lake in a shared folder or a storage account (S3, Azure, Google Cloud), pipelines and large queries on Spark across a Kubernetes cluster, with hardware sizing |
+| [object-model-scale-design.md](object-model-scale-design.md) | Design for InsightIQ's objects on tables past 100 TB: lookups by key (built), edits folded from PostgreSQL into Delta, large types checked and indexed by Spark |
 | [insightiq-ontology-design.md](insightiq-ontology-design.md) | Product design of InsightIQ's Object Model, an ontology (phase A built): objects from bronze, silver or gold tables, the guided wizard, Explore and AI Assist, with mockups |
 | [insightiq-vs-palantir-ontology.md](insightiq-vs-palantir-ontology.md) | InsightIQ's Object Model compared with Palantir Foundry's Ontology: what's the same, where they differ, the gaps ([Hebrew](insightiq-vs-palantir-ontology.he.md)) |
 
