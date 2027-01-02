@@ -363,6 +363,23 @@ def test_a_step_rebuilds_fast_search(setup):
     assert c.get("/api/ontology/index").json()["types"]["Customer"]["job"]["kind"] == "update"
 
 
+def test_a_step_fails_when_no_type_has_fast_search(setup):
+    c, _, _, _ = setup  # nothing published
+    source = "name: Nightly\ntasks:\n  - key: hello\n    type: shell\n    command: echo hi\n"
+    assert c.put("/api/pipelines/nightly", json={"source": source}).status_code == 201
+    r = c.post("/api/pipelines/nightly/steps", json={"step": {"kind": "search", "key": "rebuild_search"}})
+    assert r.status_code == 201, r.text
+    run = c.post("/api/pipelines/nightly/runs", json={}).json()
+    for _ in range(300):
+        got = c.get(f"/api/runs/{run['id']}").json()
+        if got["status"] not in ("QUEUED", "RUNNING", "PENDING"):
+            break
+        time.sleep(0.02)
+    assert got["status"] == "FAILED", got
+    task = got["tasks"]["rebuild_search"]
+    assert task["status"] == "FAILED" and "No published type has Fast search on" in task["error"]
+
+
 def test_fast_search_with_created_and_deleted_objects(tmp_path: Path, setup):
     _, app, fake, table = setup
     app.state.settings = replace(app.state.settings, database_url=f"sqlite:///{tmp_path / 'db.sqlite'}")

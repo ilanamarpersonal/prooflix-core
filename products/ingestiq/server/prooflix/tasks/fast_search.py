@@ -4,7 +4,8 @@
 published types with Fast search on when ``types`` is empty), one after another, and waits for each. By default
 it applies only the table's new Delta versions (the indexer builds from scratch when there is no index yet, the
 definition changed or the changes can't be followed: the job's note says why); ``full`` always builds from
-scratch. The step succeeds when every index is up to date; its output is how many objects each job went through. The builds show in
+scratch. The step succeeds when every index is up to date, and fails when there is none to rebuild (no published
+type has Fast search on); its output is how many objects each job went through. The builds show in
 the Object Model like ones started there; stopping the run cancels the build in progress.
 """
 
@@ -26,8 +27,8 @@ def rebuild(types: list[str] | None = None, full: bool = False, ctx=None) -> dic
     if unknown:
         raise ValueError(f"No published type with Fast search on: {', '.join(unknown)}")
     if not names:
-        ctx.log("No published type has Fast search on: nothing to rebuild")
-        return {"objects": 0, "types": {}}
+        raise RuntimeError("No published type has Fast search on: nothing to rebuild. Turn on Fast search for a type "
+                           "in the Object Model and publish it, or remove this step")
     built: dict[str, int] = {}
     for name in names:
         job = service.rebuild(name, full)
